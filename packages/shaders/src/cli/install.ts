@@ -11,8 +11,9 @@ import path from 'node:path'
 import { consola } from 'consola'
 import { api, ApiError, GoneError, projectGone } from './api'
 import { ensureSignedIn, getSignedInState, type Credentials } from './auth'
-import { setConfigField } from './configFile'
+import { readConfig, setConfigField } from './configFile'
 import { cancelled, chooseProject, init, isInteractive, type InitFlags } from './init'
+import { localizeMedia } from './media'
 import { hashContent, readLockFile, writeLockFile, type ComponentLockEntry, type LockEntry, type LockFile, type LockSource } from './lockFile'
 import { clonePreset, ensureProject, isPresetRef, offerPro, presetSource, renderPreviewFile, resolvePreset, type PresetSummary } from './presets'
 import { hasProjectConfig, resolveProjectContext, type ProjectContext } from './project'
@@ -207,8 +208,8 @@ function pickFreeName(ctx: ProjectContext, title: string, id: string, lock: Lock
 export interface WriteResult {
   entry: LockEntry
   status: 'installed' | 'updated' | 'unchanged'
-  /** Custom component files written or removed alongside the shader */
-  components: Array<{ file: string, status: 'installed' | 'updated' | 'removed' | 'kept' }>
+  /** Custom component, animations and media files written or removed alongside the shader */
+  components: Array<{ file: string, status: 'installed' | 'updated' | 'removed' | 'kept', kind?: 'media' }>
 }
 
 interface WriteInput {
@@ -427,7 +428,10 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
     )
   }
 
-  const named = applyComponentName(input.code, component)
+  // Media the shader uses is downloaded into the public folder and loaded from there
+  const localized = await localizeMedia(ctx, applyComponentName(input.code, component), relFile => resolveInsideProject(ctx.detected.dir, relFile))
+  if (localized.media.length) await rememberPublicDir(ctx)
+  const named = localized.code
   if (!pristine && !force && hashContent(current!) !== hashContent(named.replace(/\n?$/, '\n'))) guard()
 
   // Custom components first: the shader imports them, and their final paths can change its imports
@@ -444,7 +448,7 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
 
   if (current !== null) {
     if (hashContent(current) === hash) {
-      return { entry: entryFor(), status: 'unchanged', components: custom.components }
+      return { entry: entryFor(), status: 'unchanged', components: [...custom.components, ...localized.media] }
     }
     if (!pristine && !force) guard()
   }
@@ -454,7 +458,15 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
   return {
     entry: entryFor(),
     status: current === null ? 'installed' : 'updated',
-    components: custom.components
+    components: [...custom.components, ...localized.media]
+  }
+}
+
+/** Write the public folder into shaders.config the first time media lands in it, so it's visible and editable. */
+async function rememberPublicDir(ctx: ProjectContext): Promise<void> {
+  if ((await readConfig(ctx.configFile)).publicDir) return
+  if (await setConfigField(ctx.configFile, 'publicDir', ctx.publicDir)) {
+    consola.info(`Added publicDir: '${ctx.publicDir}' to your shaders config (shader media is saved in ${ctx.publicDir}/shaders/)`)
   }
 }
 
@@ -568,7 +580,7 @@ const COMPONENT_VERBS: Record<WriteResult['components'][number]['status'], strin
 
 /** One line per custom component file touched, for the install / update report. */
 export function componentLines(components: WriteResult['components']): string {
-  return components.map(c => `\n  ${c.file.endsWith('.animations.ts') ? 'animations' : 'custom component'} ${c.file}: ${COMPONENT_VERBS[c.status]}`).join('')
+  return components.map(c => `\n  ${c.kind === 'media' ? 'media' : c.file.endsWith('.animations.ts') ? 'animations' : 'custom component'} ${c.file}: ${COMPONENT_VERBS[c.status]}`).join('')
 }
 
 function report(ctx: ProjectContext, title: string, entry: LockEntry, status: WriteResult['status'], extra?: string, components: WriteResult['components'] = []) {
