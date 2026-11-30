@@ -176,6 +176,10 @@ function generatePropString(props: Record<string, any>, componentType: string, i
             }
           } catch { /* not JSON, treat as string */ }
         }
+        // A prop named like a built-in attribute (Line's `style`): a static style="dashed" is
+        // parsed as CSS into an object, which fails vue-tsc and reaches the prop as {}. A bound
+        // string literal stays a plain string prop.
+        if (kebabKey === 'style' || kebabKey === 'class') return `:${kebabKey}="${formatValue(value)}"`
         return `${kebabKey}="${value}"`
       } else if (Array.isArray(value)) {
         // Array prop (e.g. gradient stops) — bind as a JS array literal.

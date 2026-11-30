@@ -31,7 +31,7 @@ export const componentDefinition = defineShader<ComponentProps>({
         ...noiseColorProps(),
         scale: {
             default: 1.5,
-            description: 'Pattern scale (higher = larger patterns)',
+            description: 'Pattern scale (higher = finer, smaller patterns)',
             ui: { type: 'range', min: -2, max: 5, step: 0.1, label: 'Scale', group: 'Effect' }
         },
         ...noiseToneProps()
