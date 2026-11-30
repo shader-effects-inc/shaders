@@ -3047,7 +3047,8 @@ export function shaderRendererGPU() {
         // Locked: repaint without advancing the timeline (the host owns the clock).
         renderFrameInternal(frameLocked ? 0 : undefined)
         if (root && options?.waitForGpu !== false) await awaitGpuIdle(root)
-        if (wasAnimating) startAnimation()
+        // Torn down during the fence: the loop belongs to the old session, leave it stopped
+        if (wasAnimating && live()) startAnimation()
     }
 
     /**
@@ -3170,6 +3171,9 @@ export function shaderRendererGPU() {
                 syntheticFrame = false
             }
             await awaitCompile()
+            // Torn down (and maybe started again) during the compile: the frame state stepped
+            // above belonged to the old session, so don't draw it into the new one
+            if (!live()) return
             syntheticFrame = true
             try {
                 renderFrameInternal(deltaSeconds, undefined, true)
@@ -3242,7 +3246,8 @@ export function shaderRendererGPU() {
             }
         } finally {
             profiling = false
-            if (wasAnimating) startAnimation()
+            // Torn down during the profile: the loop belongs to the old session, leave it stopped
+            if (wasAnimating && live()) startAnimation()
         }
         if (!samples.length) return null
         const sorted = [...samples].sort((a, b) => a - b)
