@@ -333,6 +333,7 @@ export function lowerWgsl(
     // it in as well would be a redeclaration WGSL refuses (old bodies wrote `let dt = …` before
     // `dt` was a built-in, and must keep working).
     const scope = bodyScope(sourceText)
+    rejectOwnedInputs(explicit, scope)
 
     // Explicit inputs are always passed; automatic ones only when referenced (a callable-only
     // name is not bound as a value), plus the leading arguments of every prop that is called.
@@ -360,14 +361,19 @@ export function lowerWgsl(
     const bodyCalls = callsIn(sourceText)
     const reached = helpers ? helpers.fns.filter((f) => bodyCalls.has(f.name)) : []
     let text = rewriteCalls(sourceText)
+    // The bound values helpers read, by their own names (a built-in threaded under an alias still
+    // needs its frame field written).
+    const threaded = new Set<string>()
     if (helpers) {
+        const thread = threader(scope, takenNames(code, allBindings, helperDecls))
         for (const f of reached) {
             const needs = helpers.needs.get(f.name)!
             if (needs.length === 0) continue
-            const args = needs.map((n) => threadedName(n, scope))
+            const args = needs.map(thread)
             text = appendCallArgs(text, f.name, args)
             needs.forEach((n, i) => {
                 const b = allBindings.get(n)!
+                threaded.add(n)
                 byName.set(args[i]!, args[i] === n ? b : {...b, name: args[i]!})
             })
         }
@@ -381,7 +387,7 @@ export function lowerWgsl(
     const callsShapeAt = host === 'surface' && (bodyCalls.has(SHAPE_AT) || shapeHelpers.length > 0)
     const libExternals = plan?.lib.length ? linkLibFns(plan.lib) : {}
     const libStructs = plan?.lib.length ? libStructSchemas(plan.lib) : new Map<string, unknown>()
-    const builtinsUsed = BUILTIN_FIELDS.filter((f) => byName.has(f))
+    const builtinsUsed = BUILTIN_FIELDS.filter((f) => byName.has(f) || threaded.has(f))
     const recordsSelf = plan?.inputs.some((i) => i.node.kind === 'previousFrame') ?? false
     // Lowered `tgpu.fn`s, one per parameter signature and linked variant. Local to this
     // definition: another definition reusing the same body text links its own helpers.
@@ -486,12 +492,46 @@ function bodyScope(text: string, params: readonly string[] = [], topLevel: strin
 }
 
 /**
- * The name a bound value is handed through under at a call site: its own name, unless the caller
- * declares that name itself where the call can't see past it (a top-level local, or a local that
- * shadows every read), when a reserved `_hp_<name>` carries it instead.
+ * How one function hands bound values on to the helpers it calls: each value under its own name
+ * when the function never declares that name (every call then sees the outer value), else under
+ * a fresh `_hp_<name>` that nothing in the function spells (a local declared anywhere may shadow
+ * the value at some call, even in an inner block). The same value always gets the same name.
+ * `taken` is every name the function can see (see `takenNames`); fresh names are added to it.
  */
-function threadedName(name: string, scope: NameScope): string {
-    return scope.owned.has(name) || (scope.declared.has(name) && !scope.free.has(name)) ? `_hp_${name}` : name
+function threader(scope: NameScope, taken: Set<string>): (name: string) => string {
+    const chosen = new Map<string, string>()
+    return (name) => {
+        if (!scope.owned.has(name) && !scope.declared.has(name)) return name
+        let fresh = chosen.get(name)
+        if (!fresh) {
+            fresh = `_hp_${name}`
+            for (let k = 1; taken.has(fresh); k++) fresh = `_hp_${name}_${k}`
+            taken.add(fresh)
+            chosen.set(name, fresh)
+        }
+        return fresh
+    }
+}
+
+/**
+ * The names a generated parameter must not reuse in a function: every identifier in its code, the
+ * bound values (any of which may become a parameter beside it), and the helper declarations it
+ * may call or name.
+ */
+function takenNames(code: string, bindings: ReadonlyMap<string, Binding>, decls: WgslDecls | null, params: readonly string[] = []): Set<string> {
+    return new Set([
+        ...identifiersIn(code), ...bindings.keys(), ...params,
+        ...(decls ? [...decls.fns, ...decls.structs, ...decls.consts].map((x) => x.name) : []),
+    ])
+}
+
+/** An explicit input is always a parameter, which a top-level local of the same name would redeclare. */
+function rejectOwnedInputs(explicit: readonly Binding[], scope: NameScope): void {
+    for (const b of explicit) {
+        if (scope.owned.has(b.name)) {
+            throw new Error(`wgsl: input '${b.name}' is also declared by the body (let/var/const ${b.name}); rename one of them`)
+        }
+    }
 }
 
 function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bindings: Map<string, Binding>): HelperPlan {
@@ -526,15 +566,26 @@ function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bind
         }
         needs.set(f.name, [...set].sort())
     }
-    const paramNames = new Map(fns.map((f) => [f.name, needs.get(f.name)!.map((n) => threadedName(n, scopes.get(f.name)!))]))
+    const paramNames = new Map(fns.map((f) => {
+        const scope = scopes.get(f.name)!
+        const thread = threader(scope, takenNames(rewritten.get(f.name)!, bindings, decls, f.params.map((p) => p.name)))
+        return [f.name, needs.get(f.name)!.map(thread)]
+    }))
     const bodies = new Map<string, string>()
     for (const f of fns) {
         const own = needs.get(f.name)!
         const ownParams = paramNames.get(f.name)!
+        const scope = scopes.get(f.name)!
         let b = rewritten.get(f.name)!
         for (const g of fns) {
             if (g !== f) b = appendCallArgs(b, g.name, needs.get(g.name)!.map((n) => ownParams[own.indexOf(n)]!))
         }
+        // A value that arrives under a fresh name but is also read by its own name (outside the
+        // block that redeclares it) is bound to that name first.
+        const prelude = own
+            .map((n, i) => (ownParams[i] !== n && scope.free.has(n) && !scope.owned.has(n) ? `let ${n} = ${ownParams[i]};` : ''))
+            .filter(Boolean)
+        if (prelude.length) b = `{\n  ${prelude.join('\n  ')}${b.slice(1)}`
         bodies.set(f.name, b)
     }
     return {fns, structs: decls.structs, consts: decls.consts, needs, paramNames, bodies, bindings, shapeAt}
@@ -938,6 +989,10 @@ export function lowerWgslFunction(
     const bindable = new Map<string, Binding>()
     for (const [name, config] of Object.entries(definition.props)) {
         if (argNames.has(name)) continue
+        // The body's `time` and `aspect` are the layer's: a prop of that name could never be read.
+        if (name === 'time' || name === 'aspect') {
+            throw new Error(`wgsl: prop '${name}' has the name of a value the ${shape.name} body is given (the layer's ${name}); rename the prop`)
+        }
         const type = wgslTypeForProp(config)
         if (!type) continue
         bindable.set(name, {name, type, value: () => {
@@ -964,16 +1019,18 @@ export function lowerWgslFunction(
     let text = body.spec.body
     // Bind what the body reads from outside: a local of the same name is the body's own.
     const scope = bodyScope(text, [...argNames])
+    rejectOwnedInputs([...explicitValues.keys()].map((n) => bindable.get(n)!), scope)
     const used = new Set([...scope.free].filter((id) => bindable.has(id) && !scope.owned.has(id)))
     for (const name of explicitValues.keys()) used.add(name)
-    // A threaded `_hp_<name>` parameter carries the value of `<name>`.
+    // A threaded parameter under a fresh name carries the value of `<name>`.
     const sourceOf = new Map<string, string>()
     if (helpers) {
         const bodyCalls = callsIn(text)
+        const thread = threader(scope, takenNames(text, bindable, helperDecls, [...argNames]))
         for (const f of helpers.fns) {
             const needs = helpers.needs.get(f.name)!
             if (needs.length === 0 || !bodyCalls.has(f.name)) continue
-            const args = needs.map((n) => threadedName(n, scope))
+            const args = needs.map(thread)
             text = appendCallArgs(text, f.name, args)
             needs.forEach((n, i) => {
                 used.add(args[i]!)

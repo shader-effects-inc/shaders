@@ -49,7 +49,11 @@ import * as constants from './constants'
 const DEG_TO_RAD = constants.DEG_TO_RAD
 
 const DEFAULT_HALF_KERNEL = 24
-/** The most texels one tap of a spread-out fixed blur averages (bounds its cost at huge radii). */
+/**
+ * The widest run (in texels) one tap of a spread-out fixed blur area-weights: past it the run
+ * stops growing and small gaps open between taps, which the blur's size hides. Bounds a tap at
+ * MAX_TAP_SPAN + 1 loads at huge radii.
+ */
 const MAX_TAP_SPAN = 8
 
 /** Default compute resolution. ~655k pixels — comparable to 0.5× of a 1080p canvas.
@@ -223,7 +227,8 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
     // input pixels, writing the intermediate at the compute coord. Taps sit `stride` input pixels
     // apart (see buildFixedBlurPassPlan): stride 1 is one load per tap; a spread-out kernel
     // (stride > 1, fractional) area-weights the texels each tap's run overlaps, so the comb has
-    // no holes up to stride 2 and never snaps to an uneven integer pattern. The branch is uniform.
+    // no holes and never snaps to an uneven integer pattern. One weighting for every stride, so a
+    // thin line's contrast moves smoothly as an animated radius grows. The branch is uniform.
     const kernelH = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const p = hLayout.$.params
@@ -244,15 +249,17 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sampleX), d.u32(inputCyI)), 0)
                 sum = sum.add(texel.mul(hLayout.$.weights[off + HALF_KERNEL]))
             }
-        } else if (stride <= 2.0) {
+        } else {
             // Area-weighted taps: each tap stands for the `stride`-wide run of input centred on
-            // it and takes every texel that run overlaps by the overlap (at most three texels up
-            // to stride 2), so the runs tile the row with no gaps. A two-texel lerp would not: at
-            // stride 2 every tap lands on a texel centre, the texels between get no weight, and a
-            // 1 px line drops out of every other output pixel.
+            // it and takes every texel that run overlaps by the overlap, so the runs tile the row
+            // with no gaps. A two-texel lerp would not: at stride 2 every tap lands on a texel
+            // centre, the texels between get no weight, and a 1 px line drops out of every other
+            // output pixel. Past MAX_TAP_SPAN the run stops growing (bounded cost per tap).
             const centerX = d.f32(inputCxI)
-            const halfSpan = stride * 0.5
-            const invStride = 1.0 / stride
+            const width = std.min(stride, MAX_TAP_SPAN)
+            const halfSpan = width * 0.5
+            const invWidth = 1.0 / width
+            const texels = d.i32(std.ceil(width)) + 1
             for (let i = 0; i < count; i++) {
                 const off = i - ah
                 const x = centerX + d.f32(off) * stride
@@ -260,33 +267,14 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 const hi = x + halfSpan
                 const first = d.i32(std.floor(lo + 0.5))
                 let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < 3; j++) {
+                for (let j = 0; j < texels; j++) {
                     const k = first + j
                     const kf = d.f32(k)
                     const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
                     const sx = std.clamp(k, 0, inputWm1)
                     run = run.add(std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sx), d.u32(inputCyI)), 0).mul(cover))
                 }
-                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invStride))
-            }
-        } else {
-            // Taps more than 2 texels apart: two lerped texels per tap leave holes in the comb, and
-            // on a sharp source (text, thin lines) whole strokes fall between taps — a grid in the
-            // result. Each tap averages the run of texels it stands for instead (up to
-            // MAX_TAP_SPAN; past that the gaps are small next to the blur).
-            const centerX = d.f32(inputCxI)
-            const span = std.min(d.i32(std.ceil(stride)), MAX_TAP_SPAN)
-            const invSpan = 1.0 / d.f32(span)
-            const back = d.f32(span - 1) * 0.5
-            for (let i = 0; i < count; i++) {
-                const off = i - ah
-                const first = d.i32(std.round(centerX + d.f32(off) * stride - back))
-                let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < span; j++) {
-                    const sx = std.clamp(first + j, 0, inputWm1)
-                    run = run.add(std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sx), d.u32(inputCyI)), 0))
-                }
-                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invSpan))
+                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invWidth))
             }
         }
         std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
@@ -311,11 +299,13 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sampleY)))
                 sum = sum.add(texel.mul(vLayout.$.weights[off + HALF_KERNEL]))
             }
-        } else if (stride <= 2.0) {
+        } else {
             // Area-weighted taps, as in the H pass.
             const centerY = d.f32(cyi)
-            const halfSpan = stride * 0.5
-            const invStride = 1.0 / stride
+            const width = std.min(stride, MAX_TAP_SPAN)
+            const halfSpan = width * 0.5
+            const invWidth = 1.0 / width
+            const texels = d.i32(std.ceil(width)) + 1
             for (let i = 0; i < count; i++) {
                 const off = i - av
                 const y = centerY + d.f32(off) * stride
@@ -323,30 +313,14 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 const hi = y + halfSpan
                 const first = d.i32(std.floor(lo + 0.5))
                 let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < 3; j++) {
+                for (let j = 0; j < texels; j++) {
                     const k = first + j
                     const kf = d.f32(k)
                     const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
                     const sy = std.clamp(k, 0, computeHeight - 1)
                     run = run.add(std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sy))).mul(cover))
                 }
-                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invStride))
-            }
-        } else {
-            // Same run-averaging as the H pass, so the comb has no holes along Y either.
-            const centerY = d.f32(cyi)
-            const span = std.min(d.i32(std.ceil(stride)), MAX_TAP_SPAN)
-            const invSpan = 1.0 / d.f32(span)
-            const back = d.f32(span - 1) * 0.5
-            for (let i = 0; i < count; i++) {
-                const off = i - av
-                const first = d.i32(std.round(centerY + d.f32(off) * stride - back))
-                let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < span; j++) {
-                    const sy = std.clamp(first + j, 0, computeHeight - 1)
-                    run = run.add(std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sy))))
-                }
-                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invSpan))
+                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invWidth))
             }
         }
         std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)

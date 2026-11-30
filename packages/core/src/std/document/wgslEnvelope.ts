@@ -17,6 +17,7 @@ import type {GpuShaderDefinition} from '../../gpu/contract'
 import type {ComponentProps} from '../../types'
 import {defineShader} from '../lower'
 import {scanIdentifiers, wgsl} from '../wgsl'
+import {freeIdentifiersIn} from '../wgslSource'
 import {propConfigsFromData, type GraphPropConfigData} from './define'
 import {STD_GRAPH_LIMITS, StdGraphError, type WgslEnvelope, type WgslPropKind, type WgslPropSpec} from './types'
 
@@ -244,12 +245,15 @@ export function validateWgslEnvelope(envelope: unknown): WgslEnvelopeValidation 
         const errors = propErrors(props)
         if (errors.length) throw new StdGraphError(summarize(errors))
         const hasShape = Object.values(props).some((spec) => spec.kind === 'shape')
+        // What the body reads from outside: a local it declares itself (`let shapeDistance = …`) is
+        // its own, and needs no shape.
+        const free = freeIdentifiersIn(env.body)
         const shapeNames = ['shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt']
-        if (!hasShape && shapeNames.some((name) => identifiers.has(name))) {
+        if (!hasShape && shapeNames.some((name) => free.has(name))) {
             throw new StdGraphError(`the body reads the shape (${shapeNames.join(' / ')}) but there is no shape: add a prop "shape" of kind "shape"`)
         }
         const role = hasShape ? 'surface' : identifiers.has('child') || identifiers.has('childTexture') ? 'filter' : 'generator'
-        return {ok: true, role, usesTime: identifiers.has('time')}
+        return {ok: true, role, usesTime: free.has('time')}
     } catch (err) {
         return {ok: false, error: err instanceof Error ? err.message : String(err)}
     }

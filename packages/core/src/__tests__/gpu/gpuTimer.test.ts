@@ -84,6 +84,20 @@ describe('createGpuFrameTimer', () => {
         expect(await timer.read()).toMatchObject({passes: 1, untimed: 0})
     })
 
+    it('reads the metadata of the frame it was called for, not of passes timed during the wait', async () => {
+        const {root} = mockRoot(Array.from({length: 128}, (_, i) => BigInt(i)))
+        const timer = createGpuFrameTimer(root)
+        timer.begin()
+        for (let i = 0; i < 64; i++) timer.next('frame')
+        const reading = timer.read()
+        // Another frame starts and overflows while the readback is pending
+        timer.begin()
+        for (let i = 0; i < 66; i++) timer.next('other')
+        const frame = await reading
+        expect(frame).toMatchObject({passes: 64, untimed: 0})
+        expect(frame!.perPass.map((p) => p.label)).toEqual(['frame'])
+    })
+
     it('knows when the device cannot time passes', () => {
         expect(canTimeGpu(mockRoot([]).root)).toBe(true)
         expect(canTimeGpu(mockRoot([], []).root)).toBe(false)

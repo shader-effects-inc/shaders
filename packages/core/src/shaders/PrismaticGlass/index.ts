@@ -353,7 +353,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
             const topRGB = local(mix(keyRGB, rimRGB, 0.5), 'topRGB')
             const studio = areaLightStudio({
                 panels: [
-                    {toward: key, size: [0.55, 0.3], rounding: 0.08, color: keyRGB, gain: mul(u.reflections, 2.6), hotspot: 1.4},
+                    {toward: key, size: [0.63, 0.38], rounding: 0.08, color: keyRGB, gain: mul(u.reflections, 2.6), hotspot: 1.4},
                     {toward: normalize(vec3(mul(keyDir.member('x'), -0.8), -0.15, -0.58)), size: [0.055, 0.9], softness: 0.015, color: rimRGB, gain: mul(u.reflections, 2.2)},
                     {toward: normalize(vec3(mul(keyDir.member('x'), 0.9), 0.1, -0.42)), size: [0.04, 0.9], softness: 0.015, color: rimRGB, gain: mul(u.reflections, 1.2)},
                     {toward: vec3(0, -0.848, -0.53), size: [1.05, 0.04], softness: 0.015, color: topRGB, gain: mul(u.reflections, 1.4)},

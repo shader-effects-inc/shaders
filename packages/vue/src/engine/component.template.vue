@@ -15,7 +15,8 @@ import {
   type LayoutConfig,
   DRAWABLE_WRAPPER_STYLE,
   OVERLAY_WRAPPER_STYLE,
-  findCaptureHost
+  CAPTURE_CONTENT_STYLE,
+  watchCaptureHost
 } from 'shaders-core'
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations'
 
@@ -220,8 +221,9 @@ const orderMarker = ref<HTMLSpanElement | null>(null)
 const isCapturesDOM = !!(componentDefinition as any).capturesDOM
 const captureElement = ref<HTMLElement | null>(null)
 const drawableAttrs = {drawable: '', style: DRAWABLE_WRAPPER_STYLE}
-// Fallback (no html-in-canvas / no WebGPU): the slot moves out of the canvas into the `.shader`
-// container, laid over the canvas as plain HTML — visible and interactive, just not shaded.
+// Fallback (no html-in-canvas / no WebGPU, or a renderer that reports itself unavailable later):
+// the slot moves out of the canvas into the `.shader` container, laid over the canvas as plain
+// HTML — visible and interactive, just not shaded.
 const overlayHost = shallowRef<HTMLElement | null>(null)
 // The overlay is plain DOM above the canvas, so it honours visible / opacity itself (the renderer
 // only applies them to what it draws). display:none keeps the slot mounted.
@@ -231,10 +233,13 @@ const overlayAttrs = computed(() => ({
     + (props.opacity !== undefined ? `opacity:${props.opacity};` : '')
 }))
 if (isCapturesDOM) {
+  let stopWatchingHost: (() => void) | null = null
   onMounted(() => {
-    const host = findCaptureHost(orderMarker.value)
-    if (host && !host.drawable) overlayHost.value = host.element
+    stopWatchingHost = watchCaptureHost(orderMarker.value, (host) => {
+      if (host && !host.drawable) overlayHost.value = host.element
+    })
   })
+  onBeforeUnmount(() => stopWatchingHost?.())
 }
 
 /**
@@ -364,7 +369,7 @@ onBeforeUnmount(() => {
          wrapper), and enabling it moves the same subtree to the overlay host, never remounting it. -->
     <Teleport v-if="isCapturesDOM" :to="overlayHost" :disabled="!overlayHost">
       <div ref="captureElement" v-bind="overlayHost ? overlayAttrs : drawableAttrs">
-        <slot></slot>
+        <div :style="CAPTURE_CONTENT_STYLE"><slot></slot></div>
       </div>
     </Teleport>
     <slot v-else></slot>

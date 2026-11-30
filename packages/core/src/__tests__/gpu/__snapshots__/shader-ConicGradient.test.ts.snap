@@ -96,18 +96,18 @@ exports[`ConicGradient (b) multi-stop array path > emits the shared working-spac
   return (((a * wA) + (b * wB)) / sw);
 }
 
-fn mixHueShortest(hA: f32, cA: f32, hB: f32, cB: f32, wB: f32, sw: f32, achromatic: f32) -> f32 {
-  let wA = (sw - wB);
+fn mixHueShortest(hA: f32, cA: f32, hB: f32, cB: f32, wA: f32, wB: f32, achromatic: f32) -> f32 {
   let hueA = select(hA, hB, ((cA < achromatic) && (wB > 0f)));
   let hueB = select(hB, hueA, ((cB < achromatic) && (wA > 0f)));
   let diff = (hueB - hueA);
   let wrapped = (diff - (floor(((diff + 3.14159265359f) * 0.15915494309f)) * 6.28318530718f));
-  return (hueA + (wrapped * (wB / sw)));
+  let sum = (wA + wB);
+  return (hueA + (wrapped * (wB / select(1f, sum, (sum > 0f)))));
 }
 
 fn awMixOklch(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
   let m = awMix(a, b, wA, wB, sw);
-  return vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wB, sw, 1e-3f));
+  return vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wA, wB, 1e-3f));
 }
 
 struct MixStep {

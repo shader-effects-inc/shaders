@@ -157,11 +157,16 @@ export interface GpuProfile {
     max: number
     /** Frames measured. */
     frames: number
-    /** Passes (compute dispatches + render passes) in one frame. */
+    /**
+     * Passes (compute dispatches + render passes) in one frame. Frames can differ (a layer that
+     * only recomputes when its input changes adds passes to some frames): this is the most any
+     * measured frame used.
+     */
     passes: number
     /**
-     * Passes in a frame past the timer's slots (64). When above 0 the profile is PARTIAL:
-     * `msPerFrame`, `p90`, `max` and `passTimes` cover only the first `passes - untimedPasses`.
+     * The most passes any measured frame left past the timer's slots (64). When above 0 the
+     * profile is PARTIAL: at least one sample, and so `msPerFrame`, `p90`, `max` and
+     * `passTimes`, leaves out that frame's passes beyond the first 64.
      */
     untimedPasses: number
     /** Each pass's median GPU time, slowest first. Labels name the component and the pass
@@ -597,6 +602,11 @@ export function shaderRendererGPU() {
     /** GPU pass timing, created on the first profileGpu call and live only while it runs. */
     let gpuTimer: GpuFrameTimer | null = null
     let profiling = false
+    /**
+     * The timer the frame being drawn writes its timestamps to: set only around profileGpu's own
+     * draws, so an on-demand draw landing while a profile awaits readback isn't counted in it.
+     */
+    let frameTimer: GpuFrameTimer | undefined
 
     // ── Reusable per-frame params (avoids per-frame allocation) ─────────────────────────
     const frameParams = {
@@ -615,10 +625,17 @@ export function shaderRendererGPU() {
     }
     /** How many presses `frameParams.clicks` keeps. Inputs that queue events cap themselves lower. */
     const MAX_CLICK_LOG = 32
-    const recordPress = (): void => {
+    /** Log a press at the pointer; returns its entry in `frameParams.clicks`. */
+    const recordPress = (): {x: number; y: number; time: number} => {
         frameParams.pointerDown = true
-        frameParams.clicks.push({x: pointerX, y: pointerY, time: globalElapsedTime})
-        if (frameParams.clicks.length > MAX_CLICK_LOG) frameParams.clicks.splice(0, frameParams.clicks.length - MAX_CLICK_LOG)
+        const press = {x: pointerX, y: pointerY, time: globalElapsedTime}
+        frameParams.clicks.push(press)
+        if (frameParams.clicks.length > MAX_CLICK_LOG) {
+            const dropped = frameParams.clicks.splice(0, frameParams.clicks.length - MAX_CLICK_LOG)
+            // A script tracks only its presses still in the log (the ones end() has to drop)
+            if (activeScript) for (const c of dropped) activeScript.presses.delete(c)
+        }
+        return press
     }
 
     // ── Frame loop (RAF; throttle decision lives in renderFrameInternal) ────────────────
@@ -1718,14 +1735,15 @@ export function shaderRendererGPU() {
                 releaseShared(root, shared)
                 shared = null
             }
+            // Held by the composition from here, so a pass setup that throws (a layer's
+            // bindInputs hook) releases the reference through disposeComposition
+            if (shared) bc.shared = shared
             const uniformBindGroup = shared && store.buffer
                 ? root.createBindGroup(shared.uniformLayout as never, {[UNIFORM_ENTRY_KEY]: store.buffer} as never) as TgpuBindGroup
                 : store.bindGroup
             const extra = collectComputePipelines(() => pm.setComposition(ir, uniformBindGroup, bufferSize(), mediaResourcesFromIr(ir), shared?.passes))
             computePipelines = computePipelines.concat(extra.pipelines)
-            if (shared) {
-                bc.shared = shared
-            } else if (store.layout) {
+            if (!shared && store.layout) {
                 const own = registerShared(root, shareKey, store.layout, pm.sharedPasses(), pm.compile())
                 if (own) {
                     bc.shared = own
@@ -2876,7 +2894,7 @@ export function shaderRendererGPU() {
                         // afterCompute: re-flush field patches written during compute-node collection
                         // (setExtraField) so they reach the GPU before this frame's passes encode —
                         // see passManager.render's comment (one-frame _vf* domain mismatch otherwise).
-                        comp?.passManager.render(context, frameParams, () => boundComposition?.store.flush(), profiling ? gpuTimer ?? undefined : undefined)
+                        comp?.passManager.render(context, frameParams, () => boundComposition?.store.flush(), frameTimer)
                     } finally {
                         // Pop in `finally` so a throwing frame cannot leave the scope open.
                         if (scopeDevice && comp) {
@@ -3024,9 +3042,7 @@ export function shaderRendererGPU() {
             press(x: number, y: number) {
                 if (!session.open) return
                 move(x, y)
-                recordPress()
-                const last = frameParams.clicks[frameParams.clicks.length - 1]
-                if (last) session.presses.add(last)
+                session.presses.add(recordPress())
             },
             release() {
                 if (session.open) frameParams.pointerDown = false
@@ -3044,6 +3060,7 @@ export function shaderRendererGPU() {
                 if (session.presses.size) {
                     // A new array, so trackers that compare by identity see the change
                     frameParams.clicks = frameParams.clicks.filter((c) => !session.presses.has(c))
+                    session.presses.clear()
                 }
                 const {saved} = session
                 pointerX = saved.pointerX
@@ -3055,12 +3072,24 @@ export function shaderRendererGPU() {
         }
     }
 
+    /** The synthetic frame in progress (or queued last): the next call starts after it. */
+    let syntheticQueue: Promise<void> = Promise.resolve()
+
     const renderSyntheticFrame = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
         // A NaN/Infinity delta would poison every clock (global time + per-node accumulators)
         // for the life of the renderer. Reject before touching any state.
         if (!Number.isFinite(deltaSeconds)) {
             throw new TypeError(`[gpu] renderSyntheticFrame: deltaSeconds must be a finite number, got ${deltaSeconds}`)
         }
+        // One at a time: a frame prepares the shared frameParams (delta, frameId, clock) and then
+        // waits for compiles before drawing, so a second call running in that gap would draw
+        // the first frame with its own timing. Calls queue and run in order.
+        const run = syntheticQueue.then(() => renderSyntheticFrameNow(deltaSeconds, options))
+        syntheticQueue = run.catch(() => undefined)
+        return run
+    }
+
+    const renderSyntheticFrameNow = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
         // An export frame must show the current structure, not the one it replaces
         await awaitCompile()
         if (failureReason || !canRender()) return
@@ -3112,13 +3141,21 @@ export function shaderRendererGPU() {
                 if (!canRender() || timer !== gpuTimer) break
                 timer.begin()
                 lastRenderTime = 0
-                renderFrameInternal(frameLocked ? 0 : undefined)
+                frameTimer = timer
+                try {
+                    renderFrameInternal(frameLocked ? 0 : undefined)
+                } finally {
+                    frameTimer = undefined
+                }
                 // A renderer torn down mid-profile destroys the query set under the read.
                 const frame = await timer.read().catch(() => null)
                 if (!frame) continue
                 samples.push(frame.ms)
-                passes = frame.passes
-                untimedPasses = frame.untimed
+                // Frames can differ in pass count (a dirty mesh field adds passes for a frame):
+                // keep the largest, and the most any sample left untimed, so one partial sample
+                // marks the whole profile partial
+                passes = Math.max(passes, frame.passes + frame.untimed)
+                untimedPasses = Math.max(untimedPasses, frame.untimed)
                 for (const {label, ms, count} of frame.perPass) {
                     perLabelCount.set(label, count)
                     const list = perLabel.get(label)
@@ -3139,7 +3176,7 @@ export function shaderRendererGPU() {
             p90: round(at(0.9)),
             max: round(sorted[sorted.length - 1]),
             frames: samples.length,
-            passes: passes + untimedPasses,
+            passes,
             untimedPasses,
             passTimes: [...perLabel].map(([label, list]) => {
                 const s = [...list].sort((a, b) => a - b)
@@ -3211,20 +3248,22 @@ export function shaderRendererGPU() {
         pointerActive = true
         requestRender()
     }
-    const onPointerUp = (): void => {
+    /** The mouse / touch let go. While a script drives the pointer the release lands on the
+     *  state end() restores (a script begun mid-drag must not hand back a held button), never
+     *  on the scripted press. */
+    const releaseRealPointer = (): void => {
         if (!isInitialized) return
-        if (scriptedInput) return
+        if (activeScript) {
+            activeScript.saved.pointerActive = false
+            activeScript.saved.down = false
+            return
+        }
         pointerActive = false
         frameParams.pointerDown = false
         requestRender()
     }
-    const onTouchEnd = (): void => {
-        if (!isInitialized) return
-        if (scriptedInput) return
-        pointerActive = false
-        frameParams.pointerDown = false
-        requestRender()
-    }
+    const onPointerUp = releaseRealPointer
+    const onTouchEnd = releaseRealPointer
     // Down events arrive window-level (capture) — a press only counts when it lands within THIS
     // canvas's rect, so overlaid content (editor hit layers, hero copy) can't swallow the press
     // yet presses on unrelated UI don't grab the shader.
@@ -3759,7 +3798,10 @@ export function shaderRendererGPU() {
         // session unpressed, with no presses to replay, and no script driving the pointer
         frameParams.pointerDown = false
         frameParams.clicks = []
-        if (activeScript) activeScript.open = false
+        if (activeScript) {
+            activeScript.open = false
+            activeScript.presses.clear()
+        }
         activeScript = null
         scriptedInput = false
         mouseListenersNeeded = false // listeners were just unregistered — re-init must re-attach

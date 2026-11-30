@@ -14,9 +14,10 @@ import {
     type BoundingBoxInput,
     type LayoutConfig,
     type CaptureHost,
-    findCaptureHost,
+    watchCaptureHost,
     DRAWABLE_WRAPPER_STYLE_OBJECT,
-    OVERLAY_WRAPPER_STYLE_OBJECT
+    OVERLAY_WRAPPER_STYLE_OBJECT,
+    CAPTURE_CONTENT_STYLE_OBJECT
 } from 'shaders-core';
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
 // @ts-ignore - replaced at build time
@@ -163,15 +164,16 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
     // <Shader>'s own canvas (html-in-canvas draws an element into its nearest ancestor canvas, which
     // core marks `content="drawable"`). The canvas is found from the in-place marker once mounted;
     // the wrapper is handed to the renderer as the node's `domElement`. Fallback (no html-in-canvas /
-    // no WebGPU): the wrapper goes into the `.shader` container instead, laid over the canvas as
-    // plain HTML — visible and interactive, just not shaded.
+    // no WebGPU, or a renderer that reports itself unavailable later): the wrapper goes into the
+    // `.shader` container instead, laid over the canvas as plain HTML — visible and interactive,
+    // just not shaded.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
     const captureElementRef = useRef<HTMLDivElement | null>(null);
     const [captureHost, setCaptureHost] = useState<CaptureHost | null>(null);
 
     useEffect(() => {
         if (!isCapturesDOM) return;
-        setCaptureHost(findCaptureHost(markerRef.current));
+        return watchCaptureHost(markerRef.current, setCaptureHost);
     }, [isCapturesDOM]);
 
     // Stores the DOM-detected render order
@@ -347,11 +349,11 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
     const capturePortal = isCapturesDOM && captureHost ? createPortal(
         captureHost.drawable ? (
             <div ref={captureElementRef} {...({drawable: ''} as any)} style={DRAWABLE_WRAPPER_STYLE_OBJECT}>
-                {props.children}
+                <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{props.children}</div>
             </div>
         ) : (
             <div style={overlayStyle as React.CSSProperties}>
-                {props.children}
+                <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{props.children}</div>
             </div>
         ),
         captureHost.element

@@ -220,7 +220,7 @@ function isIdReferenced(id: string, allComponents: ComponentConfig[]): boolean {
 // __PRESET_EXPORT_ROUNDING__
 
 export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear' | 'srgb', toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal', options: GeneratePresetCodeOptions = {}): string {
-  customExports = options.customComponents ?? {}
+  setCustomExports(options.customComponents)
   const keptIds = new Set(options.keepIds ?? [])
   preset = roundPresetForExport(preset)
   // Collect unique component types

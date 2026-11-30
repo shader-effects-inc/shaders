@@ -1,5 +1,5 @@
 import { createContext, useContext, onMount, onCleanup, createMemo, createEffect, createSignal, splitProps, createUniqueId, type JSX } from 'solid-js';
-import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery } from 'shaders-core';
+import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable } from 'shaders-core';
 import type { GpuFailureReason } from 'shaders-core';
 import { isExternalUser, startTelemetry } from 'shaders-core/telemetry';
 import { setColorSpaceMode } from 'shaders-core/utilities/transformations';
@@ -56,6 +56,8 @@ export default function Shader(allProps: ShaderProps) {
     let gpuUnavailable: GpuFailureReason | null = null;
     const handleUnavailable = (reason: GpuFailureReason) => {
         gpuUnavailable = reason;
+        // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+        markShaderCanvasUnavailable(canvasRef);
         try {
             props.onUnavailable?.(reason);
         } catch (err) {
@@ -69,10 +71,13 @@ export default function Shader(allProps: ShaderProps) {
     // keeps crashing the GPU is switched off.
     let disposed = false;
     const rendererInstance = withGpuRecovery(shaderRendererGPU(), {
-        rebuild: () => {
+        rebuild: async () => {
             if (disposed) return;
             isInitialized = false;
-            return initializeRenderer();
+            await initializeRenderer();
+            // Off-screen while the rebuild ran: the visibility observer won't fire again until
+            // that changes, so stop the loop it would have stopped
+            if (!wasVisible && rendererInstance.isInitialized()) rendererInstance.stopAnimation();
         },
         onGiveUp: handleUnavailable,
     });
@@ -234,7 +239,7 @@ export default function Shader(allProps: ShaderProps) {
                 shouldSendTelemetry = isExternalUser()
             }
 
-            if (shouldSendTelemetry && !telemetryCollector) {
+            if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
                 startTelemetryWhenReady();
             }
 

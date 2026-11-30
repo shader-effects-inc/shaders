@@ -82,30 +82,35 @@ export interface GeneratePresetCodeOptions {
   keepIds?: string[]
 }
 
-// Set for the duration of one (synchronous) generatePresetCode call.
+// Set at the start of each (synchronous) generatePresetCode call by setCustomExports.
 let customExports: Record<string, CustomComponentExport> = {}
 
 /** A custom export as the generated file binds it: `identifier` is the local name, `imported` the module's export. */
 type BoundCustomExport = CustomComponentExport & { imported: string }
 
-/** Names the library imports may take (every library component, plus the fixed imports). */
-const LIBRARY_BINDINGS = ['Shader', 'CustomShader', 'createShader']
+/** Names a custom import may not take: the library imports and the bindings the generated code declares itself. */
+const RESERVED_BINDINGS = ['Shader', 'CustomShader', 'createShader', 'shader', 'ShaderEffect']
 
-// The bindings resolved for the current customExports (recomputed when the caller passes new ones).
-let boundExports: { source: Record<string, CustomComponentExport>, byType: Map<string, BoundCustomExport> } | null = null
+// The bindings for the current customExports, resolved by setCustomExports.
+let boundExports = new Map<string, BoundCustomExport>()
+
+/** Point the generator at one call's custom components and bind them, so every call sees its own configuration. */
+function setCustomExports(components: Record<string, CustomComponentExport> | undefined) {
+  customExports = components ?? {}
+  boundExports = bindCustomExports(customExports)
+}
 
 /**
  * Give every distinct definition (module + export) its own local name: its identifier, or a
- * numbered alias (Halo2) when another definition or a library import already uses it. Repeated
- * references to one definition share a binding.
+ * numbered alias (Halo2) when another definition, a library import or a generated binding
+ * already uses it. Repeated references to one definition share a binding.
  */
-function bindCustomExports(): Map<string, BoundCustomExport> {
-  if (boundExports && boundExports.source === customExports) return boundExports.byType
-  const taken = new Set([...LIBRARY_BINDINGS, ...Object.keys(shaderMetadata)])
+function bindCustomExports(components: Record<string, CustomComponentExport>): Map<string, BoundCustomExport> {
+  const taken = new Set([...RESERVED_BINDINGS, ...Object.keys(shaderMetadata)])
   const byDefinition = new Map<string, string>()
   const byType = new Map<string, BoundCustomExport>()
-  for (const type of Object.keys(customExports).sort()) {
-    const custom = customExports[type]
+  for (const type of Object.keys(components).sort()) {
+    const custom = components[type]
     const key = custom.from + '\0' + custom.identifier
     let binding = byDefinition.get(key)
     if (!binding) {
@@ -116,12 +121,11 @@ function bindCustomExports(): Map<string, BoundCustomExport> {
     }
     byType.set(type, { ...custom, identifier: binding, imported: custom.identifier })
   }
-  boundExports = { source: customExports, byType }
   return byType
 }
 
 function customExportFor(type: string): BoundCustomExport | null {
-  const bound = bindCustomExports().get(type)
+  const bound = boundExports.get(type)
   if (bound) return bound
   if (type.startsWith('Custom:')) {
     throw new Error('generatePresetCode: "' + type + '" is a custom component; pass options.customComponents["' + type + '"] to say where its definition is imported from')
@@ -3439,7 +3443,7 @@ function roundPresetForExport(preset: PresetConfig): PresetConfig {
 }
 
 export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear' | 'srgb', toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal', options: GeneratePresetCodeOptions = {}): string {
-  customExports = options.customComponents ?? {}
+  setCustomExports(options.customComponents)
   preset = roundPresetForExport(preset)
   const componentsStr = preset.components
     .map(config => generateComponentObject(config, preset.components, '    '))

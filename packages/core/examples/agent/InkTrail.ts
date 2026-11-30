@@ -13,7 +13,13 @@ export default defineShader({
     paint: wgsl`
         let d = length((uv - pointer) * vec2f(aspect, 1.0));
         let stroke = (1.0 - smoothstep(size * 0.5, size, d)) * min(length(pointerVelocity) * 4.0, 1.0);
-        let before = last(uv) * fade;
-        return max(before, vec4f(ink.rgb, 1.0) * stroke);
+        // Straight alpha in and out: the history fades its coverage, never its colour, and the
+        // new stroke lays over it.
+        let before = last(uv);
+        let kept = before.a * fade;
+        let laid = stroke * ink.a;
+        let alpha = laid + kept * (1.0 - laid);
+        let rgb = (ink.rgb * laid + before.rgb * kept * (1.0 - laid)) / max(alpha, 0.0001);
+        return vec4f(rgb, alpha);
     `,
 })

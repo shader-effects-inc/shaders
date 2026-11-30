@@ -2,9 +2,10 @@
 // which files to refresh and can tell a locally edited file from a pristine
 // one. Lives next to shaders.config; plain JSON, safe to commit.
 import { createHash } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ShadersFramework } from '../config'
+import { writeFileAtomic } from './atomicFile'
 
 export const LOCK_FILENAME = 'shaders.lock.json'
 
@@ -104,7 +105,7 @@ function isLockEntry(value: unknown): value is LockEntry {
  * every existing entry.
  */
 export async function readLockFile(dir: string): Promise<LockFile> {
-  const file = path.join(dir, LOCK_FILENAME)
+  const file = lockFilePath(dir)
   let raw: string
   try {
     raw = await readFile(file, 'utf8')
@@ -138,12 +139,22 @@ export async function readLockFile(dir: string): Promise<LockFile> {
   return { version: lock.version, shaders: lock.shaders, components }
 }
 
-export async function writeLockFile(dir: string, lock: LockFile): Promise<void> {
+/** Where the lock file of the project in `dir` lives. */
+export function lockFilePath(dir: string): string {
+  return path.join(dir, LOCK_FILENAME)
+}
+
+/** The lock file's contents for `lock`: entries sorted, so diffs stay small. */
+export function serializeLockFile(lock: LockFile): string {
   const sortedEntries = <T>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)))
   const hasComponents = Object.keys(lock.components).length > 0
   // Stays version 1 (readable by older CLIs) until a custom component is installed
   const sorted = hasComponents
     ? { version: 2, shaders: sortedEntries(lock.shaders), components: sortedEntries(lock.components) }
     : { version: 1, shaders: sortedEntries(lock.shaders) }
-  await writeFile(path.join(dir, LOCK_FILENAME), JSON.stringify(sorted, null, 2) + '\n')
+  return JSON.stringify(sorted, null, 2) + '\n'
+}
+
+export async function writeLockFile(dir: string, lock: LockFile): Promise<void> {
+  await writeFileAtomic(lockFilePath(dir), serializeLockFile(lock))
 }

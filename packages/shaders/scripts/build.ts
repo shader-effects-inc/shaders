@@ -633,7 +633,7 @@ function cdnEntry(bindingEntry: string): esbuild.StdinOptions {
 async function writeBundleTypes(binding: 'react' | 'js') {
   await fs.writeFile(
     path.join(distDir, binding, 'bundle.d.ts'),
-    `export * from './index'\nexport * from '../core/std/index'\n`
+    `export * from './index.js'\nexport * from '../core/std/index.js'\n`
   )
 }
 

@@ -359,8 +359,10 @@ export function appendCallArgs(text: string, name: string, extra: readonly strin
             }
         }
         if (close < 0) continue
+        // WGSL allows a trailing comma (`f(1,)`): reuse it rather than add a second.
         const inner = blank.slice(open + 1, close).trim()
-        inserts.push({index: close, length: 0, replacement: (inner ? ', ' : '') + extra.join(', ')})
+        const sep = inner === '' ? '' : inner.endsWith(',') ? ' ' : ', '
+        inserts.push({index: close, length: 0, replacement: sep + extra.join(', ')})
     }
     return spliceAt(text, inserts)
 }
@@ -463,6 +465,24 @@ export function freeIdentifierRefs(source: string, bound: Iterable<string> = [])
 /** The names `freeIdentifierRefs` finds, as a set. */
 export function freeIdentifiersIn(source: string, bound: Iterable<string> = []): Set<string> {
     return new Set(freeIdentifierRefs(source, bound).map((r) => r.name))
+}
+
+/**
+ * The names a piece of WGSL reads from outside, whether it is a body (statements) or a block of
+ * declarations (each fn's body with its parameters bound, each const's value). Text that is
+ * neither cleanly is read as a body.
+ */
+export function freeIdentifiersInCode(source: string): Set<string> {
+    let decls: WgslDecls
+    try {
+        decls = parseWgslDecls(source)
+    } catch {
+        return freeIdentifiersIn(source)
+    }
+    const out = new Set<string>()
+    for (const f of decls.fns) for (const n of freeIdentifiersIn(f.body, f.params.map((p) => p.name))) out.add(n)
+    for (const c of decls.consts) for (const n of identifiersIn(c.value)) out.add(n)
+    return out
 }
 
 /** Replace each free use of a name in `values` (see `freeIdentifierRefs`) with its value. */

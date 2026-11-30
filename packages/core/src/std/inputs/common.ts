@@ -50,9 +50,12 @@ export function canvasTextureSize(
     const h = Math.max(1, canvas.height * (opts.scale ?? 1))
     const max = opts.max ?? 4096
     const fit = Math.min(1, max / Math.max(w, h), opts.maxPixels ? Math.sqrt(opts.maxPixels / (w * h)) : 1)
-    // Rounding down when shrunk keeps the result inside both limits.
-    const side = (n: number) => Math.max(1, fit < 1 ? Math.floor(n * fit) : Math.round(n))
-    return {width: side(w), height: side(h)}
+    // Rounding down when shrunk keeps the result inside both limits. Unshrunk sides round to the
+    // nearest pixel, unless both rounding up would carry the area past `maxPixels`.
+    const side = (n: number, round: (x: number) => number) => Math.max(1, fit < 1 ? Math.floor(n * fit) : round(n))
+    const rounded = {width: side(w, Math.round), height: side(h, Math.round)}
+    if (opts.maxPixels && rounded.width * rounded.height > opts.maxPixels) return {width: side(w, Math.floor), height: side(h, Math.floor)}
+    return rounded
 }
 
 /**

@@ -339,19 +339,20 @@ const awMix = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b, w
  * difference is wrapped into [-π, π)), and an achromatic endpoint (chroma/saturation below
  * `achromatic`) borrows the other endpoint's hue so grey/white/black never drag in a junk hue.
  * Only an endpoint that contributes lends its hue: at a weight of 0 (t at an end, a transparent
- * stop or overlay) the result is the other endpoint's own hue. Same weight fraction as awMix
- * (wB / sw), with `sw` = max(wA + wB, ε), so wA is `sw - wB`. Exported for CPU golden tests
- * (DualFn).
+ * stop or overlay) the result is the other endpoint's own hue. Takes the endpoints' actual
+ * weights and moves by wB / (wA + wB), unfloored: a floored divisor (awMix's `sw`) would stop
+ * short of B when the weights are tiny. Both weights 0 (nothing visible) gives A's hue.
+ * Exported for CPU golden tests (DualFn).
  */
 export const mixHueShortest = tgpu.fn([d.f32, d.f32, d.f32, d.f32, d.f32, d.f32, d.f32], d.f32)(
-    (hA, cA, hB, cB, wB, sw, achromatic) => {
+    (hA, cA, hB, cB, wA, wB, achromatic) => {
         'use gpu'
-        const wA = sw - wB
         const hueA = std.select(hA, hB, cA < achromatic && wB > d.f32(0))
         const hueB = std.select(hB, hueA, cB < achromatic && wA > d.f32(0))
         const diff = hueB - hueA
         const wrapped = diff - std.floor((diff + PI_F) * INV_TWO_PI) * TWO_PI
-        return hueA + wrapped * (wB / sw)
+        const sum = wA + wB
+        return hueA + wrapped * (wB / std.select(d.f32(1), sum, sum > d.f32(0)))
     },
 )
 
@@ -359,14 +360,14 @@ export const mixHueShortest = tgpu.fn([d.f32, d.f32, d.f32, d.f32, d.f32, d.f32,
 const awMixOklch = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b, wA, wB, sw) => {
     'use gpu'
     const m = awMix(a, b, wA, wB, sw)
-    return d.vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wB, sw, OKLCH_ACHROMATIC))
+    return d.vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wA, wB, OKLCH_ACHROMATIC))
 })
 
 /** awMix for CIE LCh (L, C, h): L/C alpha-weighted, h shortest-arc. */
 const awMixLch = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b, wA, wB, sw) => {
     'use gpu'
     const m = awMix(a, b, wA, wB, sw)
-    return d.vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wB, sw, LCH_ACHROMATIC))
+    return d.vec3f(m.x, m.y, mixHueShortest(a.z, a.y, b.z, b.y, wA, wB, LCH_ACHROMATIC))
 })
 
 /**
@@ -378,14 +379,14 @@ const awMixHsl = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b
     const m = awMix(a, b, wA, wB, sw)
     const chromaA = a.y * (1.0 - std.abs(a.z * 2.0 - 1.0))
     const chromaB = b.y * (1.0 - std.abs(b.z * 2.0 - 1.0))
-    return d.vec3f(mixHueShortest(a.x, chromaA, b.x, chromaB, wB, sw, HS_ACHROMATIC), m.y, m.z)
+    return d.vec3f(mixHueShortest(a.x, chromaA, b.x, chromaB, wA, wB, HS_ACHROMATIC), m.y, m.z)
 })
 
 /** awMix for HSV (h, s, v): s/v alpha-weighted, h shortest-arc; achromatic judged on chroma s·v. */
 const awMixHsv = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b, wA, wB, sw) => {
     'use gpu'
     const m = awMix(a, b, wA, wB, sw)
-    return d.vec3f(mixHueShortest(a.x, a.y * a.z, b.x, b.y * b.z, wB, sw, HS_ACHROMATIC), m.y, m.z)
+    return d.vec3f(mixHueShortest(a.x, a.y * a.z, b.x, b.y * b.z, wA, wB, HS_ACHROMATIC), m.y, m.z)
 })
 
 /**

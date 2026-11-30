@@ -13,10 +13,11 @@
         type BoundingBoxConfig,
         type BoundingBoxInput,
         type LayoutConfig,
-        findCaptureHost,
+        watchCaptureHost,
         supportsHtmlInCanvas,
         DRAWABLE_WRAPPER_STYLE,
-        OVERLAY_WRAPPER_STYLE
+        OVERLAY_WRAPPER_STYLE,
+        CAPTURE_CONTENT_STYLE
     } from 'shaders-core';
     import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
 
@@ -209,23 +210,25 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
     // capturesDOM (HTMLInCanvas): children render in a `<div drawable>` wrapper moved INTO the
     // <Shader>'s own canvas (html-in-canvas draws an element into its nearest ancestor canvas, which
     // core marks `content="drawable"`). The wrapper is handed to the renderer as the node's
-    // `domElement`. Fallback (no html-in-canvas / no WebGPU): the wrapper goes into the `.shader`
-    // container instead, laid over the canvas as plain HTML — visible and interactive, just not
-    // shaded. The action decides and decorates; registration only needs the (synchronous) support
+    // `domElement`. Fallback (no html-in-canvas / no WebGPU, or a renderer that reports itself
+    // unavailable later): the wrapper goes into the `.shader` container instead, laid over the
+    // canvas as plain HTML — visible and interactive, just not shaded. The action decides and decorates; registration only needs the (synchronous) support
     // check, so it doesn't depend on whether the action or onMount runs first.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
     let captureElement: HTMLDivElement | undefined;
 
     function mountCaptureWrapper(node: HTMLElement) {
-        const host = findCaptureHost(node);
-        if (host?.drawable) {
-            node.setAttribute('drawable', '');
-            node.style.cssText = DRAWABLE_WRAPPER_STYLE;
-        } else {
-            node.style.cssText = OVERLAY_WRAPPER_STYLE;
-        }
-        host?.element.appendChild(node);
-        return { destroy() { node.remove(); } };
+        const stopWatchingHost = watchCaptureHost(node, (host) => {
+            if (host?.drawable) {
+                node.setAttribute('drawable', '');
+                node.style.cssText = DRAWABLE_WRAPPER_STYLE;
+            } else {
+                node.removeAttribute('drawable');
+                node.style.cssText = OVERLAY_WRAPPER_STYLE;
+            }
+            host?.element.appendChild(node);
+        });
+        return { destroy() { stopWatchingHost(); node.remove(); } };
     }
 
     // DOM marker ref for determining render order from template position
@@ -376,6 +379,6 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
 </span>
 {#if isCapturesDOM}
     <div use:mountCaptureWrapper bind:this={captureElement}>
-        {@render children?.()}
+        <div style={CAPTURE_CONTENT_STYLE}>{@render children?.()}</div>
     </div>
 {/if}

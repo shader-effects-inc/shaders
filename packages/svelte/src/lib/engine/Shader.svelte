@@ -1,6 +1,6 @@
 <script lang="ts">
   import { setContext, onMount, onDestroy } from 'svelte';
-  import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery } from 'shaders-core';
+  import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable } from 'shaders-core';
   import type { UniformsMap, BlendMode, NodeMetadata, GpuFailureReason, GpuRecoveryControls } from 'shaders-core';
   import { isExternalUser, startTelemetry } from 'shaders-core/telemetry';
   import { setColorSpaceMode } from 'shaders-core/utilities/transformations';
@@ -169,7 +169,7 @@
         shouldSendTelemetry = isExternalUser();
       }
 
-      if (shouldSendTelemetry && !telemetryCollector) {
+      if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
         startTelemetryWhenReady();
       }
 
@@ -216,6 +216,8 @@
   onMount(async () => {
     const handleUnavailable = (reason: GpuFailureReason) => {
       gpuUnavailable = reason;
+      // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+      markShaderCanvasUnavailable(canvasRef);
       try {
         onunavailable?.(reason);
       } catch (err) {
@@ -228,7 +230,13 @@
     // (the reset signal re-registers every layer), and a layer that keeps crashing the GPU is
     // switched off.
     rendererInstance = withGpuRecovery(shaderRendererGPU(), {
-      rebuild: () => (destroyed ? undefined : initializeRenderer()),
+      rebuild: async () => {
+        if (destroyed) return;
+        await initializeRenderer();
+        // Off-screen while the rebuild ran: the visibility observer won't fire again until that
+        // changes, so stop the loop it would have stopped
+        if (!wasVisible && rendererInstance?.isInitialized()) rendererInstance.stopAnimation();
+      },
       onGiveUp: handleUnavailable,
     });
     rendererInstance.setOnReady(() => onready?.());

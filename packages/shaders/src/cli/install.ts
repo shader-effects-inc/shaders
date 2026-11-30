@@ -6,15 +6,16 @@
 //                  watermarked preview when you don't have Pro — see presets.ts)
 //   (nothing)      pick from the shaders in the connected project
 import { lstatSync, realpathSync } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { consola } from 'consola'
 import { api, ApiError, GoneError, projectGone } from './api'
 import { ensureSignedIn, getSignedInState, type Credentials } from './auth'
 import { readConfig, setConfigField } from './configFile'
 import { cancelled, chooseProject, init, isInteractive, type InitFlags } from './init'
-import { localizeMedia } from './media'
-import { hashContent, readLockFile, writeLockFile, type ComponentLockEntry, type LockEntry, type LockFile, type LockSource } from './lockFile'
+import { writeFileAtomic } from './atomicFile'
+import { downloadMedia, planMedia, pointAtLocalMedia } from './media'
+import { hashContent, lockFilePath, readLockFile, serializeLockFile, writeLockFile, type ComponentLockEntry, type LockEntry, type LockFile, type LockSource } from './lockFile'
 import { clonePreset, ensureProject, isPresetRef, offerPro, presetSource, renderPreviewFile, resolvePreset, type PresetSummary } from './presets'
 import { hasProjectConfig, resolveProjectContext, type ProjectContext } from './project'
 import type { ShadersFramework } from '../config'
@@ -260,32 +261,41 @@ interface FileOp {
 }
 
 /**
- * Apply planned file changes in order. When one fails, the ones already applied are put back
- * (files restored, new files removed), so a shader is never left half-installed.
+ * Apply planned file changes in order. Each write is atomic (staged beside the file, then renamed
+ * over it), so a failed write leaves its destination untouched. When one fails, the ones already
+ * applied are put back (files restored, new files removed), so a shader is never left half-installed.
  */
 async function applyFileOps(ops: FileOp[]): Promise<void> {
   const done: FileOp[] = []
   try {
     for (const op of ops) {
-      if (op.next === null) {
-        await rm(op.absFile, { force: true })
-      } else {
-        await mkdir(path.dirname(op.absFile), { recursive: true })
-        await writeFile(op.absFile, op.next)
-      }
+      if (op.next === null) await rm(op.absFile, { force: true })
+      else await writeFileAtomic(op.absFile, op.next)
       done.push(op)
     }
   } catch (error) {
     for (const op of done.reverse()) {
       try {
         if (op.previous === null) await rm(op.absFile, { force: true })
-        else await writeFile(op.absFile, op.previous)
+        else await writeFileAtomic(op.absFile, op.previous)
       } catch {
         // Best effort: the original error is the one worth reporting
       }
     }
     throw error
   }
+}
+
+/**
+ * Apply `ops` together with the lock file that describes them, as one change: the lock is written
+ * last, and if it can't be, the files are put back. `lock` (the in-memory copy later refs build
+ * on) takes the staged state only once everything is on disk.
+ */
+async function commitWithLock(ctx: ProjectContext, ops: FileOp[], lock: LockFile, staged: LockFile): Promise<void> {
+  const lockFile = lockFilePath(ctx.detected.dir)
+  await applyFileOps([...ops, { absFile: lockFile, previous: await readIfExists(lockFile), next: serializeLockFile(staged) }])
+  lock.shaders = staged.shaders
+  lock.components = staged.components
 }
 
 /** Escape a string for use inside a RegExp. */
@@ -426,11 +436,15 @@ async function planAnimationsFile(ctx: ProjectContext, shaderFile: string, title
   const relFile = animationsFileFor(shaderFile)
   const absFile = resolveInsideProject(ctx.detected.dir, relFile)
   const current = await readIfExists(absFile)
-  const ours = current !== null && existing?.animationsHash !== undefined
+  // `tracked`: the lock says we wrote this file (it may since have been deleted); `ours`: and it's still there
+  const tracked = existing?.animationsHash !== undefined
+  const ours = current !== null && tracked
   const pristine = current === null || (ours && hashContent(current) === existing!.animationsHash)
   const plan: AnimationsPlan = { hash: undefined, ops: [], components: [] }
 
-  if (!animations?.length && !(keepModule && ours)) {
+  // An edited component kept as it is may still import a module we wrote, even one deleted since:
+  // it stays (or comes back) exporting an empty list rather than leaving that import broken
+  if (!animations?.length && !(keepModule && tracked)) {
     // Animations removed in the editor: remove the file we wrote, keep one with local edits
     if (ours) {
       if (pristine) {
@@ -460,18 +474,20 @@ async function planAnimationsFile(ctx: ProjectContext, shaderFile: string, title
 }
 
 /**
- * Refresh only a shader's animations file: `update` does this when the component itself has local
- * edits (often the wiring that plays its animations), so new timings still arrive. Returns the
- * files written, or removed, and updates the lock entry's hash. The edited component may import
- * the file, so it is never removed here: with no animations left it exports an empty list.
+ * Refresh only the animations file of the shader at lock key `id`: `update` does this when the
+ * component itself has local edits (often the wiring that plays its animations), so new timings
+ * still arrive. Writes the file (or removes it) and the lock entry's new hash together, and returns
+ * the files touched. The edited component may import the file, so it is never removed here: with
+ * no animations left it exports an empty list.
  */
-export async function refreshAnimationsFile(ctx: ProjectContext, response: CodeResponse, existing: LockEntry, force: boolean): Promise<{ entry: LockEntry, components: WriteResult['components'] }> {
+export async function refreshAnimationsFile(ctx: ProjectContext, response: CodeResponse, id: string, lock: LockFile, force: boolean): Promise<WriteResult['components']> {
+  const existing = lock.shaders[id]
   const plan = await planAnimationsFile(ctx, existing.file, response.title, response.animations, existing, force, true)
-  await applyFileOps(plan.ops)
   const entry: LockEntry = { ...existing }
   if (plan.hash) entry.animationsHash = plan.hash
   else delete entry.animationsHash
-  return { entry, components: plan.components }
+  await commitWithLock(ctx, plan.ops, lock, { ...lock, shaders: { ...lock.shaders, [id]: entry } })
+  return plan.components
 }
 
 /**
@@ -490,9 +506,11 @@ async function freeComponentFile(ctx: ProjectContext, suggested: string, type: s
 }
 
 /**
- * Write (or rewrite) one component file and return its lock entry. Shared by
- * install and update: `existing` is the current lock entry when refreshing,
- * used to keep the file name stable across title changes.
+ * Write (or rewrite) one component file, its companions and its lock entry (under `input.id`),
+ * and return the entry. Shared by install and update: `existing` is the current lock entry when
+ * refreshing, used to keep the file name stable across title changes. Every local-edit check runs
+ * before anything is written: media, config, files and the lock only change once they've passed,
+ * and the files and the lock land together (see `commitWithLock`).
  */
 export async function writeComponentFile(ctx: ProjectContext, input: WriteInput, existing: LockEntry | null, lock: LockFile, force: boolean): Promise<WriteResult> {
   const { component, relFile } = existing
@@ -501,7 +519,6 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
   const absFile = resolveInsideProject(ctx.detected.dir, relFile)
   const current = await readIfExists(absFile)
 
-  // Refuse before writing anything else when the shader file itself is protected
   const pristine = current === null || (existing ? hashContent(current) === existing.hash : false)
   const guard = () => {
     throw new Error(
@@ -511,33 +528,36 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
     )
   }
 
-  // Media the shader uses is downloaded into the public folder and loaded from there
-  const localized = await localizeMedia(ctx, applyComponentName(input.code, component), relFile => resolveInsideProject(ctx.detected.dir, relFile))
-  if (localized.media.length) await rememberPublicDir(ctx)
-  const named = localized.code
-  if (!pristine && !force && hashContent(current!) !== hashContent(named.replace(/\n?$/, '\n'))) guard()
-
-  // Plan the companions first (their final paths can change the shader's imports). Every
-  // local-edit check runs before any file or the lock changes, so a refusal leaves both untouched.
+  // Plan the companions first (their final paths can change the shader's imports), and the media
+  // the shader uses, which is downloaded into the public folder and loaded from there.
+  const named = applyComponentName(input.code, component)
   const custom = await planCustomFiles(ctx, input.id, relFile, named, input.files ?? [], lock, force)
-  const code = custom.code.replace(/\n?$/, '\n')
-  const hash = hashContent(code)
+  const media = planMedia(ctx, named, file => resolveInsideProject(ctx.detected.dir, file))
+  const finalCode = (local: ReadonlySet<string>) => pointAtLocalMedia(custom.code, media, local).replace(/\n?$/, '\n')
   // Keyframe animations: a data file beside the component, refreshed on every update
   const animations = await planAnimationsFile(ctx, relFile, input.title, input.animations, existing, force)
-  const unchanged = current !== null && hashContent(current) === hash
-  if (!unchanged && current !== null && !pristine && !force) guard()
+  // An edited shader file may only be replaced when it already matches the final output
+  const matches = (code: string) => current !== null && hashContent(current) === hashContent(code)
+  if (!pristine && !force && !matches(finalCode(new Set(media.map(file => file.url))))) guard()
 
-  const ops = [...custom.ops, ...animations.ops]
-  if (!unchanged) ops.push({ absFile, previous: current, next: code })
-  await applyFileOps(ops)
-  lock.components = custom.lockComponents
+  // Every check has passed: fetch the media, then settle the code on what actually arrived (a
+  // file that couldn't be downloaded keeps its shaders.com URL)
+  const fetched = await downloadMedia(media)
+  const code = finalCode(fetched.local)
+  if (!pristine && !force && !matches(code)) guard()
+  if (fetched.local.size) await rememberPublicDir(ctx)
+  const hash = hashContent(code)
+  const unchanged = matches(code)
 
   const entry = makeEntry(existing, component, relFile, ctx.framework, hash, input)
   if (animations.hash) entry.animationsHash = animations.hash
+  const ops = [...custom.ops, ...animations.ops]
+  if (!unchanged) ops.push({ absFile, previous: current, next: code })
+  await commitWithLock(ctx, ops, lock, { ...lock, shaders: { ...lock.shaders, [input.id]: entry }, components: custom.lockComponents })
   return {
     entry,
     status: unchanged ? 'unchanged' : current === null ? 'installed' : 'updated',
-    components: [...custom.components, ...animations.components, ...localized.media]
+    components: [...custom.components, ...animations.components, ...fetched.media]
   }
 }
 
@@ -672,8 +692,6 @@ async function installShader(ctx: ProjectContext, credentials: Credentials, id: 
   const response = await fetchCode(credentials, id, ctx.framework)
   const existing = lock.shaders[id] ?? null
   const { entry, status, components } = await writeShaderFile(ctx, response, existing, lock, flags.force)
-  lock.shaders[id] = entry
-  await writeLockFile(ctx.detected.dir, lock)
 
   if (ctx.project && response.kind === 'shader' && response.project_id && response.project_id !== ctx.project) {
     consola.warn(`"${response.title}" belongs to a different Shaders project than this codebase is connected to`)
@@ -714,8 +732,6 @@ async function installPreset(ctx: ProjectContext, ref: string, lock: LockFile, f
         updatedAt: null,
         source: presetSource(preset, 'preview')
       }, existing, lock, flags.force)
-      lock.shaders[preset.id] = entry
-      await writeLockFile(ctx.detected.dir, lock)
       report(ctx, preset.title, entry, status, 'Watermarked preview — run `npx shaders update` once you have Pro to swap in the real component')
       return session
     }
@@ -765,9 +781,11 @@ export async function upgradeToClone(ctx: ProjectContext, credentials: Credentia
       source: presetSource(preset, 'preset'),
       pending: true
     }
-    if (existingKey && existingKey !== cloneId) delete lock.shaders[existingKey]
-    lock.shaders[cloneId] = pending
-    await writeLockFile(ctx.detected.dir, lock)
+    // Pinned on disk before the in-memory lock changes, so a failed write leaves both as they were
+    const shaders = { ...lock.shaders, [cloneId]: pending }
+    if (existingKey && existingKey !== cloneId) delete shaders[existingKey]
+    await writeLockFile(ctx.detected.dir, { ...lock, shaders })
+    lock.shaders = shaders
   }
 
   // Phase 2 — fetch the clone's source and write the component file.
@@ -780,9 +798,7 @@ export async function upgradeToClone(ctx: ProjectContext, credentials: Credentia
     animations: response.animations,
     updatedAt: response.updated_at ?? pending.updatedAt,
     source: presetSource(preset, 'preset')
-  }, pending, lock, force)
-  lock.shaders[cloneId] = entry // makeEntry never sets `pending` → marker cleared
-  await writeLockFile(ctx.detected.dir, lock)
+  }, pending, lock, force) // writes the entry under cloneId; makeEntry never sets `pending` → marker cleared
   report(ctx, response.title, entry, existing ? 'updated' : status,
     `Added to your project as shader ${cloneId} — edit it with \`npx shaders open\``, components)
 }

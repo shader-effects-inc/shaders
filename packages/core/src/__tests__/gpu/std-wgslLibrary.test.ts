@@ -93,6 +93,8 @@ describe('wgsl source reader edge cases', () => {
     it('inserts trailing arguments into nested calls, ignoring parens in comments', () => {
         expect(appendCallArgs('f(f(1))', 'f', ['ctx'])).toBe('f(f(1, ctx), ctx)')
         expect(appendCallArgs('f(/* ) */ 2)', 'f', ['ctx'])).toBe('f(/* ) */ 2, ctx)')
+        expect(appendCallArgs('f(1,)', 'f', ['ctx'])).toBe('f(1, ctx)')
+        expect(appendCallArgs('f()', 'f', ['ctx'])).toBe('f(ctx)')
         expect(appendCallArgs('g(f())', 'f', ['a', 'b'])).toBe('g(f(a, b))')
     })
 

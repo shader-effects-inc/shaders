@@ -241,6 +241,15 @@ describe('input kit edge cases', () => {
         expect([...fns]).toEqual(['latest'])
     })
 
+    it('reaches the types the helper structs and consts use, without their unused functions', () => {
+        const helpers = 'struct Saved { value: Worley }\nconst K: f32 = scale2(1.0);\nfn unused() -> vec4f { return other(0); }'
+        const {ids, fns} = helperReach(helpers, 'return vec4f(1.0);')
+        expect(ids.has('Worley')).toBe(true)
+        expect(ids.has('scale2')).toBe(true)
+        expect(ids.has('other')).toBe(false)
+        expect(fns.size).toBe(0)
+    })
+
     it('gives reads whose names sanitize alike distinct helpers', () => {
         const reads: ModuleTextureRead[] = [{call: 'field.slope', texture: tex()}, {call: 'field_slope', texture: tex()}]
         const out = rewriteForModule('let a = field.slope(uv); let b = field_slope(uv);', {propSlots: []}, reads)
@@ -276,6 +285,9 @@ describe('input kit edge cases', () => {
         expect(big.width * big.height).toBeLessThanOrEqual(8_388_608)
         expect(big.width / big.height).toBeCloseTo(16 / 9, 2)
         expect(canvasTextureSize({width: 800, height: 600}, {scale: 0.5})).toEqual({width: 400, height: 300})
+        // Both sides rounding up would carry the area past the cap: they round down instead.
+        const edge = canvasTextureSize({width: 5793, height: 5791}, {scale: 0.5, maxPixels: 8_388_608})
+        expect(edge).toEqual({width: 2896, height: 2895})
     })
 
     it('writes only valid WGSL float literals', () => {

@@ -1,5 +1,5 @@
 import React, {useRef, useEffect, useId, createContext, useMemo, useState} from 'react';
-import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery} from 'shaders-core';
+import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable} from 'shaders-core';
 import type {GpuFailureReason} from 'shaders-core';
 import {isExternalUser, startTelemetry} from 'shaders-core/telemetry';
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
@@ -73,6 +73,8 @@ export const Shader: React.FC<ShaderProps> = ({
     const gpuUnavailableRef = useRef<GpuFailureReason | null>(null);
     const handleUnavailable = (reason: GpuFailureReason) => {
         gpuUnavailableRef.current = reason;
+        // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+        markShaderCanvasUnavailable(canvasRef.current);
         try {
             onUnavailableRef.current?.(reason);
         } catch (err) {
@@ -279,7 +281,7 @@ export const Shader: React.FC<ShaderProps> = ({
                 shouldSendTelemetryRef.current = isExternalUser()
             }
 
-            if (shouldSendTelemetryRef.current && !telemetryCollectorRef.current) {
+            if (shouldSendTelemetryRef.current && !telemetryCollectorRef.current && !telemetryStartTimeoutRef.current) {
                 startTelemetryWhenReady();
             }
 
@@ -299,7 +301,10 @@ export const Shader: React.FC<ShaderProps> = ({
         if (inFlight) await inFlight;
         if (isCleanedUpRef.current) return;
         isInitializedRef.current = false;
-        return initializeRenderer();
+        await initializeRenderer();
+        // Off-screen while the rebuild ran: the visibility observer won't fire again until that
+        // changes, so stop the loop it would have stopped
+        if (!wasVisibleRef.current && rendererRef.current?.isInitialized()) rendererRef.current.stopAnimation();
     };
 
     // Setup visibility observer for container hide/show detection

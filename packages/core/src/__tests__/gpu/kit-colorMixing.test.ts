@@ -145,22 +145,30 @@ describe('colorMixing — hue interpolation (shortest arc + achromatic endpoints
     it('mixHueShortest wraps the difference into [-π, π)', () => {
         const a = (350 / DEG), b = (10 / DEG)
         // halfway between 350° and 10° is 0°, not 180°
-        expect(wrapDeg(cm.mixHueShortest(a, 1, b, 1, 0.5, 1, 0.001) * DEG)).toBeCloseTo(0, 3)
+        expect(wrapDeg(cm.mixHueShortest(a, 1, b, 1, 0.5, 0.5, 0.001) * DEG)).toBeCloseTo(0, 3)
         // a quarter of the way from 10° to 350° goes DOWN through 5°
-        expect(wrapDeg(cm.mixHueShortest(b, 1, a, 1, 0.25, 1, 0.001) * DEG)).toBeCloseTo(5, 3)
-        // weight fraction = wB / sw (alpha-weighted), endpoints exact
-        expect(cm.mixHueShortest(1, 1, 2, 1, 0, 1, 0.001)).toBeCloseTo(1, 6)
-        expect(wrapDeg(cm.mixHueShortest(1, 1, 2, 1, 1, 1, 0.001) * DEG)).toBeCloseTo(2 * DEG, 3)
+        expect(wrapDeg(cm.mixHueShortest(b, 1, a, 1, 0.75, 0.25, 0.001) * DEG)).toBeCloseTo(5, 3)
+        // weight fraction = wB / (wA + wB) (alpha-weighted), endpoints exact
+        expect(cm.mixHueShortest(1, 1, 2, 1, 1, 0, 0.001)).toBeCloseTo(1, 6)
+        expect(wrapDeg(cm.mixHueShortest(1, 1, 2, 1, 0, 1, 0.001) * DEG)).toBeCloseTo(2 * DEG, 3)
     })
     it('mixHueShortest: an achromatic endpoint borrows the other hue', () => {
-        expect(cm.mixHueShortest(3, 0, 1, 1, 0.5, 1, 0.001)).toBeCloseTo(1, 6)
-        expect(cm.mixHueShortest(1, 1, -2.5, 0, 0.5, 1, 0.001)).toBeCloseTo(1, 6)
+        expect(cm.mixHueShortest(3, 0, 1, 1, 0.5, 0.5, 0.001)).toBeCloseTo(1, 6)
+        expect(cm.mixHueShortest(1, 1, -2.5, 0, 0.5, 0.5, 0.001)).toBeCloseTo(1, 6)
     })
     it('mixHueShortest: a zero-weight endpoint lends no hue', () => {
         // t = 0: a near-grey A keeps its own hue, not B's
-        expect(cm.mixHueShortest(3, 0.0005, 1, 1, 0, 1, 0.001)).toBeCloseTo(3, 6)
-        // t = 1 (wA = sw - wB = 0): a near-grey B keeps its own hue, not A's
-        expect(wrapDeg(cm.mixHueShortest(1, 1, -2.5, 0.0005, 1, 1, 0.001) * DEG)).toBeCloseTo(wrapDeg(-2.5 * DEG), 3)
+        expect(cm.mixHueShortest(3, 0.0005, 1, 1, 1, 0, 0.001)).toBeCloseTo(3, 6)
+        // t = 1 (wA = 0): a near-grey B keeps its own hue, not A's
+        expect(wrapDeg(cm.mixHueShortest(1, 1, -2.5, 0.0005, 0, 1, 0.001) * DEG)).toBeCloseTo(wrapDeg(-2.5 * DEG), 3)
+    })
+    it('mixHueShortest: tiny weights still reach the contributing endpoint', () => {
+        // t = 1 with a nearly transparent B: only B contributes, so the hue is B's (a floored
+        // divisor would stop halfway), and a near-grey B keeps its own hue
+        expect(cm.mixHueShortest(1, 1, 2, 1, 0, 0.0005, 0.001)).toBeCloseTo(2, 5)
+        expect(wrapDeg(cm.mixHueShortest(1, 1, -2.5, 0.0005, 0, 0.0005, 0.001) * DEG)).toBeCloseTo(wrapDeg(-2.5 * DEG), 3)
+        // nothing contributes: A's hue, no division by zero
+        expect(cm.mixHueShortest(1, 1, 2, 1, 0, 0, 0.001)).toBeCloseTo(1, 6)
     })
 
     // Green (OKLCh h≈142°) and cyan (h≈195°) straddle atan2's ±π seam: the naive average lands

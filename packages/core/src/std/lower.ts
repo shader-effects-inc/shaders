@@ -40,7 +40,7 @@ import type {
     StdWgslShapeDefinition,
 } from './types'
 import {resolveScalar, uniformOf} from './invoke'
-import {builtinExtraFields, BUILTIN_FIELDS, isWgslBody, lowerWgsl, lowerWgslFunction, scanIdentifiers, type WgslBody, type WgslHostDefinition} from './wgsl'
+import {builtinExtraFields, BUILTIN_FIELDS, isWgslBody, lowerWgsl, lowerWgslFunction, type WgslBody, type WgslHostDefinition} from './wgsl'
 import {animatedTime} from '../gpu/porters'
 import {Expr} from '../gpu/contract'
 import type {UvMapSource} from '../gpu/scaffolds/uvRemapShader'
@@ -49,7 +49,7 @@ import type {TextInput} from './inputs/text'
 import {isPropRef} from './inputs/types'
 import {typographyBounds, typographyProps} from '../utilities/typography'
 import {LOWER_DISPLACE, type DisplaceLowering} from './displaceSymbol'
-import {identifiersIn} from './wgslSource'
+import {freeIdentifiersInCode, identifiersIn} from './wgslSource'
 import {Scalar} from './values'
 import {shapedSurface} from './paint/shapedSurface'
 import {shapeEffectBoundingBoxDeclaration} from '../utilities/shapeEffectBounds'
@@ -402,7 +402,8 @@ function withImpliedClock<T extends ComponentProps>(definition: StdDefinition<T>
     if (record.animatedTime) return definition
     const bodies = ['paint', 'effect', 'surface', 'map', 'shape'].map((f) => record[f]).filter(isWgslBody)
     if (!bodies.length) return definition
-    const readsTime = [...bodies.map((b) => b.spec.body), ...extraCode].some((code) => scanIdentifiers(code).has('time'))
+    // A free read only: a body that declares its own `time` local isn't reading the clock.
+    const readsTime = [...bodies.map((b) => b.spec.body), ...extraCode].some((code) => freeIdentifiersInCode(code).has('time'))
     if (!readsTime) return definition
     const props = {...(record.props as Record<string, StdPropConfig<unknown>>)}
     // The clock reads `speed` as its rate, so an authored `speed` must be a plain number: a select

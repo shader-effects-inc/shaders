@@ -192,6 +192,10 @@ export function helperReach(helpers: string | null, code: string): {fns: Set<str
     const fns = new Set<string>()
     if (!helpers) return {fns, ids, text: code}
     const decls = parseWgslDecls(helpers)
+    // Every helper struct and const is pasted into every module, so the types and names they use
+    // (a library struct as a field type) are reached whatever the code calls.
+    for (const st of decls.structs) for (const f of st.fields) for (const id of identifiersIn(f.type)) ids.add(id)
+    for (const c of decls.consts) for (const id of identifiersIn(`${c.type ?? ''} ${c.value}`)) ids.add(id)
     const byName = new Map(decls.fns.map((f) => [f.name, f]))
     const visit = (name: string) => {
         const fn = byName.get(name)

@@ -1568,8 +1568,10 @@ export function areaLightStudio(opts: {panels: StudioPanel[]; room: StudioRoom; 
     const light = (dir: Expr, blur: Expr | number): Expr => frames.reduce<Expr>((acc, {panel, P, T, B}) => {
         const facing = local(dotE(dir, P), `${h}Facing`)
         const q = local(div(vec2E(dotE(dir, T), dotE(dir, B)), maxE(facing, 0.05)), `${h}Q`)
-        const d = local(sub(absE(q), vec2E(panel.size[0], panel.size[1])), `${h}D`)
-        const edge = local(sub(add(lengthE(maxE(d, vec2E(0, 0))), minE(maxE(d.member('x'), d.member('y')), 0)), panel.rounding ?? 0), `${h}Edge`)
+        // A rounded box inside `size`: the rectangle inset by the radius, then grown back by it.
+        const r = Math.max(0, Math.min(panel.rounding ?? 0, panel.size[0], panel.size[1]))
+        const d = local(sub(absE(q), vec2E(panel.size[0] - r, panel.size[1] - r)), `${h}D`)
+        const edge = local(sub(add(lengthE(maxE(d, vec2E(0, 0))), minE(maxE(d.member('x'), d.member('y')), 0)), r), `${h}Edge`)
         const feather = local(add(panel.softness ?? 0.02, blur), `${h}Feather`)
         // smoothstep with equal edges is undefined in WGSL: a zero feather is a hard edge.
         const inside = selectE(gt(feather, 0), sub(1, smoothstepE(neg(feather), feather, edge)), stepE(edge, 0))

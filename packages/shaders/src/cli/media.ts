@@ -4,14 +4,18 @@
 // `update` download each file into the project's public folder and point the
 // code at the local copy instead.
 //
-//   <publicDir>/shaders/<file>   served at   /shaders/<file>
-import { randomBytes } from 'node:crypto'
+//   <publicDir>/shaders/<name>-<url hash>.<ext>   served at   /shaders/<name>-<url hash>.<ext>
+//
+// Planning (where each file goes, and the code pointing there) is separate from downloading, so the
+// installer can finish every local-edit check before anything lands in the public folder.
+import { createHash } from 'node:crypto'
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { consola } from 'consola'
+import { stagingPath } from './atomicFile'
 import type { ProjectContext } from './project'
 
 /** Public files on shaders.com storage (both hosts it has been served from). */
@@ -39,7 +43,11 @@ export function defaultPublicDir(framework: string | null): string {
   return 'public'
 }
 
-/** The file name a URL is stored under: its last path segment, made safe. */
+/**
+ * The file name a URL is stored under: its last path segment, made safe, with a short hash of the
+ * whole URL before the extension. The hash ties the file to its URL, so a file already on disk is
+ * only reused when it is this URL's own download, never an unrelated file that shares the name.
+ */
 function fileNameFor(url: string): string {
   const last = new URL(url).pathname.split('/').pop() ?? ''
   let name = last
@@ -48,8 +56,10 @@ function fileNameFor(url: string): string {
   } catch {
     // keep it encoded
   }
-  name = name.replace(/[^\w.-]/g, '_').replace(/^\.+/, '')
-  return name || 'media'
+  name = name.replace(/[^\w.-]/g, '_').replace(/^\.+/, '') || 'media'
+  const ext = path.posix.extname(name)
+  const id = createHash('sha256').update(url).digest('hex').slice(0, 8)
+  return `${name.slice(0, name.length - ext.length)}-${id}${ext}`
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -67,7 +77,7 @@ async function download(url: string, absFile: string): Promise<number> {
   await mkdir(path.dirname(absFile), { recursive: true })
   // A fresh name created exclusively ('wx' refuses an existing path, symlinks included), so the
   // bytes can only land in a file this call owns; rename then replaces the destination itself.
-  const partial = `${absFile}.${randomBytes(6).toString('hex')}.download`
+  const partial = stagingPath(absFile, 'download')
   const handle = await open(partial, 'wx')
   try {
     await pipeline(Readable.fromWeb(response.body as WebReadableStream), handle.createWriteStream())
@@ -79,26 +89,49 @@ async function download(url: string, absFile: string): Promise<number> {
   return (await stat(absFile)).size
 }
 
-/**
- * Download every shaders.com media file `code` references into the public
- * folder and return the code pointing at the local copies. Stored files never
- * change (each upload gets a new name), so one already on disk is reused. A
- * file that can't be downloaded keeps its shaders.com URL, with a warning.
- */
-export async function localizeMedia(
-  ctx: ProjectContext,
-  code: string,
-  resolveFile: (relFile: string) => string
-): Promise<{ code: string, media: MediaFile[] }> {
-  const urls = [...new Set(code.match(HOSTED_MEDIA_RE) ?? [])]
-  if (!urls.length) return { code, media: [] }
+/** One shaders.com file the code references, and where its local copy goes. */
+export interface PlannedMedia {
+  url: string
+  /** Project-relative path of the local copy */
+  relFile: string
+  absFile: string
+  /** The path the code loads it from once it is local */
+  servedAt: string
+}
 
-  const media: MediaFile[] = []
-  let rewritten = code
-  for (const url of urls) {
+/**
+ * Plan localizing every shaders.com media file `code` references: where each local copy goes.
+ * Reads and writes nothing; `downloadMedia` fetches the files, `pointAtLocalMedia` rewrites the code.
+ */
+export function planMedia(ctx: ProjectContext, code: string, resolveFile: (relFile: string) => string): PlannedMedia[] {
+  const urls = [...new Set(code.match(HOSTED_MEDIA_RE) ?? [])]
+  return urls.map((url) => {
     const name = fileNameFor(url)
     const relFile = path.posix.join(ctx.publicDir.split(path.sep).join('/'), MEDIA_SUBDIR, name)
-    const absFile = resolveFile(relFile)
+    return { url, relFile, absFile: resolveFile(relFile), servedAt: `/${MEDIA_SUBDIR}/${name}` }
+  })
+}
+
+/**
+ * `code` with every URL in `local` pointing at its local copy. Whole URLs are matched in one pass,
+ * so a URL that is a prefix of another (`clip.png`, `clip.png.webp`) never rewrites the longer one.
+ */
+export function pointAtLocalMedia(code: string, planned: PlannedMedia[], local: ReadonlySet<string>): string {
+  const servedAt = new Map(planned.filter(file => local.has(file.url)).map(file => [file.url, file.servedAt]))
+  if (!servedAt.size) return code
+  return code.replace(HOSTED_MEDIA_RE, url => servedAt.get(url) ?? url)
+}
+
+/**
+ * Download the planned files that aren't on disk yet. Stored files never change (each upload gets a
+ * new name) and the local name is tied to the URL, so one already on disk is reused. Returns the
+ * URLs that now have a local copy and the files written; a file that can't be downloaded is left
+ * out (its code keeps the shaders.com URL), with a warning.
+ */
+export async function downloadMedia(planned: PlannedMedia[]): Promise<{ local: Set<string>, media: MediaFile[] }> {
+  const local = new Set<string>()
+  const media: MediaFile[] = []
+  for (const { url, relFile, absFile } of planned) {
     if (!(await exists(absFile))) {
       try {
         const size = await download(url, absFile)
@@ -111,7 +144,7 @@ export async function localizeMedia(
         continue
       }
     }
-    rewritten = rewritten.split(url).join(`/${MEDIA_SUBDIR}/${name}`)
+    local.add(url)
   }
-  return { code: rewritten, media }
+  return { local, media }
 }

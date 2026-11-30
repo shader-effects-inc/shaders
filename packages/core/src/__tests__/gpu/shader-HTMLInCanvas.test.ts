@@ -6,7 +6,7 @@ import {composeNodeTree, type ComposeOptions} from '@coreroot/gpu/composer'
 import type {GpuShaderDefinition, RegistryView, RegistryNode, GpuFragmentParams, Expr} from '@coreroot/gpu/contract'
 import type {NodeMetadata} from '@coreroot/types'
 import HTMLInCanvas from '@coreroot/shaders/HTMLInCanvas/index'
-import {findShaderCanvas, findCaptureHost, supportsHtmlInCanvas} from '@coreroot/utilities/htmlInCanvas'
+import {findShaderCanvas, findCaptureHost, supportsHtmlInCanvas, watchCaptureHost, markShaderCanvasUnavailable, type CaptureHost} from '@coreroot/utilities/htmlInCanvas'
 
 /**
  * HTMLInCanvas gate. The real capture (WICG html-in-canvas, Chrome 157+) can't run headless, so
@@ -367,5 +367,45 @@ describe('findCaptureHost', () => {
 
     it('returns null outside a <Shader>', () => {
         expect(findCaptureHost(document.createElement('span'))).toBeNull()
+    })
+
+    it('moves to the overlay when the renderer reports itself unavailable (watchCaptureHost)', () => {
+        const proto = HTMLCanvasElement.prototype as unknown as Record<string, unknown>
+        proto.requestPaint = () => {}
+        vi.stubGlobal('GPUQueue', class {drawElementImageToTexture() {}})
+        try {
+            const {host, canvas, marker} = shaderMarkup()
+            const seen: (CaptureHost | null)[] = []
+            const stop = watchCaptureHost(marker, (h) => seen.push(h))
+            expect(seen).toEqual([{element: canvas, drawable: true}])
+            // html-in-canvas exists but no adapter: the canvas will never paint its children
+            markShaderCanvasUnavailable(canvas)
+            markShaderCanvasUnavailable(canvas) // idempotent
+            expect(seen).toEqual([{element: canvas, drawable: true}, {element: host, drawable: false}])
+            // A component mounted after the verdict goes straight to the overlay
+            expect(findCaptureHost(marker)).toEqual({element: host, drawable: false})
+            stop()
+            host.remove()
+        } finally {
+            delete proto.requestPaint
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('stops listening once unsubscribed', () => {
+        const proto = HTMLCanvasElement.prototype as unknown as Record<string, unknown>
+        proto.requestPaint = () => {}
+        vi.stubGlobal('GPUQueue', class {drawElementImageToTexture() {}})
+        try {
+            const {host, canvas, marker} = shaderMarkup()
+            const onHost = vi.fn()
+            watchCaptureHost(marker, onHost)()
+            markShaderCanvasUnavailable(canvas)
+            expect(onHost).toHaveBeenCalledTimes(1)
+            host.remove()
+        } finally {
+            delete proto.requestPaint
+            vi.unstubAllGlobals()
+        }
     })
 })

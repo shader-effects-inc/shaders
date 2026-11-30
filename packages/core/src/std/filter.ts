@@ -18,7 +18,7 @@
 // Constructors capture data only; all mechanics (child guards, identity bypass with driver
 // refusal, call wiring, the per-species alpha discipline) belong to the lowering.
 import {call} from '../gpu/composer'
-import {LOWER_DISPLACE} from './displaceSymbol'
+import {LOWER_DISPLACE, type DisplaceLowering} from './displaceSymbol'
 import {lowerDisplaceBy} from './displaceBy'
 import {blend} from '../gpu/kit/index'
 import type {Paint} from './paint/fields'
@@ -61,6 +61,11 @@ export interface DisplaceByEffect {
     readonly chromatic: PropRef
     /** A prop marked `compileTime: true` holding `'stretch'`, `'transparent'`, `'mirror'` or `'wrap'`. */
     readonly edges: PropRef
+    /**
+     * The effect's own lowering, set by `displaceBy` (and kept by a spread copy). Make the effect
+     * with `displaceBy(…)`: a hand-written record of the five fields is refused.
+     */
+    readonly [LOWER_DISPLACE]: DisplaceLowering
 }
 
 /**
@@ -91,7 +96,7 @@ export function displaceBy(
     // The lowering rides on an enumerable symbol key: an object spread (`{...effect, strength}`)
     // keeps it, while JSON, `Object.keys` and `for…in` never see it, so the effect's visible shape
     // is just the five fields above.
-    const effect = {kind: 'displaceBy' as const, field, strength: opts.strength, chromatic: opts.chromatic, edges: opts.edges, [LOWER_DISPLACE]: lowerDisplaceBy}
+    const effect = {kind: 'displaceBy' as const, field, strength: opts.strength, chromatic: opts.chromatic, edges: opts.edges, [LOWER_DISPLACE]: lowerDisplaceBy as DisplaceLowering}
     return effect
 }
 

@@ -425,6 +425,97 @@ describe('wgsl bodies bind by scope, helpers thread only what is reached', () =>
         expect(out).toMatch(/readGain\(_hp_gain\)/)
     })
 
+    it('a threaded name never reuses a name the body spells itself', () => {
+        const Taken = defineShader({
+            name: 'TakenHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; let _hp_gain = 0.25; return vec4f(gain * _hp_gain * readGain());`,
+        })
+        const out = resolveOne(Taken)
+        expect(out).toMatch(/fn takenHelperPaint\(_hp_gain_1: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain_1\)/)
+    })
+
+    it("a helper's threaded parameter does not clash with its own parameters", () => {
+        const Nested = defineShader({
+            name: 'NestedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`
+                fn readGain() -> f32 { return gain; }
+                fn outer(_hp_gain: f32) -> f32 { let gain = 2.0; return gain * _hp_gain * readGain(); }`,
+            paint: wgsl`return vec4f(outer(0.5));`,
+        })
+        const out = resolveOne(Nested)
+        expect(out).toMatch(/fn outer\(_hp_gain: f32, _hp_gain_1: f32\) -> f32/)
+        expect(out).toMatch(/readGain\(_hp_gain_1\)/)
+    })
+
+    it('a helper call inside a block that redeclares the prop still gets the prop', () => {
+        const Block = defineShader({
+            name: 'BlockShadow',
+            role: 'generator',
+            props: {gain: {default: 0.8}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`
+                let base = gain;
+                {
+                    let gain = 0.2;
+                    return vec4f(base, readGain(), gain, 1.0);
+                }`,
+        })
+        const out = resolveOne(Block)
+        expect(out).toMatch(/fn blockShadowPaint\(gain: f32, _hp_gain: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('a helper that reads a prop and redeclares it in a block passes the prop on from inside the block', () => {
+        const Inner = defineShader({
+            name: 'InnerShadow',
+            role: 'generator',
+            props: {gain: {default: 0.8}},
+            helpers: wgsl`
+                fn readGain() -> f32 { return gain; }
+                fn mixed() -> f32 { let base = gain; { let gain = 0.2; return base + gain + readGain(); } }`,
+            paint: wgsl`return vec4f(mixed());`,
+        })
+        const out = resolveOne(Inner)
+        expect(out).toMatch(/fn mixed\(_hp_gain: f32\) -> f32/)
+        expect(out).toMatch(/let gain = _hp_gain;/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('an explicit input that the body also declares at its top level is refused', () => {
+        expect(() => defineShader({
+            name: 'OwnedInput',
+            role: 'generator',
+            props: {},
+            paint: wgsl({body: 'let gain = 0.2; return vec4f(gain);', inputs: {gain: 0.8}}),
+        })).toThrow(/input 'gain' is also declared by the body/)
+        expect(() => defineShader({
+            name: 'OwnedShapeInput',
+            props: {},
+            shape: wgsl({body: 'let gain = 0.2; return length(p) - gain;', inputs: {gain: 0.8}}),
+        })).toThrow(/input 'gain' is also declared by the body/)
+    })
+
+    it('a warp or shape prop named like a body value is refused', () => {
+        expect(() => defineShader({name: 'AspectWarp', props: {aspect: {default: 0.25}}, map: wgsl`return uv * aspect;`})).toThrow(/prop 'aspect' has the name of a value the map body is given/)
+        expect(() => defineShader({name: 'TimeShape', props: {time: {default: 1}}, shape: wgsl`return length(p) - 0.2;`})).toThrow(/prop 'time'/)
+    })
+
+    it('a body that declares its own time local does not get a clock', () => {
+        const Still = defineShader({
+            name: 'LocalTime',
+            role: 'generator',
+            props: {speed: {default: 'slow', ui: {type: 'select', options: [{value: 'slow', label: 'Slow'}, {value: 'fast', label: 'Fast'}]}}},
+            paint: wgsl`let time = 0.5; return vec4f(time);`,
+        })
+        expect(Still.animatedTime).toBeUndefined()
+    })
+
     it('a for-header declaration does not hide the built-in after the loop', () => {
         const Loop = defineShader({
             name: 'LoopTime',

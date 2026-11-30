@@ -14,9 +14,10 @@ import {
     type BoundingBoxInput,
     type LayoutConfig,
     type CaptureHost,
-    findCaptureHost,
+    watchCaptureHost,
     DRAWABLE_WRAPPER_STYLE,
-    OVERLAY_WRAPPER_STYLE
+    OVERLAY_WRAPPER_STYLE,
+    CAPTURE_CONTENT_STYLE_OBJECT
 } from 'shaders-core';
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
 // @ts-ignore - replaced at build time
@@ -179,8 +180,9 @@ export default function ShaderComponent(props: ShaderComponentProps) {
     // core marks `content="drawable"`). Solid's <Portal> appends its own container div, so that
     // container IS the wrapper (decorated via `ref`). The canvas is found from the in-place marker
     // on mount; the wrapper is handed to the renderer as the node's `domElement`. Fallback (no
-    // html-in-canvas / no WebGPU): the wrapper goes into the `.shader` container instead, laid over
-    // the canvas as plain HTML — visible and interactive, just not shaded.
+    // html-in-canvas / no WebGPU, or a renderer that reports itself unavailable later): the wrapper
+    // goes into the `.shader` container instead, laid over the canvas as plain HTML — visible and
+    // interactive, just not shaded.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
     const [captureHost, setCaptureHost] = createSignal<CaptureHost | null>(null);
     const [captureElement, setCaptureElement] = createSignal<HTMLElement | undefined>(undefined);
@@ -191,6 +193,7 @@ export default function ShaderComponent(props: ShaderComponentProps) {
             setCaptureElement(el);
         } else {
             el.style.cssText = OVERLAY_WRAPPER_STYLE;
+            setCaptureElement(undefined);
             setOverlayElement(el);
         }
     };
@@ -256,7 +259,7 @@ export default function ShaderComponent(props: ShaderComponentProps) {
 
     // Register with parent when mounted (ONCE - no re-registration on metadata changes)
     onMount(() => {
-        if (isCapturesDOM) setCaptureHost(findCaptureHost(markerRef));
+        if (isCapturesDOM) onCleanup(watchCaptureHost(markerRef, setCaptureHost));
         registerWithRenderer();
 
         // Detect DOM position for correct render ordering
@@ -370,7 +373,7 @@ export default function ShaderComponent(props: ShaderComponentProps) {
             </span>
             {isCapturesDOM && canUseDOM && captureHost() && (
                 <Portal mount={captureHost()!.element} ref={decorateCaptureElement}>
-                    {local.children}
+                    <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{local.children}</div>
                 </Portal>
             )}
         </ShaderContext.Provider>

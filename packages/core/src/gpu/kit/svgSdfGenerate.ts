@@ -291,6 +291,31 @@ async function isSvgBlob(blob: Blob, binBytes: number[]): Promise<boolean> {
 const MATCH_MIN_INTERIOR = 16
 /** Largest share of the two shapes' combined interior that may disagree for them to match. */
 const MATCH_MAX_DISAGREEMENT = 0.05
+/** How far (field UV) the raster's content may reach past the `.bin`'s: a couple of `.bin` texels of edge noise. */
+const MATCH_EXTENT_SLACK_TEXELS = 2
+
+/**
+ * Half-extents about the field centre (field UV, full = 0.5) of the texels `inside` accepts, or
+ * null when none do. The same measure the content-bounds scan (`utilities/sdfBounds.ts`) takes.
+ */
+function centredExtent(size: number, inside: (x: number, y: number) => boolean): {hw: number; hh: number} | null {
+    let minX = size, minY = size, maxX = -1, maxY = -1
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            if (!inside(x, y)) continue
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+    }
+    if (maxX < 0) return null
+    const half = size / 2
+    return {
+        hw: Math.max(half - minX, maxX + 1 - half) / size,
+        hh: Math.max(half - minY, maxY + 1 - half) / size,
+    }
+}
 
 /**
  * Does a legacy `.bin` field describe the same shape as this raster? Both use the same letterboxed
@@ -298,7 +323,8 @@ const MATCH_MAX_DISAGREEMENT = 0.05
  * `.bin` (a user's logo) but left the template's `shape.svgUrl` behind — then the `.bin` wins.
  * Disagreement is measured against the union of the two interiors, not the whole field: empty
  * space agrees trivially, and two small disjoint marks would otherwise "match". Too little interior
- * to judge keeps the `.bin`.
+ * to judge keeps the `.bin`, and so does a raster that draws past the `.bin`'s content bounds
+ * (which are what consumers size the shape from).
  */
 export function binMatchesRaster(bin: Float32Array, binSize: number, pixels: Uint8ClampedArray, size: number): boolean {
     const f = size / binSize
@@ -317,7 +343,15 @@ export function binMatchesRaster(bin: Float32Array, binSize: number, pixels: Uin
             if (inRaster !== inBin) mismatched++
         }
     }
-    return union >= MATCH_MIN_INTERIOR && mismatched / union < MATCH_MAX_DISAGREEMENT
+    if (union < MATCH_MIN_INTERIOR || mismatched / union >= MATCH_MAX_DISAGREEMENT) return false
+    // Consumers size the shape from the `.bin`'s content bounds (it's the bounds URL when set), so
+    // the raster may only replace it when it draws nothing outside them: a small extra mark near
+    // the edge passes the interior vote but would be clipped by a domain sized from the `.bin`.
+    const binExtent = centredExtent(binSize, (x, y) => bin[y * binSize + x] < 0)
+    const rasterExtent = centredExtent(size, (x, y) => pixels[(y * size + x) * 4 + 3] >= 128)
+    if (!binExtent || !rasterExtent) return false
+    const slack = MATCH_EXTENT_SLACK_TEXELS / binSize
+    return rasterExtent.hw <= binExtent.hw + slack && rasterExtent.hh <= binExtent.hh + slack
 }
 
 /**
@@ -459,7 +493,9 @@ export function generateSvgSdfField(
         } catch {
             walked = null
         }
-        if (!await written) return false
+        // Disposed while the GPU worked: the field (and anything an outline subscriber would write
+        // into) is gone, so publish nothing; `ready` resolves the outline to null.
+        if (!await written || destroyed) return false
         resolveOutline(walked)
         return true
     }

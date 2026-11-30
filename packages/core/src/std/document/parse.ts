@@ -492,6 +492,27 @@ const RESERVED_BINDINGS: ReadonlySet<string> = /* @__PURE__ */ new Set([
     'arguments', 'eval', 'undefined', 'NaN', 'Infinity',
 ])
 
+/**
+ * Every identifier a file uses as a name (declared or read), leaving out property names
+ * (`Math.PI`'s `PI`, an object literal's keys), which never resolve to a binding.
+ */
+function referencedNames(file: TS.SourceFile, ts: typeof TS): Set<string> {
+    const out = new Set<string>()
+    const isPropertyName = (id: TS.Identifier): boolean => {
+        const parent = id.parent
+        if (!parent) return false
+        if ((ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) && (ts.isPropertyAccessExpression(parent) ? parent.name : parent.right) === id) return true
+        return (ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent)
+            || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent)) && parent.name === id
+    }
+    const visit = (node: TS.Node): void => {
+        if (ts.isIdentifier(node) && !isPropertyName(node)) out.add(node.text)
+        ts.forEachChild(node, visit)
+    }
+    visit(file)
+    return out
+}
+
 /** True when `name` can be declared and exported as a const in a module (`Halo`, not `class` or `1x`). */
 export function isBindingName(name: string): boolean {
     return /^[A-Za-z_$][\w$]*$/.test(name) && !RESERVED_BINDINGS.has(name)
@@ -535,7 +556,9 @@ export function componentSourceForExport(source: string, ts: typeof TS, options:
     }
     const isDefine = (e: TS.Expression | undefined): e is TS.CallExpression => {
         const x = e && strip(e)
-        return !!x && ts.isCallExpression(x) && ts.isIdentifier(x.expression) && defineNames.has(x.expression.text)
+        if (!x || !ts.isCallExpression(x)) return false
+        const callee = strip(x.expression)
+        return ts.isIdentifier(callee) && defineNames.has(callee.text)
     }
 
     let call: TS.CallExpression | null = null
@@ -612,8 +635,11 @@ export function componentSourceForExport(source: string, ts: typeof TS, options:
         // default, so both import styles keep working. The const takes a fresh name when the
         // file already binds `identifier` to something else.
         if (exports.has(identifier)) throw conflict()
+        // Names the file reads without declaring (a global like `Math`) count as taken too: a
+        // module-level const of that name would shadow the global for the whole file.
+        const taken = new Set([...locals, ...referencedNames(file, ts)])
         let local = identifier
-        for (let n = 1; locals.has(local); n++) local = `${identifier}Component${n > 1 ? n : ''}`
+        for (let n = 1; taken.has(local); n++) local = `${identifier}Component${n > 1 ? n : ''}`
         const terminated = source[defaultExport.getEnd() - 1] === ';'
         edits.push({start: defaultExport.getStart(file), end: defaultExport.expression.getStart(file), text: local === identifier ? `export const ${identifier} = ` : `const ${local} = `})
         edits.push({

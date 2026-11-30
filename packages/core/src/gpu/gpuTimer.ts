@@ -73,7 +73,11 @@ export function createGpuFrameTimer(root: TgpuRoot): GpuFrameTimer {
             return {querySet, beginningOfPassWriteIndex: slot * 2, endOfPassWriteIndex: slot * 2 + 1}
         },
         async read() {
+            // This frame's metadata, taken before the readback wait so nothing timed meanwhile
+            // can mix into it
             const passes = used
+            const frameUntimed = untimed
+            const frameLabels = labels.slice(0, passes)
             if (!passes) return null
             querySet.resolve()
             const stamps = await querySet.read()
@@ -85,12 +89,12 @@ export function createGpuFrameTimer(root: TgpuRoot): GpuFrameTimer {
                 const end = stamps[i * 2 + 1]
                 const span = start !== undefined && end !== undefined && end > start ? end - start : 0n
                 ns += span
-                const label = labels[i] ?? 'unnamed pass'
+                const label = frameLabels[i] ?? 'unnamed pass'
                 byLabel.set(label, (byLabel.get(label) ?? 0n) + span)
                 counts.set(label, (counts.get(label) ?? 0) + 1)
             }
             const perPass = [...byLabel].map(([label, t]) => ({label, ms: Number(t) / 1e6, count: counts.get(label) ?? 1}))
-            return {ms: Number(ns) / 1e6, passes, untimed, perPass}
+            return {ms: Number(ns) / 1e6, passes, untimed: frameUntimed, perPass}
         },
         destroy() {
             querySet.destroy()

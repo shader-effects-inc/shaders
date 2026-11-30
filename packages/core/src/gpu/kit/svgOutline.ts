@@ -9,8 +9,9 @@
  * flattened to 0.005 texel), so the walls are exact geometry; the field stays for the cheap far-field
  * skip, where its error can't show.
  *
- * How: the SVG is parsed (scripts, handlers, links and external `url()`s stripped) and mounted
- * invisibly, inside a closed shadow root so its stylesheets stay scoped to it, so the browser
+ * How: the SVG is parsed (scripts, handlers and links stripped; its CSS re-parsed by the browser
+ * and reduced to an allowlist that can't load anything) and mounted invisibly, inside a closed
+ * shadow root so its stylesheets stay scoped to it, so the browser
  * resolves each element's transform and the viewBox (`getScreenCTM`), in the same letterboxed
  * placement the raster uses. Path data and basic shapes are flattened here (lines and vertices exact;
  * curves and arcs to a texel tolerance — `getPointAtLength` re-walks the path per call, seconds for a
@@ -22,7 +23,7 @@
  * outline can't account for part of the shape (a feature too thin to probe, say) and is not used.
  *
  * Content the walk can't reproduce exactly (strokes, text, `<use>`, images, masks, clips, filters,
- * patterns) returns null: the extrusion keeps the sampled field. Pure CPU/DOM; no GPU here.
+ * patterns, animation) returns null: the extrusion keeps the sampled field. Pure CPU/DOM; no GPU here.
  */
 
 /** Grid cells per side over the field's unit square. */
@@ -57,28 +58,95 @@ const PROBE_TEXELS = [1.5, 0.75]
 /** How far (texels) a raster boundary texel may sit from the nearest kept piece. */
 const COVER_TEXELS = 2
 const MAX_POINTS = 400_000
-const UNSUPPORTED = 'text, use, image, mask, clipPath, filter, pattern, foreignObject, switch'
-
-/** A `url(...)` that isn't a same-document fragment (`url(#grad)`): it would make a request. */
-const EXTERNAL_URL = /url\(\s*(?!['"]?\s*#)[^)]*\)/gi
-const IMPORT_RULE = /@import[^;]*;?/gi
+const UNSUPPORTED = 'text, use, image, mask, clipPath, filter, pattern, foreignObject, switch, animate, set, animateTransform, animateMotion'
 
 /**
- * Strip what could run or fetch: scripts, handlers, links, `@import` and external `url()`s (the
- * raster draws the SVG as an image, which loads none of them either).
+ * The CSS properties the walk reads (paint, visibility, geometry, transforms): the only
+ * declarations a stylesheet or `style` attribute keeps. Everything else is dropped, so a property
+ * that loads a resource (`background`, `mask`, `cursor`, `@font-face src`…) never reaches the DOM.
  */
-function sanitise(svg: SVGSVGElement): void {
-    svg.querySelectorAll('script, foreignObject').forEach((el) => el.remove())
+const MEASURED_PROPERTIES = [
+    'fill', 'fill-rule', 'fill-opacity', 'stroke', 'stroke-width', 'stroke-opacity', 'display', 'visibility',
+    'transform', 'transform-origin', 'transform-box', 'd', 'x', 'y', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height',
+]
+/** Presentation attributes whose value may name another resource (`fill="url(…)"`). */
+const REFERENCE_ATTRIBUTES = new Set(['fill', 'stroke', 'marker', 'marker-start', 'marker-mid', 'marker-end', 'mask', 'clip-path', 'filter', 'cursor'])
+
+/**
+ * Whether a value the CSS parser has serialized is safe to mount: its only `url()`s are
+ * same-document fragments (`url("#grad")`). Serialization has already decoded escapes and
+ * normalized `url(...)`, so a spelling trick can't hide one. `var()` / `env()` / `attr()` stay
+ * unparsed until computed (a `var()` fallback could hold a URL), so they're refused too.
+ */
+function isSafeValue(value: string): boolean {
+    if (/(?:^|[^\w-])(?:var|env|attr)\(/i.test(value)) return false
+    return !/url\(\s*(?!["']?#)/i.test(value)
+}
+
+/** A parsed declaration block reduced to the measured properties with safe values, as CSS text. */
+function safeDeclarations(style: CSSStyleDeclaration): string {
+    const out: string[] = []
+    for (const property of MEASURED_PROPERTIES) {
+        const value = style.getPropertyValue(property)
+        if (!value || !isSafeValue(value)) continue
+        out.push(`${property}:${value}${style.getPropertyPriority(property) ? ' !important' : ''}`)
+    }
+    return out.join(';')
+}
+
+/** Parse CSS text with the browser's parser (a constructed sheet, which drops `@import`). */
+function parseSheet(text: string): CSSRuleList {
+    const sheet = new CSSStyleSheet()
+    sheet.replaceSync(text)
+    return sheet.cssRules
+}
+
+/** The declarations of a `style` attribute, parsed and reduced. */
+function safeInlineStyle(text: string): string {
+    const rule = parseSheet(`*{${text}}`)[0]
+    return rule instanceof CSSStyleRule ? safeDeclarations(rule.style) : ''
+}
+
+/** A presentation attribute's value parsed as its CSS property, or '' when it's invalid or unsafe. */
+function safePropertyValue(property: string, text: string): string {
+    const rule = parseSheet(`*{${property}:${text}}`)[0]
+    const value = rule instanceof CSSStyleRule ? rule.style.getPropertyValue(property) : ''
+    return value && isSafeValue(value) ? value : ''
+}
+
+/**
+ * Strip what could run or fetch before the SVG is mounted: scripts and handlers, links, and any
+ * CSS that could load a resource. CSS goes through the browser's own parser and comes back as an
+ * allowlist (style rules with measured properties and fragment-only `url()`s), so escapes and
+ * unusual spellings are decoded before the check rather than slipping past it. The raster draws
+ * the SVG as an image, which loads none of these either. False when the browser can't parse CSS
+ * standalone (no constructable stylesheets): the caller keeps the sampled field.
+ */
+export function sanitiseSvg(svg: SVGSVGElement): boolean {
+    if (typeof CSSStyleSheet === 'undefined' || typeof CSSStyleSheet.prototype.replaceSync !== 'function') return false
+    svg.querySelectorAll('script').forEach((el) => el.remove())
     svg.querySelectorAll('style').forEach((el) => {
-        el.textContent = (el.textContent ?? '').replace(IMPORT_RULE, '').replace(EXTERNAL_URL, 'none')
+        el.textContent = Array.from(parseSheet(el.textContent ?? ''))
+            .flatMap((rule) => rule instanceof CSSStyleRule ? [`${rule.selectorText}{${safeDeclarations(rule.style)}}`] : [])
+            .join('\n')
     })
     for (const el of [svg, ...Array.from(svg.querySelectorAll('*'))]) {
         for (const attr of Array.from(el.attributes)) {
             const name = attr.name.toLowerCase()
-            if (name.startsWith('on') || name === 'href' || name === 'xlink:href') el.removeAttribute(attr.name)
-            else if (/url\(/i.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(EXTERNAL_URL, 'none'))
+            if (name.startsWith('on') || name === 'href' || name === 'xlink:href') {
+                el.removeAttribute(attr.name)
+            } else if (name === 'style') {
+                el.setAttribute(attr.name, safeInlineStyle(attr.value))
+            } else if (REFERENCE_ATTRIBUTES.has(name)) {
+                // Presentation attributes are CSS values too: a measured one (fill, stroke) is kept
+                // when its parsed value is safe; the rest (markers, masks, cursor) aren't measured.
+                const safe = MEASURED_PROPERTIES.includes(name) ? safePropertyValue(name, attr.value) : ''
+                if (safe) el.setAttribute(attr.name, safe)
+                else el.removeAttribute(attr.name)
+            }
         }
     }
+    return true
 }
 
 function simplify(pts: number[][], tol: number): number[][] {
@@ -158,8 +226,8 @@ function flattenCubic(out: Pt[], p0: Pt, p1: Pt, p2: Pt, p3: Pt, tol: number): v
 
 /**
  * Path data → closed subpaths (fill closes every subpath), in user units. Malformed data is drawn
- * up to the first error, as browsers do: a stray number, a command short of arguments or an
- * unknown command ends the walk.
+ * up to the first error, as browsers do: data that doesn't open with a moveto draws nothing, and a
+ * stray number, a command short of arguments or an unknown command ends the walk.
  */
 export function flattenPathData(dAttr: string, tol: number): Pt[][] {
     const tokens = dAttr.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? []
@@ -170,6 +238,7 @@ export function flattenPathData(dAttr: string, tol: number): Pt[][] {
     let lastQuad: Pt | null = null
     let cmd = ''
     let i = 0
+    let moved = false // path data must open with a moveto
     const isCmd = (t: string | undefined) => t !== undefined && /^[a-zA-Z]$/.test(t)
     // Arc flags may be packed ("a.84.84 0 00-.419.726"): read one flag character at a time.
     let pendingFlags = ''
@@ -196,6 +265,8 @@ export function flattenPathData(dAttr: string, tol: number): Pt[][] {
         const rel = cmd === cmd.toLowerCase()
         const C = cmd.toUpperCase()
         const ox = rel ? x : 0, oy = rel ? y : 0
+        if (C === 'M') moved = true
+        else if (!moved) break // drawing before the first moveto: an error, nothing is drawn
         if (C === 'Z') { cur.push([sx, sy]); x = sx; y = sy; close(); lastCtrl = lastQuad = null; cmd = ''; continue }
         if (i >= tokens.length || isCmd(tokens[i])) break // a command without its arguments
         let ctrl: Pt | null = null
@@ -296,7 +367,7 @@ export function extractSvgOutline(svgText: string, rgba: Uint8ClampedArray, plac
     const svg = parsed.documentElement as unknown as SVGSVGElement
     if (!svg || svg.nodeName.toLowerCase() !== 'svg' || parsed.querySelector('parsererror')) return null
     if (svg.querySelector(UNSUPPORTED)) return null
-    sanitise(svg)
+    if (!sanitiseSvg(svg)) return null
 
     const {size, width, height, scale} = place
     const offX = (size - width * scale) / 2

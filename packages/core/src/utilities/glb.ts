@@ -23,6 +23,18 @@ export interface MeshGeometry {
 /** The most triangles a model shape accepts (keeps a phone's vertex work and memory bounded). */
 export const MAX_MESH_TRIANGLES = 2_000_000
 
+/**
+ * The most elements an accessor with no buffer view (zeros plus sparse substitutions) may declare.
+ * Nothing in the file bounds its count, so it's capped at what a mesh within the triangle budget
+ * could index.
+ */
+const MAX_UNBACKED_ELEMENTS = MAX_MESH_TRIANGLES * 3
+
+/** Triangles a primitive of `mode` (4 list, 5 strip, 6 fan) makes from `indexCount` indices. */
+function trianglesIn(indexCount: number, mode: number): number {
+    return mode === 4 ? Math.floor(indexCount / 3) : Math.max(0, indexCount - 2)
+}
+
 export type MeshParseErrorCode =
     | 'NOT_GLB'
     | 'UNSUPPORTED_VERSION'
@@ -38,6 +50,8 @@ export class MeshParseError extends Error {
         this.name = 'MeshParseError'
     }
 }
+
+const tooManyTriangles = () => new MeshParseError(`This model has more than ${MAX_MESH_TRIANGLES.toLocaleString('en-US')} triangles. Simplify it and try again.`, 'TOO_MANY_TRIANGLES')
 
 const GLB_MAGIC = 0x46546c67 // 'glTF'
 const CHUNK_JSON = 0x4e4f534a // 'JSON'
@@ -189,6 +203,11 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
         return {bytes: buf.subarray(start, start + bv.byteLength), stride: bv.byteStride ?? 0}
     }
 
+    /** Reject an accessor whose element count the file doesn't bound (no buffer view) when it's past the budget. */
+    const checkUnbacked = (acc: GltfAccessor) => {
+        if (acc.bufferView === undefined && acc.count > MAX_UNBACKED_ELEMENTS) throw tooManyTriangles()
+    }
+
     /**
      * Apply an accessor's sparse substitutions: `set(target, values, offset)` for each, where the
      * replacement element starts at `offset` in `values` (`elemBytes` long, the accessor's type).
@@ -222,6 +241,7 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
         const size = TYPE_SIZE[acc.type]
         const compBytes = COMPONENT_BYTES[acc.componentType]
         if (!size || !compBytes) throw new MeshParseError(`Unsupported accessor type ${acc.type}.`, 'MALFORMED')
+        checkUnbacked(acc)
         const data = new Float32Array(acc.count * size)
         const normalized = acc.normalized === true
         if (acc.bufferView !== undefined) {
@@ -259,6 +279,7 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
         if (acc.componentType !== 5121 && acc.componentType !== 5123 && acc.componentType !== 5125) {
             throw new MeshParseError('Unsupported index type.', 'MALFORMED')
         }
+        checkUnbacked(acc)
         const out = new Uint32Array(acc.count)
         if (acc.bufferView !== undefined) {
             const {bytes, stride} = viewBytes(acc.bufferView)
@@ -356,6 +377,9 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
                 outNrm[i * 3] = NaN; outNrm[i * 3 + 1] = NaN; outNrm[i * 3 + 2] = NaN
             }
 
+            // Check the budget before reading the indices, so a huge declared count is never allocated.
+            const indexCount = prim.indices !== undefined ? gltf.accessors?.[prim.indices]?.count ?? 0 : count
+            if (triangleCount + trianglesIn(indexCount, mode) > MAX_MESH_TRIANGLES) throw tooManyTriangles()
             let raw: Uint32Array
             if (prim.indices !== undefined) raw = readIndices(prim.indices)
             else {
@@ -368,9 +392,6 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
                 tris[i] += vertexCount
             }
             triangleCount += tris.length / 3
-            if (triangleCount > MAX_MESH_TRIANGLES) {
-                throw new MeshParseError(`This model has more than ${MAX_MESH_TRIANGLES.toLocaleString('en-US')} triangles. Simplify it and try again.`, 'TOO_MANY_TRIANGLES')
-            }
             posChunks.push(outPos)
             nrmChunks.push(outNrm)
             idxChunks.push(tris)

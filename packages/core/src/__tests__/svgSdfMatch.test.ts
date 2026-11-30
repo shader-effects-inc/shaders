@@ -38,6 +38,15 @@ describe('binMatchesRaster', () => {
         expect(binMatchesRaster(binSquare(10, 10, 16), BIN, rasterSquare(100, 100, 16), RASTER)).toBe(false)
     })
 
+    it('keeps the .bin when the raster adds a mark outside its bounds, even if the main mark matches', () => {
+        const px = rasterSquare(30, 30, 60)
+        const k = RASTER / BIN
+        for (let y = 120 * k; y < 122 * k; y++) {
+            for (let x = 120 * k; x < 122 * k; x++) px[(y * RASTER + x) * 4 + 3] = 255
+        }
+        expect(binMatchesRaster(binSquare(30, 30, 60), BIN, px, RASTER)).toBe(false)
+    })
+
     it('keeps the .bin when there is too little shape to judge', () => {
         expect(binMatchesRaster(new Float32Array(BIN * BIN).fill(0.5), BIN, new Uint8ClampedArray(RASTER * RASTER * 4), RASTER)).toBe(false)
     })

@@ -83,13 +83,13 @@ fn oklabToOklch(lab: vec3f) -> vec3f {
   return vec3f(L, C, h);
 }
 
-fn mixHueShortest(hA: f32, cA: f32, hB: f32, cB: f32, wB: f32, sw: f32, achromatic: f32) -> f32 {
-  let wA = (sw - wB);
+fn mixHueShortest(hA: f32, cA: f32, hB: f32, cB: f32, wA: f32, wB: f32, achromatic: f32) -> f32 {
   let hueA = select(hA, hB, ((cA < achromatic) && (wB > 0f)));
   let hueB = select(hB, hueA, ((cB < achromatic) && (wA > 0f)));
   let diff = (hueB - hueA);
   let wrapped = (diff - (floor(((diff + 3.14159265359f) * 0.15915494309f)) * 6.28318530718f));
-  return (hueA + (wrapped * (wB / sw)));
+  let sum = (wA + wB);
+  return (hueA + (wrapped * (wB / select(1f, sum, (sum > 0f)))));
 }
 
 fn oklchToOklab(lch: vec3f) -> vec3f {
@@ -126,7 +126,7 @@ fn item_4(base: vec4f, overlay: vec4f, opacity: f32) -> vec4f {
   let baseOklch = oklabToOklch(rgbToOklab(p3ToSRGB(base.xyz)));
   let overlayOklch = oklabToOklch(rgbToOklab(p3ToSRGB(overlay.xyz)));
   let blendedOklch = ((overlayOklch * overlayAlpha) + (baseOklch * baseWeight));
-  let hue = mixHueShortest(baseOklch.z, baseOklch.y, overlayOklch.z, overlayOklch.y, overlayAlpha, max(finalAlpha, 1e-3f), 1e-3f);
+  let hue = mixHueShortest(baseOklch.z, baseOklch.y, overlayOklch.z, overlayOklch.y, baseWeight, overlayAlpha, 1e-3f);
   let rgb = sRGBToP3(oklabToRgb(oklchToOklab(vec3f(blendedOklch.x, blendedOklch.y, hue))));
   return vec4f(rgb, finalAlpha);
 }"

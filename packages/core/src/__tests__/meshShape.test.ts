@@ -145,6 +145,41 @@ describe('GLB reader', () => {
         expect(Array.from(sparseOnly.indices)).toEqual([0, 1, 2])
     })
 
+    it('rejects a sparse-only accessor whose count is past the triangle budget before allocating it', () => {
+        const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+        const sparseIdx = new Uint16Array([1, 2])
+        const sparseVal = new Uint16Array([1, 2])
+        const bin = new Uint8Array(36 + 4 + 4)
+        bin.set(new Uint8Array(pos.buffer), 0)
+        bin.set(new Uint8Array(sparseIdx.buffer), 36)
+        bin.set(new Uint8Array(sparseVal.buffer), 40)
+        const sparse = {count: 2, indices: {bufferView: 1, componentType: 5123}, values: {bufferView: 2}}
+        const json = (accessors: object[], mode = 4) => ({
+            asset: {version: '2.0'},
+            buffers: [{byteLength: bin.byteLength}],
+            bufferViews: [
+                {buffer: 0, byteOffset: 0, byteLength: 36},
+                {buffer: 0, byteOffset: 36, byteLength: 4},
+                {buffer: 0, byteOffset: 40, byteLength: 4},
+            ],
+            accessors,
+            meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1, mode}]}],
+        })
+        const position = {bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'}
+        const hugeIndices = {componentType: 5125, count: 1_000_000_000, type: 'SCALAR', sparse}
+        for (const mode of [4, 5, 6]) {
+            try {
+                parseGlb(glb(json([position, hugeIndices], mode), bin))
+                expect.unreachable()
+            } catch (e) {
+                expect((e as MeshParseError).code).toBe('TOO_MANY_TRIANGLES')
+            }
+        }
+        // A sparse-only position accessor is bounded the same way.
+        const hugePositions = {componentType: 5126, count: 1_000_000_000, type: 'VEC3', sparse}
+        expect(() => parseGlb(glb(json([hugePositions, {bufferView: 0, componentType: 5125, count: 3, type: 'SCALAR'}]), bin))).toThrow(MeshParseError)
+    })
+
     it('rejects a node graph that reuses a node instead of expanding it', () => {
         const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
         const bin = new Uint8Array(pos.buffer)

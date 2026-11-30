@@ -220,6 +220,18 @@ describe('exports and imports the reader resolves', () => {
         expect(sameLine.exports.default).toBe(sameLine.exports.Halo)
         expect(() => componentSourceForExport(`${HEAD}export default make(${BODY})`, ts, {identifier: 'class', name: 'X'})).toThrow(/not a valid binding name/)
     })
+
+    it('exports a parenthesized aliased call', () => {
+        const wrapped = exported(`${HEAD}export default (make)(${BODY})`)
+        expect((wrapped.exports.Halo as GpuShaderDefinition).name).toBe('Renamed')
+        expect(wrapped.exports.default).toBe(wrapped.exports.Halo)
+    })
+
+    it('never shadows a global the file reads', () => {
+        const global = exported(`${HEAD}const tau = 2 * Math.PI\nexport default make({name: 'H', props: {k: {default: tau}}, paint: shaderBody\`return vec4f(1.0);\`})`, 'Math')
+        expect(global.out).not.toMatch(/const Math\b/)
+        expect((global.exports.Math as GpuShaderDefinition).name).toBe('Renamed')
+    })
 })
 
 describe('stored components and envelopes', () => {
@@ -254,6 +266,8 @@ describe('stored components and envelopes', () => {
         expect(validateWgslEnvelope({...ok, props: {pts: {...list, minItems: 1}}}).error).toMatch(/1 to 2 items/)
         expect(validateWgslEnvelope({...ok, props: {pts: {...list, minItems: 1, default: [{at: {x: 0, y: 0}}]}}}).ok).toBe(true)
         expect(validateWgslEnvelope({...ok, body: 'return vec4f(shapeDistance);'}).error).toMatch(/no shape/)
+        expect(validateWgslEnvelope({...ok, body: 'let shapeDistance = 0.5; return vec4f(shapeDistance);'}).ok).toBe(true)
+        expect(validateWgslEnvelope({...ok, body: 'let time = 0.5; return vec4f(time);'}).usesTime).toBe(false)
     })
 
     it('writes a source file that survives CRLF and refuses an identifier the file imports', () => {

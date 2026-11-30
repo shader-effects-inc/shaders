@@ -194,7 +194,7 @@ function generateComponentObject(config: ComponentConfig, allComponents: Compone
 // __PRESET_EXPORT_ROUNDING__
 
 export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear' | 'srgb', toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal', options: GeneratePresetCodeOptions = {}): string {
-  customExports = options.customComponents ?? {}
+  setCustomExports(options.customComponents)
   preset = roundPresetForExport(preset)
   const componentsStr = preset.components
     .map(config => generateComponentObject(config, preset.components, '    '))

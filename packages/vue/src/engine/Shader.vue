@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {onMounted, ref, shallowRef, onBeforeUnmount, provide, inject, watch, computed, useId, toValue, type Ref} from 'vue'
-import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery} from 'shaders-core'
+import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable} from 'shaders-core'
 import type {GpuFailureReason} from 'shaders-core'
 import {isExternalUser, startTelemetry} from 'shaders-core/telemetry'
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations'
@@ -92,6 +92,8 @@ const rootId = ref('shader-root-' + useId().replace(/[^a-zA-Z0-9_]/g, ''))
 const gpuUnavailable = ref<GpuFailureReason | null>(null)
 const handleUnavailable = (reason: GpuFailureReason) => {
   gpuUnavailable.value = reason
+  // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+  markShaderCanvasUnavailable(canvasRef.value)
   emit('unavailable', reason)
 }
 
@@ -190,7 +192,9 @@ const initializeRenderer = async () => {
       shouldSendTelemetry = isExternalUser()
     }
 
-    if (shouldSendTelemetry && !telemetryCollector) {
+    // A poll chain may still be waiting from an earlier initialization (a device-loss
+    // rebuild can land mid-poll); a second chain would orphan the first one's collector.
+    if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
       startTelemetryWhenReady()
     }
   } catch (error) {
@@ -242,9 +246,11 @@ let visibilityObserver: IntersectionObserver | null = null
 let externallyPaused = false
 
 // initialize() starts the frame loop; a re-initialization (device-loss rebuild, toneMapping
-// change) must not undo a pause() the host made before it.
+// change) must not undo a pause() the host made before it, nor the visibility observer's
+// stop when the shader went off-screen while the rebuild was pending (the observer won't
+// fire again until visibility changes).
 function keepHostPause(): void {
-  if (externallyPaused && rendererInstance.value.isInitialized()) rendererInstance.value.stopAnimation()
+  if ((externallyPaused || !wasVisible) && rendererInstance.value.isInitialized()) rendererInstance.value.stopAnimation()
 }
 
 const setupVisibilityObserver = () => {
@@ -294,11 +300,12 @@ onMounted(async () => {
     const isVisible = rect.width > 0 && rect.height > 0
 
     if (isVisible) {
-      // Canvas is visible, initialize immediately
+      // Canvas is visible, initialize immediately. Mark it visible first: a rebuild or
+      // toneMapping re-init landing during the await reads it (keepHostPause).
+      wasVisible = true
       await initializeRenderer()
       // Increment signal for initial registration (though children should already be registering)
       rendererResetSignal.value++
-      wasVisible = true
     } else {
       // Canvas is hidden, set up observer for when it becomes visible
       wasVisible = false

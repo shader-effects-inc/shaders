@@ -6,7 +6,7 @@ import { GoneError } from './api'
 import { ensureSignedIn } from './auth'
 import { componentLines, fetchCode, readIfExists, refreshAnimationsFile, resolveInsideProject, upgradeToClone, writeShaderFile, type InstallFlags } from './install'
 import { ensureProject, pricingUrl, resolvePreset } from './presets'
-import { hashContent, readLockFile, writeLockFile } from './lockFile'
+import { hashContent, readLockFile } from './lockFile'
 import { resolveProjectContext } from './project'
 
 export async function update(ids: string[], flags: InstallFlags): Promise<void> {
@@ -49,10 +49,7 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
         let refreshed = ''
         if (!existing.source || existing.source.kind !== 'preview') {
           const response = await fetchCode(credentials, id, existing.framework)
-          const { entry, components } = await refreshAnimationsFile(ctx, response, existing, false)
-          lock.shaders[id] = entry
-          await writeLockFile(ctx.detected.dir, lock)
-          refreshed = componentLines(components)
+          refreshed = componentLines(await refreshAnimationsFile(ctx, response, id, lock, false))
         }
         counts.skipped++
         consola.warn(`Skipped "${existing.title}" — ${existing.file} has local edits (use --force to overwrite)${refreshed}`)
@@ -75,9 +72,8 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
       }
 
       const response = await fetchCode(credentials, id, existing.framework)
+      // Writes the files and the lock entry together
       const { entry, status, components } = await writeShaderFile(ctx, response, existing, lock, flags.force)
-      lock.shaders[id] = entry
-      await writeLockFile(ctx.detected.dir, lock)
 
       if (status === 'unchanged' && components.length === 0) {
         counts.unchanged++

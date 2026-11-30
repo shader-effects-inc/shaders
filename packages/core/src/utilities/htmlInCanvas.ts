@@ -11,7 +11,15 @@
  * Where the browser can't capture HTML (no html-in-canvas: Firefox, Safari, Chromium < 157 without
  * the flag, Electron today; or no WebGPU at all) the HTML is shown as ordinary DOM instead: the
  * wrapper goes into the `.shader` container, absolutely positioned over the canvas. It stays visible
- * and interactive; it just isn't shaded. See {@link findCaptureHost}.
+ * and interactive; it just isn't shaded. See {@link findCaptureHost}. The same happens when the
+ * browser has html-in-canvas but the renderer can't draw (no adapter, device refused or lost for
+ * good): the <Shader> marks its canvas ({@link markShaderCanvasUnavailable}) and a wrapper already
+ * inside it moves out to the overlay ({@link watchCaptureHost}), since the canvas would never paint it.
+ *
+ * Inside either wrapper the children sit in one more element, styled {@link CAPTURE_CONTENT_STYLE}:
+ * the overlay itself lets clicks through (several capture components on one shader each lay a
+ * full-size overlay, and an empty one must not cover the controls of another), and the content
+ * element hands pointer events back to the children.
  */
 
 /**
@@ -35,7 +43,7 @@ export const DRAWABLE_WRAPPER_STYLE_OBJECT = {
  * Inline style for the fallback wrapper: the same box as {@link DRAWABLE_WRAPPER_STYLE}, laid over
  * the canvas so the HTML sits exactly where the captured layer would have been.
  */
-export const OVERLAY_WRAPPER_STYLE = 'position:absolute;inset:0;display:block;width:100%;height:100%;box-sizing:border-box;container-type:size;'
+export const OVERLAY_WRAPPER_STYLE = 'position:absolute;inset:0;display:block;width:100%;height:100%;box-sizing:border-box;container-type:size;pointer-events:none;'
 
 /** The same style as a camelCase object, for JSX `style` props. */
 export const OVERLAY_WRAPPER_STYLE_OBJECT = {
@@ -46,7 +54,27 @@ export const OVERLAY_WRAPPER_STYLE_OBJECT = {
     height: '100%',
     boxSizing: 'border-box',
     containerType: 'size',
+    pointerEvents: 'none',
 } as const
+
+/**
+ * Inline style for the element between a wrapper and the component's children. It generates no
+ * box (so it neither hit-tests nor changes layout: the children still size against the wrapper and
+ * its container units), and the children inherit `pointer-events: auto` from it, which undoes the
+ * overlay's `none` for the content alone.
+ */
+export const CAPTURE_CONTENT_STYLE = 'display:contents;pointer-events:auto;'
+
+/** The same style as a camelCase object, for JSX `style` props. */
+export const CAPTURE_CONTENT_STYLE_OBJECT = {
+    display: 'contents',
+    pointerEvents: 'auto',
+} as const
+
+/** Set on a <Shader> canvas whose renderer can never draw (see {@link markShaderCanvasUnavailable}). */
+const UNAVAILABLE_ATTRIBUTE = 'data-shaders-unavailable'
+/** Fired on that canvas once, when it is marked. */
+const UNAVAILABLE_EVENT = 'shaders:unavailable'
 
 /**
  * True when this browser can draw HTML into a WebGPU texture (html-in-canvas's WebGPU path, Chrome
@@ -82,8 +110,37 @@ export interface CaptureHost {
  */
 export function findCaptureHost(from: Element | null | undefined): CaptureHost | null {
     const canvas = findShaderCanvas(from)
-    if (!canvas) return null
-    if (supportsHtmlInCanvas()) return {element: canvas, drawable: true}
+    return canvas ? captureHostFor(canvas) : null
+}
+
+/**
+ * Tell the capture components of a <Shader> that its renderer will never draw. The <Shader>'s
+ * unavailable handler calls this: a drawable wrapper inside a canvas that never paints would hide
+ * its HTML, so {@link watchCaptureHost} moves it to the overlay. Idempotent.
+ */
+export function markShaderCanvasUnavailable(canvas: HTMLCanvasElement | null | undefined): void {
+    if (!canvas || canvas.hasAttribute(UNAVAILABLE_ATTRIBUTE)) return
+    canvas.setAttribute(UNAVAILABLE_ATTRIBUTE, '')
+    canvas.dispatchEvent(new Event(UNAVAILABLE_EVENT))
+}
+
+/**
+ * {@link findCaptureHost}, kept current: calls `onHost` with the host now, and again with the
+ * overlay host if the <Shader> later reports its renderer unavailable while the wrapper sits in the
+ * canvas. Returns the unsubscribe, for the component's unmount.
+ */
+export function watchCaptureHost(from: Element | null | undefined, onHost: (host: CaptureHost | null) => void): () => void {
+    const canvas = findShaderCanvas(from)
+    const host = canvas ? captureHostFor(canvas) : null
+    onHost(host)
+    if (!canvas || !host?.drawable) return () => {}
+    const moveToOverlay = (): void => onHost(captureHostFor(canvas))
+    canvas.addEventListener(UNAVAILABLE_EVENT, moveToOverlay, {once: true})
+    return () => canvas.removeEventListener(UNAVAILABLE_EVENT, moveToOverlay)
+}
+
+function captureHostFor(canvas: HTMLCanvasElement): CaptureHost | null {
+    if (supportsHtmlInCanvas() && !canvas.hasAttribute(UNAVAILABLE_ATTRIBUTE)) return {element: canvas, drawable: true}
     const container = canvas.parentElement
     if (!container) return null
     const position = getComputedStyle(container).position

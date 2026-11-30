@@ -150,15 +150,16 @@ export function fluidInput(opts: {
         }
         const reads = siblingReads(ctx, `${node.forces ?? ''}\n${node.inject ?? ''}\n${node.init ?? ''}`)
         const solid = (side: 'floor' | 'walls') => node.boundary[side] === 'solid'
-        // `_sim.x` is 1 on the solve's first frame, else 0: `isNew` fires there once, then only when
-        // the layer clock crosses into a new slot (never while it is paused).
+        // `_sim.x` is 1 on the solve's first frame, else 0; `_sim.y` is the layer clock the last solve
+        // ran at. `isNew` fires on the first frame, then only when the clock has crossed into a new
+        // slot since the last solve (never while it is paused). The previous clock is kept rather
+        // than rebuilt from `time - dt`: `dt` is clamped after a long frame, which would miss a slot.
         const sim = uniformBlock(ctx, 1, `${ctx.name}:sim`)
         const common = `fn _load(t: texture_2d<f32>, c: vec2i) -> vec4f { return textureLoad(t, clamp(c, vec2i(0), vec2i(textureDimensions(t)) - vec2i(1)), 0); }
 fn _sample(t: texture_2d<f32>, uv: vec2f) -> vec4f { return textureSampleLevel(t, _samp, uv, 0.0); }
 fn isNew(period: f32) -> bool {
   let pp = max(period, 0.0001);
-  let crossed = _f.dt > 0.0 && floor(_f.time / pp) != floor((_f.time - _f.dt) / pp);
-  return _sim.x > 0.5 || crossed;
+  return _sim.x > 0.5 || floor(_f.time / pp) != floor(_sim.y / pp);
 }
 fn _toOklab(c: vec3f) -> vec3f {
   let l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
@@ -307,7 +308,14 @@ ${entry}`,
             old = null
         }
 
-        const writeSim = (first: boolean): ComputeStep => () => sim.write([first ? 1 : 0])
+        let lastTime: number | null = null
+        const writeSim = (first: boolean): ComputeStep => () => {
+            const time = ctx.frame.values.time
+            sim.write([first ? 1 : 0, lastTime ?? time])
+            lastTime = time
+        }
+        const firstSim = writeSim(true)
+        const nextSim = writeSim(false)
         const plan: ComputeStep[] = [advectVel, swapV, addForces, swapV, divergence]
         for (let i = 0; i < node.pressureIterations; i++) plan.push(jacobi, swapP)
         plan.push(subtract, swapV, advectDye, swapD)
@@ -333,10 +341,10 @@ ${entry}`,
                 if (!seeded) {
                     seeded = true
                     if (initStep) steps.push(initStep)
-                    steps.push(writeSim(true), ...plan, writeSim(false))
+                    steps.push(firstSim, ...plan)
                     return steps
                 }
-                steps.push(...plan)
+                steps.push(nextSim, ...plan)
                 return steps
             },
         }
