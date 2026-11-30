@@ -13,7 +13,7 @@
  * the RTT filter species appends the unpremultiply tail (pixelate unpremultiplies its one tap
  * itself and returns straight alpha).
  */
-import {asLocal, call, floatE, vec4} from '../composer'
+import {asLocal, call, expr, floatE, vec4} from '../composer'
 import {Expr, formatFloat, type GpuFragmentParams, type KitTexture} from '../contract'
 import {tgpu, d, std} from './index'
 import * as blend from './blend'
@@ -1120,3 +1120,159 @@ export const distortScanShade = tgpu.fn([d.vec4f, d.f32, d.f32, d.f32, d.f32], d
         const shaded = color.xyz.mul(scanlineEffect)
         return d.vec4f(shaded.x, shaded.y, shaded.z, color.w)
     })
+
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+// MOTION BLUR, ADAPTIVE — the same streak, with as many taps as it is long
+//
+// The unrolled gathers above take 32 taps for EVERY pixel, whatever the streak's length: a
+// 6-pixel streak and a 600-pixel one cost the same, and so does a pixel inside the focus zone
+// that ends up untouched. The adaptive gather runs the same trajectory fns, Gaussian, spectral
+// tint, highlight boost, bias and jitter, at full resolution, but measures each pixel's streak
+// first: no streak → one tap; a short streak → about one tap per pixel of it (never fewer than
+// STREAK_MIN_TAPS); 31 px or longer → the same 32 taps as the unrolled gather, at the same
+// positions, so long streaks are unchanged. It samples with `textureSampleLevel` (legal in the
+// loop's non-uniform control flow). The tap index keeps the unrolled gather's 0–31
+// parameterisation (`along`), so bias, jitter, spiral and the spectrum all read exactly as there.
+// ══════════════════════════════════════════════════════════════════════════════════════════════
+
+/**
+ * Fewest taps a visible streak gets. Also the spectrum's floor: the dispersion tint normalises
+ * each channel by its own weights, and fewer taps can miss a whole band (two taps → no green).
+ */
+const STREAK_MIN_TAPS = 4
+/** Below this many canvas pixels of streak the pixel is copied, not gathered. */
+const STREAK_PASSTHROUGH_PX = 0.5
+/** Gaussian exponent of the unrolled gather's weights (sigma 0.8 over t ∈ [-1, 1]): 0.5 / 0.64. */
+const STREAK_GAUSS_K = 0.5 / (0.8 * 0.8)
+
+/** One channel of {@link spectrumRgb}'s smoothed rainbow, on the GPU (`raw` = hue·6 + offset). */
+const spectrumChannel = tgpu.fn([d.f32], d.f32)((raw) => {
+    'use gpu'
+    const wrapped = raw - 6.0 * std.floor(raw / 6.0)
+    const c = std.clamp(std.abs(wrapped - 3.0) - 1.0, d.f32(0), d.f32(1))
+    return c * c * (3.0 - 2.0 * c)
+}).$name('motionBlurSpectrumChannel')
+
+/**
+ * The per-tap spectral tint `spectrumRgb(hue) − 1`, computed instead of baked: the compute gather's
+ * tap count follows the streak, so its taps don't sit on the 32 baked table entries.
+ */
+export const motionBlurSpectrumTint = tgpu.fn([d.f32], d.vec3f)((hue) => {
+    'use gpu'
+    const h6 = hue * 6.0
+    return d.vec3f(spectrumChannel(h6) - 1.0, spectrumChannel(h6 + 4.0) - 1.0, spectrumChannel(h6 + 2.0) - 1.0)
+}).$name('motionBlurSpectrumTint')
+
+/**
+ * One streak tap at `along` ∈ [0, 31] (the fragment gather's tap index), reshaped by `bias` and
+ * `jitter` exactly as {@link motionBlurDetailGather} reshapes its taps. `anchor` is the path's
+ * anchor: (angle°, 0) for a linear streak, the transformed centre for orbit and zoom.
+ */
+type StreakTapFn = (uv: d.v2f, anchor: d.v2f, amount: number, aspect: number, viewport: d.v2f, along: number, bias: number, jitter: number, spiral: number) => d.v2f
+const STREAK_TAP_ARGS = [d.vec2f, d.vec2f, d.f32, d.f32, d.vec2f, d.f32, d.f32, d.f32, d.f32] as const
+
+const linearStreakTap = tgpu.fn([...STREAK_TAP_ARGS], d.vec2f)((uv, anchor, amount, _aspect, viewport, along, bias, jitter, _spiral) => {
+    'use gpu'
+    const c = along / 31.0 - 0.5
+    const tapT = c + bias * std.abs(c) + jitter / 31.0
+    return linearBlurTapCoord(uv, anchor.x, amount, viewport, tapT)
+}).$name('linearStreakTap')
+
+const orbitStreakTap = tgpu.fn([...STREAK_TAP_ARGS], d.vec2f)((uv, anchor, amount, aspect, _viewport, along, bias, jitter, _spiral) => {
+    'use gpu'
+    const index = along + bias * std.abs(along - 15.5) + jitter
+    return angularBlurTapCoord(anchor, amount, uv, aspect, index)
+}).$name('orbitStreakTap')
+
+const zoomStreakTap = tgpu.fn([...STREAK_TAP_ARGS], d.vec2f)((uv, anchor, amount, aspect, _viewport, along, bias, jitter, spiral) => {
+    'use gpu'
+    const index = along - bias * 15.5 + jitter
+    return zoomBlurSpiralTapCoord(anchor, amount, uv, aspect, index, spiral)
+}).$name('zoomStreakTap')
+
+function streakTapFor(kind: MotionBlurPathKind): StreakTapFn {
+    const fn = kind === 'linear' ? linearStreakTap : kind === 'orbit' ? orbitStreakTap : zoomStreakTap
+    return fn as unknown as StreakTapFn
+}
+
+type StringFn = (impl: string) => {$uses: (deps: Record<string, unknown>) => {$name: (n: string) => unknown}}
+const wgslFn = (args: unknown[], ret: unknown) => (tgpu.fn as unknown as (a: unknown[], r: unknown) => StringFn)(args, ret)
+
+function buildAdaptiveGather(kind: MotionBlurPathKind) {
+    return wgslFn(
+        [d.texture2d(d.f32), d.sampler(), d.vec2f, d.vec2f, d.vec2f, d.f32, d.vec2f, d.vec4f, d.vec4f],
+        d.vec4f,
+    )(`(tex: texture_2d<f32>, samp: sampler, uv: vec2f, anchor: vec2f, center: vec2f, aspect: f32, viewport: vec2f, lens: vec4f, streak: vec4f) -> vec4f {
+  // lens = (dispersion, falloff, focus, bias); streak = (highlights, jitter, spiral, amount)
+  let field = motionBlurDetailField(uv, center, aspect, lens.x, lens.y, lens.z, streak.y, viewport);
+  let amount = streak.w * field.z;
+  let first = streakTap(uv, anchor, amount, aspect, viewport, 0.0, lens.w, 0.0, streak.z);
+  let last = streakTap(uv, anchor, amount, aspect, viewport, 31.0, lens.w, 0.0, streak.z);
+  let lengthPx = length((last - first) * viewport);
+  if (lengthPx < ${formatFloat(STREAK_PASSTHROUGH_PX)}) {
+    return textureSampleLevel(tex, samp, uv, 0.0);
+  }
+  let count = i32(clamp(ceil(lengthPx) + 1.0, ${formatFloat(STREAK_MIN_TAPS)}, ${formatFloat(MOTION_BLUR_TAP_COUNT)}));
+  let stride = 31.0 / f32(count - 1);
+  // The detail field's jitter is in tap units of the 32-tap comb: rescale it to this comb.
+  let jitter = field.w * stride;
+  var colorSum = vec4f(0.0);
+  var weightSum = vec4f(0.0);
+  if (lens.x == 0.0 && streak.x == 0.0) {
+    // No spectral tint and no highlight boost (the defaults): one scalar weight per tap.
+    for (var i = 0; i < count; i++) {
+      let along = f32(i) * stride;
+      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      let t = along / 31.0 * 2.0 - 1.0;
+      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
+      colorSum += textureSampleLevel(tex, samp, coord, 0.0) * gauss;
+      weightSum += vec4f(gauss);
+    }
+  } else {
+    let gain = streak.x * ${formatFloat(MOTION_BLUR_HIGHLIGHT_GAIN)};
+    for (var i = 0; i < count; i++) {
+      let along = f32(i) * stride;
+      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      let tap = textureSampleLevel(tex, samp, coord, 0.0);
+      let f = along / 31.0;
+      let t = f * 2.0 - 1.0;
+      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
+      let weight = motionBlurDetailTapWeight(tap, gauss, motionBlurSpectrumTint(f * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), motionBlurSpectrumTint((1.0 - f) * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), field, gain);
+      colorSum += tap * weight;
+      weightSum += weight;
+    }
+  }
+  return motionBlurDetailResolve(colorSum, weightSum);
+}`).$uses({
+        motionBlurDetailField,
+        streakTap: streakTapFor(kind),
+        motionBlurDetailTapWeight,
+        motionBlurSpectrumTint,
+        motionBlurDetailResolve,
+    }).$name(`${kind}MotionBlurAdaptive`)
+}
+
+const ADAPTIVE_GATHERS = {
+    linear: buildAdaptiveGather('linear'),
+    orbit: buildAdaptiveGather('orbit'),
+    zoom: buildAdaptiveGather('zoom'),
+}
+
+/** The adaptive gather fn for a path kind (exposed for the GPU-free resolve gate). */
+export const motionBlurAdaptiveGatherFn = (kind: MotionBlurPathKind): unknown => ADAPTIVE_GATHERS[kind]
+
+/**
+ * The adaptive motion-blur gather over `child` (premultiplied in and out): one tap where there is
+ * no streak, about one tap per pixel of a short streak, the unrolled gather's 32 for a long one.
+ * `lens` = (dispersion, falloff, focus, bias), `streak` = (highlights, jitter, spiral, amount);
+ * `anchor` = (angle°, 0) for a linear streak or the transformed centre; `center` is where falloff
+ * and focus measure from (the anchor, or (0.5, 0.5) for a linear streak).
+ */
+export function motionBlurAdaptiveGather(kind: MotionBlurPathKind, args: {
+    child: KitTexture; uv: Expr; anchor: Expr; center: Expr; aspect: Expr; viewport: Expr; lens: Expr; streak: Expr
+}): Expr {
+    const {child, uv, anchor, center, aspect, viewport, lens, streak} = args
+    return call(ADAPTIVE_GATHERS[kind], `${kind}MotionBlurAdaptive`, [
+        child.accessor(), expr('samp.$.linearClamp'), uv, anchor, center, aspect, viewport, lens, streak,
+    ])
+}

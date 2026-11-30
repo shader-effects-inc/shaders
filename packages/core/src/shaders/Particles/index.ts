@@ -1,11 +1,12 @@
 import type {GpuShaderDefinition, GpuFragmentParams} from "@coreroot/gpu/porters"
 import {makeCpuValueGetter, readAgentFrame, resolveRenderRes, SIZE_REF_RES} from "@coreroot/gpu/porters"
-import {defineStd} from "@coreroot/std"
+import {defineShader} from "@coreroot/std"
 import {agentSim, renderAgents, force, integrator, agentFrame, shapeField, type ShapeField3} from "@coreroot/std/sim/agents"
 import {tgpu, d, sdf, sdf3d, agents, constants} from "@coreroot/gpu/kit"
 import {transformPosition, transformColor, transformColorSpace, colorSpaceOptions} from "@coreroot/utilities/transformations"
 import {shapeEffectBoundingBoxDeclaration, resolveShapeType} from "@coreroot/utilities/shapeEffectBounds"
 import type {BoundingBoxOrigin} from "@coreroot/types"
+import {isSvgShape} from '@coreroot/utilities/svgShape'
 
 const {buildAnalyticSdfFn, createSdfDataTexture, SVG_SDF_SIZE} = sdf
 const {createAnalytic3dSdfSetup, createSvg3dSdfSetup, is3dShapeType, isSvg3dShapeType, resolveShapeSubProp, SHAPE3D_DEFAULTS, SVG3D_DEFAULTS, VOLUMETRIC_FIELD_FORMAT} = sdf3d
@@ -170,7 +171,8 @@ function resolveShapeField(params: GpuFragmentParams, shapeSdfUrl: string, shape
     const {gpu, getCpuValue, onCleanup} = params
     const root = gpu!.root!
 
-    if (shapeSdfUrl && isSvg3dShapeType(shapeType)) {
+    const svgShape = isSvgShape(shapeSdfUrl, getCpuValue('shape'))
+    if (svgShape && isSvg3dShapeType(shapeType)) {
         // SVG lifted into 3D (extrude): reuse the SVG-3D setup — its sdfFn samples the 2D SDF
         // texture and bevel-extrudes it, and its per-frame `update` drives rotX/rotY/rotZ +
         // depth/bevel through MarchParams, so the extruded solid rotates under the swarm
@@ -182,13 +184,14 @@ function resolveShapeField(params: GpuFragmentParams, shapeSdfUrl: string, shape
         // VolumetricFieldLayout type — the entries object is cast for the extra sdfSource key.
         const extraBindGroup = root.createBindGroup(setup3d.layout, {
             field: dummyField, params: setup3d.marchParamsBuffer.buffer, sdfSource: setup3d.sdfSourceTexture,
+            ...setup3d.svgOutlineBuffers,
         } as never)
         // SVG-lifted field: rotated by MarchParams + footprint-box extended (beyond the 512²
         // footprint the clamped field is flat — zero gradient — or can even read inside under
         // a border-touching feature).
         return {evalSdf: shapeField.svgLifted3d(setup3d.layout, setup3d.sdfFn as ShapeField3), extraBindGroup, setup3d}
     }
-    if (shapeSdfUrl) {
+    if (svgShape) {
         // Flat SVG outline extruded in z (nearest texel read — plenty for containment forces),
         // with the same footprint-box extension as the lifted variant.
         const sdfTex = createSdfDataTexture(params, shapeSdfUrl)
@@ -237,7 +240,7 @@ export interface ComponentProps {
     shapeType: string
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "Particles",
     role: 'simulation',
     species: 'custom',
@@ -352,12 +355,12 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         shape: {
             default: DEFAULT_SHAPE_CONFIG,
             description: 'Serialized shape configuration (JSON)',
-            ui: {type: 'shape', label: 'Shape', group: 'Shape'}
+            ui: {type: 'shape', label: 'Shape', group: 'Shape', models: false}
         },
         shapeSdfUrl: {
             default: '',
             compileTime: true,
-            description: 'URL to a pre-generated SDF .bin file'
+            description: 'Legacy: URL of a pre-generated SDF .bin for an SVG shape. SVG shapes are generated in real time from the svgUrl in shape; this is only the fallback for older presets'
         },
         shapeType: {
             default: '',

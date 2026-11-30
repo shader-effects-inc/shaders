@@ -43,20 +43,21 @@
 // negative z, and a light on the viewer's side has negative z (`keyLightAt` elevation −0.6 … −0.9).
 // `light.shine`/`light.domeNormal` use the opposite (+z) convention — do not mix them with these
 // words without flipping.
-import type {EmitContext, GpuComputeNode, GpuFragmentParams, KitTexture} from '../../gpu/contract'
+import type {EmitContext, GpuFragmentParams} from '../../gpu/contract'
 import {Expr} from '../../gpu/contract'
-import {call, floatE, ZERO} from '../../gpu/composer'
-import {effects, lighting, materialParts, noise, sdf, sdf3d, tonemap} from '../../gpu/kit/index'
+import {call} from '../../gpu/composer'
+import {effects, lighting, materialParts, noise, tonemap} from '../../gpu/kit/index'
+import {sdfSpaceUV} from '../../gpu/kit/effects/glass'
 import {
-    add, clamp as clampE, div, dot as dotE, exp as expE, exp2, float, fract as fractE, length as lengthE, local, max as maxE,
-    mix as mixE, mul, neg, normalize as normalizeE, pow as powE, sin as sinE, smoothstep as smoothstepE, splat3,
-    sub, vec2 as vec2E, vec3 as vec3E,
+    abs as absE, add, clamp as clampE, cos as cosE, cross as crossE, div, dot as dotE, exp as expE, exp2, float, fract as fractE,
+    gt, length as lengthE, local, lt, max as maxE, min as minE, mix as mixE, mul, neg, normalize as normalizeE, pow as powE,
+    reflect as reflectE, refract as refractE, select as selectE, sin as sinE, smoothstep as smoothstepE, splat3, sqrt as sqrtE,
+    step as stepE, sub, vec2 as vec2E, vec3 as vec3E,
 } from '../math'
+import {sampleSum} from '../lists'
 import type {DirectionFrame} from '../frames'
+import {isSvgShape} from '../../utilities/svgShape'
 
-const {sdfSpaceUV, offsetUV} = effects.glass
-const {ANALYTIC_SDF_EXTRA_FIELDS} = sdf
-const {createVolumetricFieldComputeNode, resolveShapeFieldSampler, VOLUMETRIC_FIELD_EXTRA_FIELDS} = sdf3d
 
 // ─── Conditional region ───────────────────────────────────────────────────────────────────────
 //
@@ -139,159 +140,12 @@ export function insideShape(sdf: Expr, pxH: Expr): Expr {
 // path unless `gradSampler: 'same'`. `texelSampler` serves the voxel G-buffer's face/cell channels
 // and aliases `sampler` on the flat paths. `childTexture` is compute-created when a consumer
 // prepass made one (Glass's frosted blur).
-/**
- * What `shapedSurface` hands your `surface` function: the shape's distance field, sampled and
- * ready to shade.
- *
- * Read the taps through `surfaceField` rather than directly. `volumetric` tells you at build
- * time whether the shape is a 3D one (a sphere, a cube, an extruded SVG) or a flat one.
- */
-export interface SurfaceFrame {
-    /** Placement coordinates: the shape's own 0–1 square after center, scale and rotation. Absent with `stencil: 'none'`. */
-    sdfUV?: Expr
-    /** The field at this pixel. `.x` is the signed distance (negative inside), `.y/.z` pattern coordinates, `.w` depth. */
-    surf0?: Expr
-    /** The field one step right and one step down, when the stencil took them. */
-    surfX?: Expr
-    surfY?: Expr
-    /** The field one step left and one step up. Only with `stencil: {kind: 'central'}`. */
-    surfL?: Expr
-    surfD?: Expr
-    /** Sample the field at any placement coordinate, at full quality. */
-    sampler: (uv: Expr) => Expr
-    /** Sample the field at any placement coordinate, cheaply. Use it for neighbour taps. */
-    gradSampler: (uv: Expr) => Expr
-    /** Sample one texel without filtering, for discrete data packed into the field. */
-    texelSampler: (uv: Expr) => Expr
-    /** True when the shape is 3D or extruded. Known at build time, so you can branch in TypeScript. */
-    volumetric: boolean
-    /** `volumetric` as a 0/1 number, for use inside an expression. */
-    volFlag: Expr
-    /** True when `.y/.z` already hold the field's gradients instead of pattern coordinates. Skip your own slope taps. */
-    bakedGradients: boolean
-    /** The layer inside, as a texture. Present with `child: 'required'`. */
-    childTexture?: KitTexture
-}
+// The surface spine (`shapedSurface`, its frame and spec types) lives in ./shapedSurface so a
+// component using it does not pull this whole module of material words into a bundle.
+export {shapedSurface} from './shapedSurface'
+export type {SurfaceFrame, ShapedSurfaceSpec, ShapedSurfaceEffect} from './shapedSurface'
+import type {SurfaceFrame} from './shapedSurface'
 
-// Maintainer notes on ShapedSurfaceSpec: `bakedGradients` routing is `ShapeFieldSamplerOptions` in
-// kit/sdf3d. `centreTap: 'fast'` exists because the metals' bicubic-per-pixel is 16 texel loads at
-// every canvas pixel on a 3D shape.
-/** The options `shapedSurface` takes. Only `surface` is required. */
-export interface ShapedSurfaceSpec {
-    /** Bake surface coordinates for 3D shapes so a pattern sticks to them (default 'none'). 'raw' follows the surface without seams, 'triplanar' projects from three sides. */
-    pattern?: 'none' | 'raw' | 'triplanar'
-    /** How thickness is measured through a 3D shape (default 'span'). 'firstLobe' measures the front wall only. */
-    chord?: 'span' | 'firstLobe'
-    /** Quality of the neighbour taps (default 'fast'). 'same' uses the full-quality sampler for them too. */
-    gradSampler?: 'fast' | 'same'
-    /** Let the field carry its own gradients in `.y/.z` (default 'none'). Check `frame.bakedGradients` before taking slopes. */
-    bakedGradients?: 'none' | 'volumetric' | 'all'
-    /** Which taps to take for you (default a right-and-down pair, `eps` 0.01 in placement units). 'none' takes none, 'centre' this pixel only, 'central' adds left and up. */
-    stencil?: 'none' | 'centre' | {kind: 'forward' | 'central'; eps: number}
-    /**
-     * Which sampler takes the centre tap (default 'quality'). 'fast' is cheaper on 3D shapes
-     * when the centre tap only gates coverage and the material takes its own quality tap
-     * where it needs one.
-     */
-    centreTap?: 'quality' | 'fast'
-    /** Displace the canvas uv before placement, to wobble or warp the whole shape. */
-    placeUV?: (params: GpuFragmentParams) => Expr
-    /** Require the layer inside and expose it as `frame.childTexture`. Without a child the effect draws nothing. */
-    child?: 'required'
-    /** Your material: shade the frame and return the color at this pixel. */
-    surface: (frame: SurfaceFrame, params: GpuFragmentParams) => Expr
-}
-
-/** The three fields `shapedSurface` returns. Spread them into your definition. */
-export interface ShapedSurfaceEffect {
-    extraFields: Record<string, {schema: import('typegpu/data').AnyWgslData; initial: number | number[]}>
-    compute: GpuComputeNode
-    gpu: {fragment: (params: GpuFragmentParams) => Expr}
-}
-
-/**
- * Turns a shape prop into a surface your material shades.
- *
- * Spread the result into a definition that declares the `center`, `scale`, `rotation` and
- * `shape` props (copy them from any shape effect). Your `surface` function receives a
- * `SurfaceFrame` and returns the color at this pixel. Flat shapes, SVG shapes and 3D shapes
- * all arrive through the same frame.
- *
- * @example
- * ```ts
- * ...shapedSurface({
- *   pattern: 'raw',
- *   surface: (frame, params) => {
- *     const u = params.uniforms
- *     const field = surfaceField(frame, params, {scale: u.scale})
- *     const n = geometricNormal(frame, field, {bevelWidth: u.bevelWidth, bevelShape: u.bevelShape})
- *     const key = keyLightAt(direction(u.lightAngle), -0.7)
- *     const rgb = mul(u.color.member('rgb'), lambert(n, key.member('L'), {wrap: 0.3}))
- *     return guarded(insideShape(field.sdf, field.pxH), vec4(rgb, silhouette(field, u.edgeSoftness)), vec4(0, 0, 0, 0))
- *   },
- * }),
- * ```
- * @tip Start from `surfaceField`, end with `guarded` around `insideShape`. Everything between is the look.
- * @see surfaceField, geometricNormal, silhouette, guarded
- */
-export function shapedSurface(spec: ShapedSurfaceSpec): ShapedSurfaceEffect {
-    const pattern = spec.pattern ?? 'none'
-    const chord = spec.chord ?? 'span'
-    const stencil = spec.stencil ?? {kind: 'forward' as const, eps: 0.01}
-
-    // Volumetric SDF pre-march (3D / SVG-extrude shapes) — dirty-keyed; flat shapes and
-    // GPU-free resolve return null (the fragment falls back to the flat-SVG/analytic sampler).
-    const compute: GpuComputeNode = (params) =>
-        createVolumetricFieldComputeNode(params, () => params.getCpuValue('shape'), pattern, chord)
-
-    const fragment = (params: GpuFragmentParams): Expr => {
-        const {childNode, computeOutputs, convertToTexture, uniforms, ctx} = params
-
-        let childTexture: KitTexture | undefined
-        if (spec.child === 'required') {
-            if (!childNode) return ZERO
-            childTexture = (computeOutputs?.childTexture as KitTexture | undefined) ?? convertToTexture(childNode)
-        }
-
-        // Sampler routing — the SAME pattern mode as the pre-march, by construction.
-        const {sampler, gradSampler, texelSampler, volumetric, bakedGradients} = resolveShapeFieldSampler(params, {
-            patternMode: pattern,
-            gradSampler: spec.gradSampler ?? 'fast',
-            bakedGradients: spec.bakedGradients ?? 'none',
-        })
-
-        const frame: SurfaceFrame = {
-            sampler, gradSampler, texelSampler, volumetric, bakedGradients,
-            volFlag: floatE(volumetric ? 1 : 0),
-            childTexture,
-        }
-
-        if (stencil !== 'none') {
-            const screenUV = spec.placeUV ? spec.placeUV(params) : ctx.uv
-            frame.sdfUV = local(call(sdfSpaceUV, 'sdfSpaceUV', [uniforms.center, uniforms.scale, uniforms.rotation, screenUV, ctx.aspect]), 'sdfUV')
-            frame.surf0 = (spec.centreTap === 'fast' ? gradSampler : sampler)(frame.sdfUV)
-            if (stencil !== 'centre') {
-                const {kind, eps} = stencil
-                frame.surfX = gradSampler(call(offsetUV, 'offsetUV', [frame.sdfUV, floatE(eps), floatE(0)]))
-                if (kind === 'central') {
-                    frame.surfL = gradSampler(call(offsetUV, 'offsetUV', [frame.sdfUV, floatE(-eps), floatE(0)]))
-                }
-                frame.surfY = gradSampler(call(offsetUV, 'offsetUV', [frame.sdfUV, floatE(0), floatE(eps)]))
-                if (kind === 'central') {
-                    frame.surfD = gradSampler(call(offsetUV, 'offsetUV', [frame.sdfUV, floatE(0), floatE(-eps)]))
-                }
-            }
-        }
-
-        return spec.surface(frame, params)
-    }
-
-    return {
-        extraFields: {...VOLUMETRIC_FIELD_EXTRA_FIELDS, ...ANALYTIC_SDF_EXTRA_FIELDS},
-        compute,
-        gpu: {fragment},
-    }
-}
 
 // ─── Material vocabulary ────────────────────────────────────────────────────────────────────────
 //
@@ -1154,7 +1008,7 @@ export function shellRefract(frame: SurfaceFrame, n: Expr, amount: Expr): {
  * ```
  * @see fresnelBoost, grazingOf, reflect
  */
-export function schlickFresnel(grazing: Expr, opts: {r0?: number; gain: Expr | number; power?: number}): Expr {
+export function schlickFresnel(grazing: Expr, opts: {r0?: Expr | number; gain: Expr | number; power?: number}): Expr {
     // `r0 + grazing^power · gain`, power 5 by default.
     return add(opts.r0 ?? 0.04, mul(powE(grazing, float(opts.power ?? 5)), opts.gain))
 }
@@ -1273,19 +1127,20 @@ export function continuedField(
     // The continuation is a sphere-trace-safe LOWER bound — `max(beyond, border − beyond)`, the
     // shape being inside the square — not `border + beyond`, which is an upper bound a march
     // overshoots through. `at` uses the fast neighbour-quality taps (the sampler for ray marches
-    // and shadow rays). Analytic fields need nothing.
-    const flatSvg = !frame.volumetric && Boolean(params.propValues.shapeSdfUrl)
+    // and shadow rays). Analytic fields need nothing. Inside the square (`dist` 0) the field is
+    // returned as is, so interior distances keep their negative sign.
+    const flatSvg = !frame.volumetric && isSvgShape(params.propValues.shapeSdfUrl, params.propValues.shape ?? params.getCpuValue?.('shape'))
     if (!flatSvg) return {sdf: field.sdf, outward: vec2E(0, 0), at: (uv) => frame.gradSampler(uv).member('x')}
     const uv = frame.sdfUV!
     const beyond = (p: Expr): Expr => sub(p, clampE(p, vec2E(0, 0), vec2E(1, 1)))
     const outward = local(beyond(uv), 'outward')
-    const continued = (border: Expr, dist: Expr): Expr => maxE(border, maxE(dist, sub(border, dist)))
+    const continued = (border: Expr, dist: Expr): Expr => selectE(gt(dist, 0), maxE(border, maxE(dist, sub(border, dist))), border)
     return {
-        sdf: local(continued(field.sdf, lengthE(outward)), 'sdfFar'),
+        sdf: local(continued(field.sdf, local(lengthE(outward), 'outwardDist')), 'sdfFar'),
         outward,
         at: (p) => {
-            const dist = lengthE(beyond(p))
-            return continued(frame.gradSampler(p).member('x'), dist)
+            const dist = local(lengthE(beyond(p)), 'beyondDist')
+            return continued(local(frame.gradSampler(p).member('x'), 'borderDist'), dist)
         },
     }
 }
@@ -1458,4 +1313,344 @@ export function sheenLobe(opts: {
     const lobe = powE(grazingOf(opts.normal, opts.view), local(mixE(3, 1, opts.roughness), 'sheenPow'))
     const sheen = mul(lobe, lambert(opts.normal, opts.light, {wrap: 0.5}))
     return opts.gain === undefined ? sheen : mul(sheen, opts.gain)
+}
+
+// ─── Transparent bodies: dispersion, two-face refraction, studio panels, caustics ─────────────
+//
+// The optics a dispersive transparent solid is built from. Same sign convention as the rest of
+// this module: the viewer looks along +z, normals that face the viewer have negative z, screen y
+// grows downward. Lengths (thickness, `behind`, offsets) share whatever units the caller's field
+// uses — placement units for shape effects.
+
+/**
+ * The colour one slice of the visible spectrum adds to white light, as linear rgb weights.
+ *
+ * `t` runs from 0 (deep red) to 1 (violet). Evenly spaced slices sum to white once divided by
+ * their summed weights, which is what `spectralSum` does. The weights never go negative.
+ *
+ * @example
+ * ```ts
+ * const tint = spectralWeight(0.5) // a green slice
+ * ```
+ * @see spectralSum, cosineRainbow
+ */
+export function spectralWeight(t: Expr): Expr {
+    // Three smooth cos² bumps (red 0.12, green 0.47, blue 0.83), a CIE-like response.
+    const bump = (centre: number, width: number, hint: string): Expr => {
+        const c = local(cosE(clampE(mul(sub(t, centre), width), -1.5707963, 1.5707963)), hint)
+        return mul(c, c)
+    }
+    return vec3E(bump(0.12, 3.6, 'spectralR'), bump(0.47, 4.4, 'spectralG'), bump(0.83, 3.8, 'spectralB'))
+}
+
+/** One slice of the spectrum, handed to a `spectralSum` body. */
+export interface SpectralBand {
+    /** Where the slice sits in the spectrum: 0 deep red, 1 violet. */
+    t: Expr
+    /** The slice number as an `f32`, 0 first: handy for giving each slice its own sample pattern. */
+    index: Expr
+}
+
+/**
+ * Light seen across the whole visible spectrum, added up slice by slice into one rgb colour.
+ *
+ * The word behind dispersion: anything that bends each colour by a different amount (glass,
+ * water, a diamond) traces each slice separately and lets this word mix them back into colour.
+ * `body(band)` returns the rgb light seen at that slice; give it a slice-dependent index of
+ * refraction and white edges fan into spectra. `samples` is how many slices (8 is smooth, 4 is
+ * cheap, 2 the fewest that reach every colour; fixed when the shader compiles). `jitter` is a
+ * 0–1 per-pixel offset (`interleavedNoise`) that turns banding between slices into fine grain;
+ * pass a constant 0.5 where neighbours must agree. Anything the body reads from outside goes in `deps`. One real GPU loop.
+ *
+ * @example
+ * ```ts
+ * const rgb = spectralSum({samples: 8, jitter, deps: [n]}, (band) => {
+ *   const ior = add(u.refraction, mul(sub(band.t, 0.5), spread))
+ *   return backdropThrough(ior)
+ * })
+ * ```
+ * @tip The cost is `samples` times the body. Keep texture taps in the body to one or two.
+ * @see spectralWeight, throughSlab, sampleSum
+ */
+export function spectralSum(
+    opts: {samples: number; jitter: Expr; deps?: Expr[]; hint?: string},
+    body: (band: SpectralBand) => Expr,
+): Expr {
+    // One slice can't reach all three colour bands (a lone slice at t = 0 has no green or blue),
+    // so white would come out red. Two evenly spaced slices cover every band at any jitter.
+    if (!Number.isInteger(opts.samples) || opts.samples < 2) {
+        throw new Error(`spectralSum: samples must be a whole number of at least 2 (got ${opts.samples})`)
+    }
+    const sums = sampleSum(
+        {count: opts.samples, sums: {light: 'vec3f', weight: 'vec3f'}, deps: [...(opts.deps ?? []), opts.jitter], hint: opts.hint ?? 'spectrum'},
+        (index) => {
+            const t = local(div(add(index, opts.jitter), opts.samples), 'bandT')
+            const w = local(spectralWeight(t), 'bandW')
+            return {light: mul(w, body({t, index})), weight: w}
+        },
+    )
+    return div(sums.light, maxE(sums.weight, splat3(1e-4)))
+}
+
+/**
+ * A flat shape's glass profile: a slab whose edge rounds over in a quarter circle.
+ *
+ * `inside` is the distance in from the shape's edge (the negated signed distance) and `bevel` the
+ * width of the rounded edge, both in the field's units. Returns `half`, half the slab's thickness
+ * here (equal to `bevel` across the flat middle), and `slope`, how steeply the surface falls away
+ * (0 on the flat, rising toward the edge, capped at 6).
+ *
+ * @example
+ * ```ts
+ * const slab = roundedSlab(neg(field.sdf), u.bevel)
+ * ```
+ * @see throughSlab, geometricNormal
+ */
+export function roundedSlab(inside: Expr, bevel: Expr, hint = 'slab'): {half: Expr; slope: Expr} {
+    const width = local(maxE(bevel, 0.005), `${hint}W`)
+    const u = local(sub(1, clampE(div(maxE(inside, 0), width), 0, 1)), `${hint}U`)
+    const root = local(sqrtE(maxE(sub(1, mul(u, u)), 1e-4)), `${hint}Root`)
+    return {
+        half: local(mul(width, root), `${hint}Half`),
+        slope: local(minE(div(u, root), 6), `${hint}Slope`),
+    }
+}
+
+/** What happens to a ray that passes through a transparent slab: `throughSlab`'s result. */
+export interface SlabPassage {
+    /** The direction leaving the back face (the view direction when no light escapes). */
+    exit: Expr
+    /** Where the ray lands sideways on a plane `behind` past the slab (vec2, the thickness' units). */
+    landing: Expr
+    /** The share of the light that escapes through the back face: 0 under total internal reflection. */
+    escape: Expr
+    /** How squarely the exit heads into the scene: 1 straight on, 0 grazing. */
+    square: Expr
+    /** The direction of the light the back face reflects, once it has left through the front. */
+    bounce: Expr
+    /** How far the ray travels inside, for absorption. */
+    path: Expr
+}
+
+/**
+ * Follow one ray through a transparent body: in through the front face, out through the back.
+ *
+ * `view` is the incoming direction, `front` the front face's normal (facing the viewer) and
+ * `back` the back face's normal turned inward (also facing the viewer). `ior` is the index of
+ * refraction, `thickness` the distance between the faces and `behind` how far past the back face
+ * the scene sits. Returns where the ray lands on the scene (`landing`), how much escapes (Fresnel
+ * at the back face, zero under total internal reflection), the exit and grazing measures, and the
+ * `bounce`: light the back face reflects back out through the front, the sparkle inside a gem.
+ * Light trapped at the front face too runs out along the surface, so the hand-off is seamless.
+ *
+ * @example
+ * ```ts
+ * const pass = throughSlab({view, front: nF, back: nB, ior, thickness, behind: u.backdrop})
+ * const seen = mul(backdropAt(pass.landing), pass.escape)
+ * ```
+ * @see spectralSum, roundedSlab, beerLambert
+ */
+export function throughSlab(opts: {
+    view: Expr
+    front: Expr
+    back: Expr
+    ior: Expr
+    thickness: Expr
+    behind: Expr
+    hint?: string
+}): SlabPassage {
+    const h = opts.hint ?? 'slab'
+    const {view, front, back} = opts
+    const ior = local(opts.ior, `${h}Ior`)
+    const t1 = local(refractE(view, front, div(1, ior)), `${h}T1`)
+    const t2 = local(refractE(t1, back, ior), `${h}T2`)
+    const tir = lt(dotE(t2, t2), 1e-6)
+    const f0r = local(div(sub(ior, 1), add(ior, 1)), `${h}F0`)
+    const f0 = mul(f0r, f0r)
+    const backFresnel = add(f0, mul(sub(1, f0), powE(sub(1, absE(dotE(t2, back))), 5)))
+    const path = local(div(opts.thickness, maxE(t1.member('z'), 0.25)), `${h}Path`)
+    const r1 = local(reflectE(t1, back), `${h}R1`)
+    const out = local(refractE(r1, neg(front), ior), `${h}Out`)
+    const along = sub(r1, mul(front, dotE(r1, front)))
+    return {
+        exit: local(selectE(tir, view, t2), `${h}Exit`),
+        landing: local(add(
+            mul(t1.member('xy'), path),
+            mul(t2.member('xy'), div(opts.behind, maxE(t2.member('z'), 0.2))),
+        ), `${h}Land`),
+        escape: local(selectE(tir, 0, sub(1, backFresnel)), `${h}Esc`),
+        square: local(smoothstepE(0.12, 0.5, t2.member('z')), `${h}Sq`),
+        bounce: local(normalizeE(selectE(lt(dotE(out, out), 1e-6), add(along, vec3E(0, 0, -1e-4)), out)), `${h}Bounce`),
+        path,
+    }
+}
+
+/** One light panel in an `areaLightStudio`. */
+export interface StudioPanel {
+    /** Unit direction of the panel from the subject. Negative z is the viewer's side. */
+    toward: Expr
+    /** Half width and half height of the panel, measured on its own plane (about radians near its centre). */
+    size: [number, number]
+    /** Corner rounding, same units as `size`. */
+    rounding?: number
+    /** Edge feather before any pixel blur (default 0.02). */
+    softness?: number
+    /** Linear rgb colour. */
+    color: Expr
+    /** Brightness multiplier. */
+    gain: Expr | number
+    /** A brighter centre: 0 flat, about 1.4 for a hot softbox core. */
+    hotspot?: number
+}
+
+/** The room around the panels: `floor` below, `ceiling` above, a soft `horizon` band between. */
+export interface StudioRoom {
+    floor: Expr
+    ceiling: Expr
+    horizon: Expr
+}
+
+/** A built `areaLightStudio`: look it up from any direction. */
+export interface AreaLightStudio {
+    /** The light arriving from `dir`; `blur` widens every panel edge by about the angle one pixel covers. */
+    light(dir: Expr, blur: Expr | number): Expr
+    /** The room alone, without the panels: cheap, for rays that only graze the scene. `blur` widens its
+     *  floor-to-ceiling, horizon and into-the-scene transitions like `light`'s panel edges. */
+    room(dir: Expr, blur?: Expr | number): Expr
+    /** Values to list in a loop's `deps` when looking the studio up inside it. */
+    deps: Expr[]
+}
+
+/**
+ * A photo studio a glossy or transparent surface reflects: crisp coloured light panels in a room.
+ *
+ * Panels are plain data: a direction, a size, a colour, a gain. Their edges stay crisp, so a
+ * dispersive material splits them into spectra, and `light(dir, blur)` widens every edge by
+ * `blur` while keeping the panel's total light the same: pass the angle one pixel covers
+ * (`fwidth` of the reflected direction) and curved glass reflects smooth, alias-free panels. The
+ * room fades to `behind` (what lies past the subject, usually the layers beneath) for directions
+ * that look into the scene. Build it once, outside any loop, and pass `deps` to the loop.
+ *
+ * @example
+ * ```ts
+ * const studio = areaLightStudio({panels: [{toward: K, size: [0.55, 0.3], rounding: 0.08, color: key, gain: 2.6, hotspot: 1.4}], room, behind: backdrop})
+ * const env = studio.light(reflect(view, n), envBlur)
+ * ```
+ * @tip Two to four panels read as a real studio: a big key, a strip on each side, one overhead.
+ * @see studioSoftboxes, reflect, fwidth
+ */
+export function areaLightStudio(opts: {panels: StudioPanel[]; room: StudioRoom; behind: Expr; hint?: string}): AreaLightStudio {
+    const h = opts.hint ?? 'studio'
+    // Each panel's plane: a horizontal tangent and its up vector, built once. A panel straight
+    // above or below has no horizontal tangent, so it takes the x axis made perpendicular to it.
+    const frames = opts.panels.map((panel, i) => {
+        const P = local(panel.toward, `${h}P${i}`)
+        const level = local(vec3E(P.member('z'), 0, neg(P.member('x'))), `${h}Level${i}`)
+        const PP = local(dotE(P, P), `${h}PP${i}`)
+        const xAxis = sub(vec3E(1, 0, 0), mul(P, div(P.member('x'), PP)))
+        const T = local(normalizeE(selectE(gt(dotE(level, level), mul(PP, 1e-8)), level, xAxis)), `${h}T${i}`)
+        const B = local(crossE(P, T), `${h}B${i}`)
+        return {panel, P, T, B}
+    })
+    const floor = local(opts.room.floor, `${h}Floor`)
+    const ceiling = local(opts.room.ceiling, `${h}Ceiling`)
+    const horizon = local(opts.room.horizon, `${h}Horizon`)
+    const room = (dir: Expr, blur: Expr | number = 0): Expr => {
+        const up = local(neg(dir.member('y')), `${h}Up`)
+        // The horizon is a gaussian band: widening it by `blur` keeps its total light (taller, dimmer).
+        const spread = local(add(1, mul(mul(blur, blur), 30)), `${h}Spread`)
+        const walls = add(
+            mixE(floor, ceiling, smoothstepE(sub(-0.5, blur), add(0.8, blur), up)),
+            mul(div(horizon, sqrtE(spread)), expE(div(mul(mul(up, up), -30), spread))),
+        )
+        return mixE(walls, opts.behind, smoothstepE(sub(0.1, blur), add(0.45, blur), dir.member('z')))
+    }
+    const light = (dir: Expr, blur: Expr | number): Expr => frames.reduce<Expr>((acc, {panel, P, T, B}) => {
+        const facing = local(dotE(dir, P), `${h}Facing`)
+        const q = local(div(vec2E(dotE(dir, T), dotE(dir, B)), maxE(facing, 0.05)), `${h}Q`)
+        // A rounded box inside `size`: the rectangle inset by the radius, then grown back by it.
+        const r = Math.max(0, Math.min(panel.rounding ?? 0, panel.size[0], panel.size[1]))
+        const d = local(sub(absE(q), vec2E(panel.size[0] - r, panel.size[1] - r)), `${h}D`)
+        const edge = local(sub(add(lengthE(maxE(d, vec2E(0, 0))), minE(maxE(d.member('x'), d.member('y')), 0)), r), `${h}Edge`)
+        const feather = local(add(panel.softness ?? 0.02, blur), `${h}Feather`)
+        // smoothstep with equal edges is undefined in WGSL: a zero feather is a hard edge.
+        const inside = selectE(gt(feather, 0), sub(1, smoothstepE(neg(feather), feather, edge)), stepE(edge, 0))
+        const lit = mul(inside, stepE(0, facing))
+        const core = panel.hotspot ? add(1, mul(expE(mul(dotE(q, q), -6)), panel.hotspot)) : float(1)
+        return add(acc, mul(panel.color, mul(mul(lit, core), panel.gain)))
+    }, room(dir, blur))
+    return {light, room, deps: [floor, ceiling, horizon, ...frames.flatMap(({P, T, B}) => [P, T, B])]}
+}
+
+/**
+ * The colour a thin transparent film (a coating, a soap skin, oil on water) reflects.
+ *
+ * `cosView` is how face-on the surface is (1 face-on), `thickness` the film's thickness in
+ * nanometres (250–600 gives the vivid orders). Returns rgb around 0.5 on average: multiply a
+ * reflection by `mix(1, 2·film, amount)` to coat it.
+ *
+ * @example
+ * ```ts
+ * const film = thinFilmColor(cosV, add(380, mul(sin(t), 120)))
+ * ```
+ * @see cosineRainbow, schlickFresnel
+ */
+export function thinFilmColor(cosView: Expr, thickness: Expr, opts: {ior?: number} = {}): Expr {
+    // Two-beam interference at three wavelengths (650/540/450 nm) through a film of index `ior`.
+    const n = opts.ior ?? 1.33
+    const cosInside = sqrtE(maxE(sub(1, div(sub(1, mul(cosView, cosView)), n * n)), 0))
+    const opd = mul(mul(thickness, cosInside), 2 * n * 6.2831853)
+    return sub(0.5, mul(cosE(mul(vec3E(1 / 650, 1 / 540, 1 / 450), opd)), 0.5))
+}
+
+/**
+ * The shadow and the focused light a transparent object throws on the surface behind it.
+ *
+ * `sampleAt(p)` returns the object's signed distance (negative inside) at a placement point; the
+ * object's centre is at (0.5, 0.5). `at` is this pixel's placement point, `offset` how far the
+ * light pushes the object's image across the surface (placement units), and `slant` the cosine
+ * of how steeply the light arrives (1 head-on; lower stretches everything along the offset).
+ * `focus` (0–1) is how tightly the object gathers the light into a bright spot, `spread` (0–1)
+ * how far its colours focus apart, fanning the spot's edge into a spectrum. Returns `shadow`
+ * (0–1: how much to darken the surface, open in the middle like a real glass shadow) and
+ * `light` (rgb multiplier on the light's colour for the caustic). Four taps of the field.
+ *
+ * @example
+ * ```ts
+ * const cast = causticCast((p) => frame.sampler(p).member('x'), {at: frame.sdfUV!, offset, slant: K.member('z'), focus, spread: u.dispersion})
+ * ```
+ * @tip Only reads right when the layers beneath look like a lit surface (a wall, paper, a studio sweep).
+ * @see throughSlab, beerLambert
+ */
+export function causticCast(sampleAt: (p: Expr) => Expr, opts: {
+    at: Expr
+    offset: Expr
+    slant: Expr
+    focus: Expr
+    spread: Expr
+    hint?: string
+}): {shadow: Expr; light: Expr} {
+    const h = opts.hint ?? 'cast'
+    const centre = vec2E(0.5, 0.5)
+    // A zero offset has no direction (normalize is undefined there): fall back to +x.
+    const offset = local(opts.offset, `${h}Offset`)
+    const reach = local(lengthE(offset), `${h}Reach`)
+    const along = local(selectE(gt(reach, 0), div(offset, reach), vec2E(1, 0)), `${h}Dir`)
+    const rel = local(sub(sub(opts.at, offset), centre), `${h}Rel`)
+    const q = local(sub(rel, mul(along, mul(dotE(rel, along), sub(1, opts.slant)))), `${h}Q`)
+    const inside = local(neg(sampleAt(add(centre, q))), `${h}In`)
+    const shadow = mul(smoothstepE(-0.04, 0.04, inside), add(0.28, mul(sub(1, smoothstepE(0, 0.17, inside)), 0.42)))
+    // Red focuses furthest, so on the surface its image is the largest: each channel samples the
+    // object shrunk by its own focus factor.
+    const fs = local(mul(splat3(mixE(1, 0.17, opts.focus)), add(splat3(1), mul(vec3E(0.35, 0, -0.35), mul(opts.spread, 0.6)))), `${h}Fs`)
+    const depth = local(neg(vec3E(
+        sampleAt(add(centre, div(q, fs.member('x')))),
+        sampleAt(add(centre, div(q, fs.member('y')))),
+        sampleAt(add(centre, div(q, fs.member('z')))),
+    )), `${h}Depth`)
+    const core = local(smoothstepE(splat3(-0.025), splat3(0.24), depth), `${h}Core`)
+    return {
+        shadow: local(shadow, `${h}Shadow`),
+        light: local(div(mul(mul(mul(core, core), core), 0.09), mul(fs, fs)), `${h}Light`),
+    }
 }

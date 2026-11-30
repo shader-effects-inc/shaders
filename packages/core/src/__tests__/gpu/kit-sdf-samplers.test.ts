@@ -42,6 +42,11 @@ function mockRoot() {
     const root = {
         createUniform: vi.fn(() => uniform),
         createTexture: vi.fn(() => texture),
+        // Storage buffers (the SVG extrusion's outline segments + grid).
+        createBuffer: vi.fn(() => {
+            const buffer = {$usage: vi.fn(() => buffer), destroy: vi.fn(), write: vi.fn()}
+            return buffer
+        }),
         createBindGroup: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
@@ -208,6 +213,15 @@ describe('kit/sdf3d buildFieldSampleGraphArgs (c) fn-arg samplers resolve', () =
         const wgsl = tgpu.resolve([fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, texelSpanFn], {names: 'strict'})
         expect(typeof wgsl).toBe('string')
         expect(wgsl).toMatch(/textureLoad/)
+        expect(wgsl).toMatchSnapshot()
+    })
+
+    it('the analytic depth slope resolves: 16 texel loads of .a, a B-spline derivative, a vec2f', () => {
+        const {fieldDepthSlopeArg} = sdf3d.buildFieldSampleGraphArgs()
+        const wgsl = tgpu.resolve([fieldDepthSlopeArg], {names: 'strict'})
+        expect(wgsl).toMatch(/fn fieldDepthSlopeArg\([^)]*\) -> vec2f/)
+        expect(wgsl.match(/textureLoad\(/g)?.length).toBe(16)
+        expect(wgsl).toMatch(/\.a;/)
         expect(wgsl).toMatchSnapshot()
     })
 })

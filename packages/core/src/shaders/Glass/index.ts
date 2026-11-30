@@ -1,5 +1,5 @@
 import type {GpuComputeNode, GpuFragmentParams, GpuShaderDefinition, KitTexture} from "@coreroot/gpu/porters"
-import {defineStd, recompileWhen} from "@coreroot/std"
+import {defineShader, recompileWhen} from "@coreroot/std"
 import {shapedSurface} from "@coreroot/std/paint/materials"
 import {blur, effects} from "@coreroot/gpu/kit"
 import {transformPosition, transformColor, transformBoolean} from "@coreroot/utilities/transformations"
@@ -113,7 +113,7 @@ export interface ComponentProps {
     shapeType: string
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "Glass",
     role: 'shapeEffect',
     species: 'custom',
@@ -243,7 +243,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         shapeSdfUrl: {
             default: '',
             compileTime: true,
-            description: 'URL to a pre-generated SDF .bin file — when non-empty, activates SVG mode and triggers a shader recompile'
+            description: 'Legacy: URL of a pre-generated SDF .bin for an SVG shape. SVG shapes are generated in real time from the svgUrl in shape; this is only the fallback for older presets'
         },
         shapeType: {
             default: '',

@@ -231,7 +231,7 @@ export interface GpuDataTextureOptions {
 /**
  * A shader-owned media texture: a fixed-size GPU texture the shader uploads image/canvas/video-frame
  * content into (`write`), and whose raw `GPUTexture` it can reach (`unwrap`, for HTMLInCanvas's
- * `queue.copyElementImageToTexture`). Media textures are STATIC-sized — to change the size (a new
+ * `queue.drawElementImageToTexture`). Media textures are STATIC-sized — to change the size (a new
  * image at its native resolution, a re-rastered text run, a resized DOM capture) create a NEW one and
  * point the registered getter at it (see `registerMediaTexture`); the pass manager rebuilds the
  * sampling pass's bind group when it sees the backing texture change (no recompose).
@@ -243,7 +243,7 @@ export interface GpuMediaTexture {
     readonly height: number
     /** Upload pixel content (an ImageBitmap / HTMLCanvasElement / ImageData / TypedArray). */
     write(source: unknown): void
-    /** The raw `GPUTexture` (for `queue.copyElementImageToTexture`). */
+    /** The raw `GPUTexture` (for `queue.drawElementImageToTexture`). */
     unwrap(): GPUTexture
     /** Regenerate the mip chain from mip 0 — a no-op unless `mipLevelCount` > 1. */
     generateMipmaps(): void
@@ -364,7 +364,7 @@ export interface GpuFragmentParams {
      * Create a shader-owned media texture (fixed-size GPU upload target). Wired to the
      * renderer's TextureManager, so it's counted + destroyed with the renderer. A media shader
      * (ImageTexture/Text/HTMLInCanvas) creates a placeholder here at composition, uploads content via
-     * `write` / `queue.copyElementImageToTexture`, and swaps to a fresh (differently-sized) texture
+     * `write` / `queue.drawElementImageToTexture`, and swaps to a fresh (differently-sized) texture
      * as content loads — see `registerMediaTexture`.
      */
     createMediaTexture(options: GpuMediaTextureOptions): GpuMediaTexture
@@ -384,7 +384,8 @@ export interface GpuFragmentParams {
      * group-1 bind group when the backing texture identity changes (cheap — no pipeline rebuild, no
      * recompose). Returns the `KitTexture` for the body's `.sample(uv)` / `.dimensions()`.
      */
-    registerMediaTexture(getTexture: () => unknown): KitTexture
+    /** `unfilterable`: a 32-bit float texture, bound for textureLoad reads (no filtering sampler). */
+    registerMediaTexture(getTexture: () => unknown, options?: {unfilterable?: boolean}): KitTexture
     /**
      * The LIVE post-transform CPU value of a prop, re-read on every call — for per-frame
      * compute updates (Blur's radius from intensity). Unlike `propValues` (a compose-time snapshot
@@ -439,10 +440,14 @@ export interface GpuFragmentParams {
     onResize: (cb: ResizeCallback) => void
     canvas: HTMLCanvasElement
     dimensions: {width: number; height: number}
-    domCanvas?: HTMLCanvasElement
+    /** HTMLInCanvas (`capturesDOM`): the `drawable` wrapper of the component's HTML, inside `canvas`. */
+    domElement?: HTMLElement
     /** Raw device + root for HTMLInCanvas / texture uploads. */
-    gpu: {device: GPUDevice; root: import('typegpu').TgpuRoot}
+    gpu: {device: GPUDevice; root: GpuRoot}
 }
+
+/** The TypeGPU root a renderer runs on, for code outside src/gpu that may not import typegpu. */
+export type GpuRoot = import('typegpu').TgpuRoot
 
 /** UV-space rectangle bounds as KitExpr accessors (Repeater). */
 export interface GpuBoundsParams {
@@ -531,6 +536,19 @@ export interface GpuPropField {
 }
 
 /**
+ * The props a layer's 3D rotation gizmo drives (`GpuShaderDefinition.rotationGizmo`). Each names a
+ * numeric prop holding degrees about that axis, in the library's 3D-shape order (a view ray goes
+ * into object space as Rz·Rx·Ry). A drag rewrites all three together, so all three are required.
+ */
+export interface RotationGizmoDeclaration {
+    x: string
+    y: string
+    z: string
+    /** How far out the rings orbit, as a share of the smaller side of the layer's box (default 0.45). */
+    radius?: number
+}
+
+/**
  * The GPU shader definition. Declarative fields carry the shader's static metadata;
  * GPU-code members take KitExpr currency.
  */
@@ -556,6 +574,17 @@ export interface GpuShaderDefinition<T extends ComponentProps = ComponentProps> 
      * the pipeline cache. `defineShader` stamps it for `wgsl` bodies; library shaders omit it.
      */
     revision?: string
+    /**
+     * The string prop the editor edits in place when the layer is double-clicked, over its
+     * bounding box (the Text component's `text`; a text-drawing component's text prop).
+     */
+    inlineText?: string
+    /**
+     * Gives the layer the editor's 3D rotation gizmo (three rings over its box), driving the
+     * three named degree props. The props must follow the library's 3D-shape convention: a view
+     * ray goes into object space as Rz·Rx·Ry (WGSL `eulerRotate(v, vec3f(x, y, z))`).
+     */
+    rotationGizmo?: RotationGizmoDeclaration
     requiresRTT?: boolean
     requiresChild?: boolean
     // A GENERATOR (requiresChild falsy) that can OPTIONALLY consume a nested child — it works fully
@@ -665,8 +694,8 @@ export interface RegistryNode {
      * `.value` for compile-time-relevant prop values (hashing, bbox math).
      */
     handles: Record<string, UniformHandleView>
-    /** Per-node DOM-capture host canvas (HTMLInCanvas `capturesDOM`) — forwarded to `params.domCanvas`. */
-    domCanvas?: HTMLCanvasElement
+    /** Per-node `drawable` HTML wrapper (HTMLInCanvas `capturesDOM`) — forwarded to `params.domElement`. */
+    domElement?: HTMLElement
 }
 
 /** The subset of a FieldHandle / ArrayFieldHandle the composer needs. */
@@ -689,6 +718,8 @@ export interface RegistryView {
     store: {
         gpuAccessor(handle: {accessorPath: string}, layoutVar?: string): string
         readonly layout?: TgpuBindGroupLayout
+        /** The struct member a node's fields live under; `nodeKey(id)` when absent. */
+        keyOf?(rawId: string): string
     }
 }
 

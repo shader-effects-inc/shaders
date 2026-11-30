@@ -20,6 +20,13 @@ export interface ShadersConfig {
    * SvelteKit, `src/components/shaders` otherwise).
    */
   outDir?: string
+  /**
+   * The folder (relative to the project root) the site serves as-is from `/`.
+   * `npx shaders install` downloads the images, videos and models a shader
+   * uses into `<publicDir>/shaders/` so they're served by your site. Chosen
+   * per framework (`static` for SvelteKit and Gatsby, `public` otherwise).
+   */
+  publicDir?: string
 }
 
 export function defineConfig(config: ShadersConfig): ShadersConfig {

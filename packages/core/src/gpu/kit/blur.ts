@@ -49,6 +49,12 @@ import * as constants from './constants'
 const DEG_TO_RAD = constants.DEG_TO_RAD
 
 const DEFAULT_HALF_KERNEL = 24
+/**
+ * The widest run (in texels) one tap of a spread-out fixed blur area-weights: past it the run
+ * stops growing and small gaps open between taps, which the blur's size hides. Bounds a tap at
+ * MAX_TAP_SPAN + 1 loads at huge radii.
+ */
+const MAX_TAP_SPAN = 8
 
 /** Default compute resolution. ~655k pixels — comparable to 0.5× of a 1080p canvas.
  *  Memory per RGBA32F texture: ~10 MB (~5 MB at rgba16float). Heavy presets (Glow with 4
@@ -119,6 +125,21 @@ export function buildTruncatedWeights(halfKernel: number, sigma: number): {weigh
     return {weights, activeHalf}
 }
 
+/**
+ * One pass of the FIXED blur, planned in that pass's own sample units (input pixels for H,
+ * compute rows for V). The kernel's reach is always 3σ: while 3σ fits in `halfKernel` unit-spaced
+ * taps the taps sit 1 unit apart (stride 1, active half `ceil(3σ)`); beyond that the SAME
+ * `halfKernel` taps spread out (stride = 3σ / halfKernel, fractional — the kernels linearly
+ * interpolate between texels) and the weights describe the full Gaussian at tap spacing, so a
+ * large radius stays Gaussian instead of truncating into a box. Tap count — and so cost — never
+ * exceeds `2·halfKernel + 1`, whatever the radius or canvas size.
+ */
+export function buildFixedBlurPassPlan(halfKernel: number, sigma: number): {weights: number[]; activeHalf: number; stride: number} {
+    const stride = Math.max(1, (sigma * 3) / halfKernel)
+    const {weights, activeHalf} = buildTruncatedWeights(halfKernel, sigma / stride)
+    return {weights, activeHalf, stride}
+}
+
 export interface GaussianBlurComputeResult {
     /**
      * Ordered compute steps: [horizontal pass, vertical pass]. Dispatch via the compute
@@ -166,13 +187,14 @@ export interface VariableBlurComputeResult {
     setDetail: (jitter: number, dispersion: number) => void
 }
 
-// ── H-pass uniform params (fixed blur): active half-kernel + input canvas dims. ───────────
+// ── H-pass uniform params (fixed blur): active half-kernel + tap stride (input pixels) + input
+// canvas dims. ───────────────────────────────────────────────────────────────────────────────
 function fixedHParams() {
-    return d.struct({activeHalf: d.i32, inputWidth: d.f32, inputHeight: d.f32})
+    return d.struct({activeHalf: d.i32, inputWidth: d.f32, inputHeight: d.f32, stride: d.f32})
 }
-// ── V-pass uniform params (fixed blur): active half-kernel only (works in compute space). ──
+// ── V-pass uniform params (fixed blur): active half-kernel + tap stride (compute rows). ──────
 function fixedVParams() {
-    return d.struct({activeHalf: d.i32})
+    return d.struct({activeHalf: d.i32, stride: d.f32})
 }
 
 /**
@@ -202,7 +224,11 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
     // ── Horizontal pass ──────────────────────────────────────────────────────────────────
     // Maps this compute pixel's center into input coordinate space (uniform-backed input dims,
     // so resize pulls through without recompile), then walks the active half-kernel along X in
-    // input pixels, writing the intermediate at the compute coord.
+    // input pixels, writing the intermediate at the compute coord. Taps sit `stride` input pixels
+    // apart (see buildFixedBlurPassPlan): stride 1 is one load per tap; a spread-out kernel
+    // (stride > 1, fractional) area-weights the texels each tap's run overlaps, so the comb has
+    // no holes and never snaps to an uneven integer pattern. One weighting for every stride, so a
+    // thin line's contrast moves smoothly as an animated radius grows. The branch is uniform.
     const kernelH = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const p = hLayout.$.params
@@ -214,31 +240,88 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
         const inputCyI = std.clamp(d.i32(std.round(inputCy)), 0, inputHm1)
         const ah = p.activeHalf
         const count = ah * 2 + 1
+        const stride = p.stride
         let sum = d.vec4f(0, 0, 0, 0)
-        for (let i = 0; i < count; i++) {
-            const off = i - ah
-            const sampleX = std.clamp(inputCxI + off, 0, inputWm1)
-            const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sampleX), d.u32(inputCyI)), 0)
-            sum = sum.add(texel.mul(hLayout.$.weights[off + HALF_KERNEL]))
+        if (stride <= 1.0) {
+            for (let i = 0; i < count; i++) {
+                const off = i - ah
+                const sampleX = std.clamp(inputCxI + off, 0, inputWm1)
+                const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sampleX), d.u32(inputCyI)), 0)
+                sum = sum.add(texel.mul(hLayout.$.weights[off + HALF_KERNEL]))
+            }
+        } else {
+            // Area-weighted taps: each tap stands for the `stride`-wide run of input centred on
+            // it and takes every texel that run overlaps by the overlap, so the runs tile the row
+            // with no gaps. A two-texel lerp would not: at stride 2 every tap lands on a texel
+            // centre, the texels between get no weight, and a 1 px line drops out of every other
+            // output pixel. Past MAX_TAP_SPAN the run stops growing (bounded cost per tap).
+            const centerX = d.f32(inputCxI)
+            const width = std.min(stride, MAX_TAP_SPAN)
+            const halfSpan = width * 0.5
+            const invWidth = 1.0 / width
+            const texels = d.i32(std.ceil(width)) + 1
+            for (let i = 0; i < count; i++) {
+                const off = i - ah
+                const x = centerX + d.f32(off) * stride
+                const lo = x - halfSpan
+                const hi = x + halfSpan
+                const first = d.i32(std.floor(lo + 0.5))
+                let run = d.vec4f(0, 0, 0, 0)
+                for (let j = 0; j < texels; j++) {
+                    const k = first + j
+                    const kf = d.f32(k)
+                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
+                    const sx = std.clamp(k, 0, inputWm1)
+                    run = run.add(std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sx), d.u32(inputCyI)), 0).mul(cover))
+                }
+                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invWidth))
+            }
         }
         std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
     }).$name('gaussianBlurH')
 
     // ── Vertical pass ────────────────────────────────────────────────────────────────────
-    // Reads the intermediate at compute coord; each tap walks 1 compute-Y pixel. The V weights'
-    // sigma is pre-scaled by 1/scaleY on the CPU (see updateWeights) so the visible blur is
-    // symmetric with the H pass. computeHeight-1 is a compile-time clamp bound.
+    // Reads the intermediate at compute coord; taps sit `stride` compute rows apart. The V plan is
+    // built from sigma / scaleY (see updateWeights), so its reach in CANVAS pixels — activeHalf ×
+    // stride × scaleY — equals the H pass's, and the blur stays round on any canvas aspect.
+    // Same stride-1 / area-weighted split as the H pass. computeHeight-1 is a compile-time clamp bound.
     const kernelV = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const av = vLayout.$.params.activeHalf
+        const stride = vLayout.$.params.stride
         const count = av * 2 + 1
         const cyi = d.i32(cy)
         let sum = d.vec4f(0, 0, 0, 0)
-        for (let i = 0; i < count; i++) {
-            const off = i - av
-            const sampleY = std.clamp(cyi + off, 0, computeHeight - 1)
-            const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sampleY)))
-            sum = sum.add(texel.mul(vLayout.$.weights[off + HALF_KERNEL]))
+        if (stride <= 1.0) {
+            for (let i = 0; i < count; i++) {
+                const off = i - av
+                const sampleY = std.clamp(cyi + off, 0, computeHeight - 1)
+                const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sampleY)))
+                sum = sum.add(texel.mul(vLayout.$.weights[off + HALF_KERNEL]))
+            }
+        } else {
+            // Area-weighted taps, as in the H pass.
+            const centerY = d.f32(cyi)
+            const width = std.min(stride, MAX_TAP_SPAN)
+            const halfSpan = width * 0.5
+            const invWidth = 1.0 / width
+            const texels = d.i32(std.ceil(width)) + 1
+            for (let i = 0; i < count; i++) {
+                const off = i - av
+                const y = centerY + d.f32(off) * stride
+                const lo = y - halfSpan
+                const hi = y + halfSpan
+                const first = d.i32(std.floor(lo + 0.5))
+                let run = d.vec4f(0, 0, 0, 0)
+                for (let j = 0; j < texels; j++) {
+                    const k = first + j
+                    const kf = d.f32(k)
+                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
+                    const sy = std.clamp(k, 0, computeHeight - 1)
+                    run = run.add(std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sy))).mul(cover))
+                }
+                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invWidth))
+            }
         }
         std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)
     }).$name('gaussianBlurV')
@@ -275,8 +358,9 @@ export function createGaussianBlurCompute(
     const intermediateTex = root.createTexture({size: [computeWidth, computeHeight], format: INTERMEDIATE_FORMAT}).$usage('storage')
     const outputTex = root.createTexture({size: [computeWidth, computeHeight], format: OUTPUT_FORMAT}).$usage('storage', 'sampled')
 
-    // Two weight arrays — H at input-pixel tap spacing, V at compute-pixel spacing (sigma scaled
-    // by 1/scaleY). Readonly storage (see header note on the uniform-array WGSL restriction).
+    // Two weight arrays — H at input-pixel tap spacing, V at compute-row spacing (sigma scaled
+    // by 1/scaleY), each × its plan's stride. Readonly storage (see header note on the
+    // uniform-array WGSL restriction).
     const weightsHBuf = root.createBuffer(d.arrayOf(d.f32, KERNEL_SIZE)).$usage('storage')
     const weightsVBuf = root.createBuffer(d.arrayOf(d.f32, KERNEL_SIZE)).$usage('storage')
     const paramsH = root.createUniform(graph.HParams)
@@ -324,18 +408,21 @@ export function createGaussianBlurCompute(
     let curInputHeight = inputHeight
     let lastRadius = -1
 
-    // Per-frame weight update. Caller passes pixelRadius in INPUT pixels; the H pass sigma is in
-    // input pixels and the V pass sigma is inputSigma / scaleY so the visible blur is symmetric.
+    // Per-frame weight update. Caller passes pixelRadius in INPUT (canvas) pixels; sigma = r/2 in
+    // canvas pixels. The H pass plans in input pixels, the V pass in compute rows (sigma /
+    // scaleY); both reach 3σ CANVAS pixels — stride spreads the fixed tap budget when 3σ exceeds
+    // it, instead of truncating one axis at halfKernel input pixels and the other at halfKernel
+    // compute rows (which stretched big blurs vertically on any canvas taller than computeHeight).
     function updateWeights() {
         const pixelRadius = lastRadius < 0 ? 4 : lastRadius
         const sigmaH = Math.max(pixelRadius * 0.5, 0.001)
         const sigmaV = Math.max(sigmaH / scaleY, 0.001)
-        const h = buildTruncatedWeights(HALF_KERNEL, sigmaH)
-        const v = buildTruncatedWeights(HALF_KERNEL, sigmaV)
+        const h = buildFixedBlurPassPlan(HALF_KERNEL, sigmaH)
+        const v = buildFixedBlurPassPlan(HALF_KERNEL, sigmaV)
         weightsHBuf.write(h.weights)
         weightsVBuf.write(v.weights)
-        paramsH.write({activeHalf: h.activeHalf, inputWidth: curInputWidth, inputHeight: curInputHeight})
-        paramsV.write({activeHalf: v.activeHalf})
+        paramsH.write({activeHalf: h.activeHalf, inputWidth: curInputWidth, inputHeight: curInputHeight, stride: h.stride})
+        paramsV.write({activeHalf: v.activeHalf, stride: v.stride})
     }
 
     function updateRadius(pixelRadius: number) {
@@ -2089,3 +2176,50 @@ export function buildBokehMapGraph(computeWidth: number, computeHeight: number, 
     return {layout, kernel, Params, TapArray}
 }
 
+
+/** Storage format of {@link buildBoxPrefilterGraph}'s output (storage-writable, filterable, HDR-safe). */
+export const PREFILTER_FORMAT = 'rgba16float' as const
+
+/**
+ * GPU-free construction of a BOX PREFILTER graph: a texture (the child RTT), box-filtered down to a
+ * gather's compute resolution before the gather reads it. BokehBlur and the compute-backed motion
+ * blurs run one ahead of their gathers.
+ *
+ * A gather scatters or streaks its taps over tens of pixels, so reading them from the
+ * canvas-resolution child touches a texture several times larger than the output, with poor
+ * locality: that cache traffic, not the arithmetic, is what the gather costs. Reading a copy at
+ * the gather's own resolution keeps every tap inside a small, cache-friendly texture, and the box
+ * filter means each tap stands for the pixels it covers instead of point-sampling one of them.
+ * Four bilinear reads on a ±¼-texel grid average a 2×2 block of compute texels' worth of the
+ * child (~4×4 canvas pixels at a 4K canvas, ~2×2 at 1080p). Writes rgba16float (premultiplied in,
+ * premultiplied out; HDR-safe).
+ */
+export function buildBoxPrefilterGraph(computeWidth: number, computeHeight: number) {
+    const layout = tgpu.bindGroupLayout({
+        input: {texture: d.texture2d(d.f32)},
+        samp: {sampler: 'filtering'},
+        output: {storageTexture: d.textureStorage2d(PREFILTER_FORMAT, 'write-only')},
+    })
+    // Fold-time constants: one compute texel, and the ±¼-texel offsets of the four reads, in uv.
+    const INV_W = 1 / computeWidth
+    const INV_H = 1 / computeHeight
+    const QUARTER_U = 0.25 / computeWidth
+    const QUARTER_V = 0.25 / computeHeight
+
+    const kernel = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+        'use gpu'
+        const u = (d.f32(cx) + 0.5) * INV_W
+        const v = (d.f32(cy) + 0.5) * INV_H
+        const a = std.textureSampleLevel(layout.$.input, layout.$.samp, d.vec2f(u - QUARTER_U, v - QUARTER_V), d.f32(0))
+        const b = std.textureSampleLevel(layout.$.input, layout.$.samp, d.vec2f(u + QUARTER_U, v - QUARTER_V), d.f32(0))
+        const c = std.textureSampleLevel(layout.$.input, layout.$.samp, d.vec2f(u - QUARTER_U, v + QUARTER_V), d.f32(0))
+        const e = std.textureSampleLevel(layout.$.input, layout.$.samp, d.vec2f(u + QUARTER_U, v + QUARTER_V), d.f32(0))
+        std.textureStore(layout.$.output, d.vec2u(cx, cy), a.add(b).add(c).add(e).mul(0.25))
+    }).$name('boxPrefilter')
+
+    return {layout, kernel}
+}
+
+
+/** BokehBlur's prefilter: the shared box prefilter. */
+export const buildBokehPrefilterGraph = buildBoxPrefilterGraph

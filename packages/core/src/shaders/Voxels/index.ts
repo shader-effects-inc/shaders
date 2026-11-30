@@ -1,6 +1,6 @@
 import type {GpuShaderDefinition, Expr} from "@coreroot/gpu/porters"
 import {call} from "@coreroot/gpu/porters"
-import {defineStd, p} from "@coreroot/std"
+import {defineShader, p} from "@coreroot/std"
 import {voxelSurface} from "@coreroot/std/paint/voxels"
 import {mixColorsIn} from "@coreroot/std/paint/fields"
 import {lambert, grazingOf, schlickFresnel} from "@coreroot/std/paint/materials"
@@ -60,7 +60,7 @@ export interface ComponentProps {
     shapeType: string
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "Voxels",
     role: 'shapeEffect',
     species: 'custom',
@@ -246,12 +246,12 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         shape: {
             default: DEFAULT_SHAPE_CONFIG,
             description: 'Serialized shape configuration (JSON)',
-            ui: {type: 'shape', label: 'Shape', group: 'Shape'},
+            ui: {type: 'shape', label: 'Shape', group: 'Shape', models: false},
         },
         shapeSdfUrl: {
             default: '',
             compileTime: true,
-            description: 'URL to a pre-generated SDF .bin file',
+            description: 'Legacy: URL of a pre-generated SDF .bin for an SVG shape. SVG shapes are generated in real time from the svgUrl in shape; this is only the fallback for older presets',
         },
         shapeType: {
             default: '',
