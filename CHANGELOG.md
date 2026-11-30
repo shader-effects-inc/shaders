@@ -1,5 +1,21 @@
 # Changelog
 
+## v5.0.0
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v4.0.7...v5.0.0)
+
+- **New Features**
+    - Added Prismatic Glass and interactive shader examples.
+    - Expanded shader authoring with reusable inputs, simulations, WGSL tools, and standard libraries.
+    - Added custom components, animations, and media assets to generated presets and CLI installs.
+    - Added GPU profiling, scripted pointer input, and automatic recovery after device loss.
+    - Added SVG and 3D mesh shape support.
+- **Improvements**
+    - Improved blur rendering, color interpolation, and HTML-in-canvas capture.
+    - Updated CLI workflows for the desktop app and MCP, with improved asset handling.
+- **Documentation**
+    - Expanded guides for shader workflows, inputs, simulations, and component examples.
+
 ## v4.0.7
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v4.0.6...v4.0.7)
