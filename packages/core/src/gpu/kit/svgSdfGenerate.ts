@@ -8,8 +8,9 @@
  *
  *   1. seed     — every boundary texel stores the sub-pixel point where the anti-aliased edge
  *                 crosses it (Gustavson & Strand's edtaa estimate from coverage + edge direction,
- *                 correct on diagonals where the old `|0.5 − α|` seed wobbled) — anti-aliased
- *                 texels only, hard-edge texels only where no neighbour is anti-aliased;
+ *                 correct on diagonals where the old `|0.5 − α|` seed wobbled) — anti-aliased edge
+ *                 texels (partial coverage AND a coverage gradient, so a translucent fill's flat
+ *                 interior doesn't seed), hard crossings only where no neighbour is such an edge;
  *   2. flood    — jump flooding propagates each texel's nearest edge point (log₂ size passes + one
  *                 refinement pass), in a compact rg32float seed buffer;
  *   3. resolve  — distance to the edge's tangent line at that point (point distance at corners),
@@ -27,7 +28,7 @@
 // Maintainer notes: written against the raw GPUDevice (the TypeGPU root's) because these are
 // one-shot setup passes over textures the root owns — no per-frame graph, no bind-group layouts
 // shared with shaders. The output is a TypeGPU texture (sampled + storage), so every consumer
-// binds it exactly like the old data texture. The temporaries are destroyed once the work is done.
+// binds it exactly like the old data texture. The temporaries are destroyed however a generation ends.
 import type {TgpuRoot} from 'typegpu'
 import {extractSvgOutline, type SvgOutline} from './svgOutline'
 
@@ -45,10 +46,28 @@ const FILL = /* wgsl */ `
   textureStore(dst, vec2i(id.xy), vec4f(0.5, 0.0, 0.0, 1.0)); // outside: invisible until ready
 }`
 
+/** Coverage-gradient length (Sobel, √2 centre weights) below which a partial texel is flat
+ *  coverage (a translucent fill, a soft ramp), not an anti-aliased edge. A real edge reads ≥ ~0.7
+ *  even at a corner tip; a flat translucent interior reads 0. */
+const EDGE_GRADIENT_MIN = 0.5
+
 const SEED = /* wgsl */ `
 @group(0) @binding(0) var coverage: texture_2d<f32>;
 @group(0) @binding(1) var dst: texture_storage_2d<rg32float, write>;
 fn alphaAt(p: vec2i, size: vec2i) -> f32 { return textureLoad(coverage, clamp(p, vec2i(0), size - 1), 0).a; }
+fn gradientAt(p: vec2i, size: vec2i) -> vec2f {
+  let k = 1.41421356;
+  let gx = -alphaAt(p + vec2i(-1, -1), size) - k * alphaAt(p + vec2i(-1, 0), size) - alphaAt(p + vec2i(-1, 1), size)
+          + alphaAt(p + vec2i(1, -1), size) + k * alphaAt(p + vec2i(1, 0), size) + alphaAt(p + vec2i(1, 1), size);
+  let gy = -alphaAt(p + vec2i(-1, -1), size) - k * alphaAt(p + vec2i(0, -1), size) - alphaAt(p + vec2i(1, -1), size)
+          + alphaAt(p + vec2i(-1, 1), size) + k * alphaAt(p + vec2i(0, 1), size) + alphaAt(p + vec2i(1, 1), size);
+  return vec2f(gx, gy);
+}
+// An anti-aliased edge crosses this texel: partial coverage that changes across it.
+fn edgeTexel(p: vec2i, size: vec2i) -> bool {
+  let a = alphaAt(p, size);
+  return a > 0.0 && a < 1.0 && length(gradientAt(p, size)) > ${EDGE_GRADIENT_MIN};
+}
 // Distance from a pixel centre to an anti-aliased edge, from its coverage and the edge direction.
 fn edgeDistance(gIn: vec2f, a: f32) -> f32 {
   if (gIn.x == 0.0 || gIn.y == 0.0) { return 0.5 - a; }
@@ -64,30 +83,30 @@ fn edgeDistance(gIn: vec2f, a: f32) -> f32 {
   let p = vec2i(id.xy);
   if (p.x >= size.x || p.y >= size.y) { return; }
   let a = alphaAt(p, size);
-  let k = 1.41421356;
-  let gx = -alphaAt(p + vec2i(-1, -1), size) - k * alphaAt(p + vec2i(-1, 0), size) - alphaAt(p + vec2i(-1, 1), size)
-          + alphaAt(p + vec2i(1, -1), size) + k * alphaAt(p + vec2i(1, 0), size) + alphaAt(p + vec2i(1, 1), size);
-  let gy = -alphaAt(p + vec2i(-1, -1), size) - k * alphaAt(p + vec2i(0, -1), size) - alphaAt(p + vec2i(1, -1), size)
-          + alphaAt(p + vec2i(-1, 1), size) + k * alphaAt(p + vec2i(0, 1), size) + alphaAt(p + vec2i(1, 1), size);
-  // Seed only texels the anti-aliased edge actually crosses (0 < α < 1): their coverage pins the
-  // edge to a fraction of a texel. A fully covered or empty texel next to the 0.5 crossing says
-  // nothing about where the edge is (edtaa would put it half a texel off, scattered irregularly
-  // along every curve — the bands glass magnified); those seed only on a HARD edge, where no
-  // neighbour is anti-aliased and the boundary lies between the texel centres.
+  let g = gradientAt(p, size);
+  // Seed only texels the anti-aliased edge actually crosses (partial α that changes across the
+  // texel): their coverage pins the edge to a fraction of a texel. A fully covered or empty texel
+  // next to the 0.5 crossing says nothing about where the edge is (edtaa would put it half a texel
+  // off, scattered irregularly along every curve — the bands glass magnified); nor does a partial
+  // texel in flat coverage (a translucent fill's interior, which would otherwise seed itself and
+  // read distance 0 throughout). Those seed only at a HARD crossing, where no neighbour is an
+  // anti-aliased edge: the boundary lies between the texel centres, placed as if the texel were
+  // fully in or out.
   let inside = a >= 0.5;
   let aR = alphaAt(p + vec2i(1, 0), size);
   let aL = alphaAt(p + vec2i(-1, 0), size);
   let aD = alphaAt(p + vec2i(0, 1), size);
   let aU = alphaAt(p + vec2i(0, -1), size);
   let crosses = (aR >= 0.5) != inside || (aL >= 0.5) != inside || (aD >= 0.5) != inside || (aU >= 0.5) != inside;
-  let partial = a > 0.0 && a < 1.0;
-  let neighbourPartial = (aR > 0.0 && aR < 1.0) || (aL > 0.0 && aL < 1.0) || (aD > 0.0 && aD < 1.0) || (aU > 0.0 && aU < 1.0);
+  let edge = a > 0.0 && a < 1.0 && length(g) > ${EDGE_GRADIENT_MIN};
+  let neighbourEdge = edgeTexel(p + vec2i(1, 0), size) || edgeTexel(p + vec2i(-1, 0), size)
+                   || edgeTexel(p + vec2i(0, 1), size) || edgeTexel(p + vec2i(0, -1), size);
   var seed = vec2f(-1e9); // no edge here
-  if (partial || (crosses && !neighbourPartial)) {
-    let g = vec2f(gx, gy);
+  if (edge || (crosses && !neighbourEdge)) {
     let centre = vec2f(p) + 0.5;
+    let coverageHere = select(select(0.0, 1.0, inside), clamp(a, 0.0, 1.0), edge);
     seed = centre;
-    if (length(g) > 1e-6) { seed = centre + normalize(g) * edgeDistance(g, clamp(a, 0.0, 1.0)); }
+    if (length(g) > 1e-6) { seed = centre + normalize(g) * edgeDistance(g, coverageHere); }
   }
   textureStore(dst, p, vec4f(seed, 0.0, 0.0));
 }`
@@ -139,17 +158,23 @@ fn edgeNormal(q: vec2i, size: vec2i) -> vec2f {
   let p = vec2i(id.xy);
   if (p.x >= size.x || p.y >= size.y) { return; }
   let seed = textureLoad(seeds, p, 0).xy;
+  let inside = alphaAt(p, size) >= 0.5;
+  if (seed.x <= -1e8) {
+    // No edge anywhere (a fully transparent SVG): the placeholder's finite outside value, not a
+    // distance to the sentinel (≈ 1e9 texels, past what the rgba16float field can hold).
+    textureStore(dst, p, vec4f(select(0.5, -0.5, inside), 0.0, 0.0, 1.0));
+    return;
+  }
   let v = vec2f(p) + 0.5 - seed;
   let dPoint = length(v);
   var dTexels = dPoint;
   let g = edgeNormal(vec2i(floor(seed)), size);
-  if (seed.x > -1e8 && length(g) > 1e-6) {
+  if (length(g) > 1e-6) {
     let dLine = abs(dot(v, normalize(g)));
     let side = sqrt(max(dPoint * dPoint - dLine * dLine, 0.0));
     dTexels = mix(dLine, dPoint, smoothstep(1.0, 2.5, side));
   }
   let d = dTexels / f32(size.x);
-  let inside = alphaAt(p, size) >= 0.5;
   textureStore(dst, p, vec4f(select(d, -d, inside), 0.0, 0.0, 1.0));
 }`
 
@@ -262,15 +287,22 @@ async function isSvgBlob(blob: Blob, binBytes: number[]): Promise<boolean> {
     return head.startsWith('<')
 }
 
+/** Below this many sampled interior positions there is too little shape to tell two marks apart. */
+const MATCH_MIN_INTERIOR = 16
+/** Largest share of the two shapes' combined interior that may disagree for them to match. */
+const MATCH_MAX_DISAGREEMENT = 0.05
+
 /**
  * Does a legacy `.bin` field describe the same shape as this raster? Both use the same letterboxed
  * placement, so their insides must agree away from the edge. They don't when a flow replaced the
  * `.bin` (a user's logo) but left the template's `shape.svgUrl` behind — then the `.bin` wins.
+ * Disagreement is measured against the union of the two interiors, not the whole field: empty
+ * space agrees trivially, and two small disjoint marks would otherwise "match". Too little interior
+ * to judge keeps the `.bin`.
  */
-function binMatchesRaster(bin: Float32Array, binSize: number, raster: Raster, size: number): boolean {
-    const px = raster.pixels()
+export function binMatchesRaster(bin: Float32Array, binSize: number, pixels: Uint8ClampedArray, size: number): boolean {
     const f = size / binSize
-    let compared = 0
+    let union = 0
     let mismatched = 0
     for (let y = 1; y < binSize; y += 2) {
         for (let x = 1; x < binSize; x += 2) {
@@ -278,11 +310,14 @@ function binMatchesRaster(bin: Float32Array, binSize: number, raster: Raster, si
             if (Math.abs(b) < 3 / binSize) continue // the edge itself: both are approximate there
             const rx = Math.min(size - 1, Math.floor((x + 0.5) * f))
             const ry = Math.min(size - 1, Math.floor((y + 0.5) * f))
-            compared++
-            if ((px[(ry * size + rx) * 4 + 3] >= 128) !== (b < 0)) mismatched++
+            const inRaster = pixels[(ry * size + rx) * 4 + 3] >= 128
+            const inBin = b < 0
+            if (!inRaster && !inBin) continue
+            union++
+            if (inRaster !== inBin) mismatched++
         }
     }
-    return compared > 0 && mismatched / compared < 0.02
+    return union >= MATCH_MIN_INTERIOR && mismatched / union < MATCH_MAX_DISAGREEMENT
 }
 
 /**
@@ -334,66 +369,112 @@ export function generateSvgSdfField(
     let resolveOutline: (o: SvgOutline | null) => void = () => {}
     const outline = new Promise<SvgOutline | null>((resolve) => { resolveOutline = resolve })
 
-    const fromSvg = async (raster: Raster) => {
-        const canvas = raster.canvas
-        if (destroyed) return
-        const U = GPUTextureUsage
-        const coverage = device.createTexture({label: 'svg-sdf-coverage', size: [size, size], format: 'rgba8unorm', usage: U.TEXTURE_BINDING | U.COPY_DST | U.RENDER_ATTACHMENT})
-        const seedA = device.createTexture({label: 'svg-sdf-seeds-a', size: [size, size], format: 'rg32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING})
-        const seedB = device.createTexture({label: 'svg-sdf-seeds-b', size: [size, size], format: 'rg32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING})
-        const dist = device.createTexture({label: 'svg-sdf-distance', size: [size, size], format: 'r32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING})
-        device.queue.copyExternalImageToTexture({source: canvas}, {texture: coverage}, [size, size])
-        const steps: number[] = []
-        for (let s = size >> 1; s >= 1; s >>= 1) steps.push(s)
-        steps.push(1) // one refinement pass (JFA+1)
-        const stepBuffers = steps.map((s) => {
-            const b = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST})
-            device.queue.writeBuffer(b, 0, new Int32Array([s, 0, 0, 0]))
-            return b
-        })
-        submit((pass) => {
-            pass.setPipeline(pipes.seed)
-            pass.setBindGroup(0, bind(pipes.seed, [coverage.createView(), seedA.createView()]))
-            pass.dispatchWorkgroups(groups, groups)
-            let src = seedA
-            let dst = seedB
-            pass.setPipeline(pipes.flood)
-            stepBuffers.forEach((buffer) => {
-                pass.setBindGroup(0, bind(pipes.flood, [src.createView(), dst.createView(), {buffer}]))
-                pass.dispatchWorkgroups(groups, groups)
-                const t = src
-                src = dst
-                dst = t
-            })
-            pass.setPipeline(pipes.resolve)
-            pass.setBindGroup(0, bind(pipes.resolve, [src.createView(), coverage.createView(), dist.createView()]))
-            pass.dispatchWorkgroups(groups, groups)
-            pass.setPipeline(pipes.finalize)
-            pass.setBindGroup(0, bind(pipes.finalize, [dist.createView(), gpuTexture.createView()]))
-            pass.dispatchWorkgroups(groups, groups)
-        })
-        // The exact outline, walked on the CPU while the GPU builds the field.
+    /**
+     * Encode and submit GPU work under error scopes, and resolve whether it all succeeded. WebGPU
+     * reports validation / out-of-memory failures as errors, not exceptions, and drops an invalid
+     * command buffer while `onSubmittedWorkDone` still resolves. The scopes are pushed and popped
+     * synchronously around `work`, so no other code on the device (another generation, the
+     * renderer's frame) can land in them.
+     */
+    const checked = async (work: () => void): Promise<boolean> => {
+        const filters: GPUErrorFilter[] = ['validation', 'out-of-memory', 'internal']
+        for (const filter of filters) device.pushErrorScope(filter)
+        let threw = false
         try {
-            resolveOutline(extractSvgOutline(raster.svgText, raster.pixels(), {size, width: raster.width, height: raster.height, scale: raster.scale}))
+            work()
         } catch {
-            resolveOutline(null)
+            threw = true
         }
-        await device.queue.onSubmittedWorkDone()
-        for (const t of [coverage, seedA, seedB, dist]) t.destroy()
-        for (const b of stepBuffers) b.destroy()
+        const errors = filters.map(() => device.popErrorScope())
+        try {
+            return (await Promise.all(errors)).every((error) => error === null) && !threw
+        } catch {
+            return false // device lost
+        }
     }
 
-    const fromBin = async (data: Float32Array<ArrayBuffer>) => {
-        if (destroyed) return
-        const dist = device.createTexture({label: 'svg-sdf-bin', size: [binSize, binSize], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST})
-        device.queue.writeTexture({texture: dist}, data, {bytesPerRow: binSize * 4}, [binSize, binSize])
-        submit((pass) => {
-            pass.setPipeline(pipes.finalize)
-            pass.setBindGroup(0, bind(pipes.finalize, [dist.createView(), gpuTexture.createView()]))
-            pass.dispatchWorkgroups(groups, groups)
+    /**
+     * Run one generation: `work` creates its temporaries through `track` and submits. Resolves
+     * whether the field was written; the temporaries are destroyed however it ends.
+     */
+    const generate = async (work: (track: <T extends GPUTexture | GPUBuffer>(resource: T) => T) => void): Promise<boolean> => {
+        const temporaries: Array<GPUTexture | GPUBuffer> = []
+        const track = <T extends GPUTexture | GPUBuffer>(resource: T): T => { temporaries.push(resource); return resource }
+        try {
+            const ok = await checked(() => work(track))
+            if (ok) await device.queue.onSubmittedWorkDone()
+            return ok
+        } catch {
+            return false
+        } finally {
+            for (const resource of temporaries) resource.destroy()
+        }
+    }
+
+    const fromSvg = async (raster: Raster): Promise<boolean> => {
+        if (destroyed) return false
+        const canvas = raster.canvas
+        const written = generate((track) => {
+            const U = GPUTextureUsage
+            const coverage = track(device.createTexture({label: 'svg-sdf-coverage', size: [size, size], format: 'rgba8unorm', usage: U.TEXTURE_BINDING | U.COPY_DST | U.RENDER_ATTACHMENT}))
+            const seedA = track(device.createTexture({label: 'svg-sdf-seeds-a', size: [size, size], format: 'rg32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING}))
+            const seedB = track(device.createTexture({label: 'svg-sdf-seeds-b', size: [size, size], format: 'rg32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING}))
+            const dist = track(device.createTexture({label: 'svg-sdf-distance', size: [size, size], format: 'r32float', usage: U.TEXTURE_BINDING | U.STORAGE_BINDING}))
+            device.queue.copyExternalImageToTexture({source: canvas}, {texture: coverage}, [size, size])
+            const steps: number[] = []
+            for (let s = size >> 1; s >= 1; s >>= 1) steps.push(s)
+            steps.push(1) // one refinement pass (JFA+1)
+            const stepBuffers = steps.map((s) => {
+                const b = track(device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}))
+                device.queue.writeBuffer(b, 0, new Int32Array([s, 0, 0, 0]))
+                return b
+            })
+            submit((pass) => {
+                pass.setPipeline(pipes.seed)
+                pass.setBindGroup(0, bind(pipes.seed, [coverage.createView(), seedA.createView()]))
+                pass.dispatchWorkgroups(groups, groups)
+                let src = seedA
+                let dst = seedB
+                pass.setPipeline(pipes.flood)
+                stepBuffers.forEach((buffer) => {
+                    pass.setBindGroup(0, bind(pipes.flood, [src.createView(), dst.createView(), {buffer}]))
+                    pass.dispatchWorkgroups(groups, groups)
+                    const t = src
+                    src = dst
+                    dst = t
+                })
+                pass.setPipeline(pipes.resolve)
+                pass.setBindGroup(0, bind(pipes.resolve, [src.createView(), coverage.createView(), dist.createView()]))
+                pass.dispatchWorkgroups(groups, groups)
+                pass.setPipeline(pipes.finalize)
+                pass.setBindGroup(0, bind(pipes.finalize, [dist.createView(), gpuTexture.createView()]))
+                pass.dispatchWorkgroups(groups, groups)
+            })
         })
-        await device.queue.onSubmittedWorkDone()
-        dist.destroy()
+        // The exact outline, walked on the CPU while the GPU builds the field; published only with
+        // the field it belongs to.
+        let walked: SvgOutline | null = null
+        try {
+            walked = extractSvgOutline(raster.svgText, raster.pixels(), {size, width: raster.width, height: raster.height, scale: raster.scale})
+        } catch {
+            walked = null
+        }
+        if (!await written) return false
+        resolveOutline(walked)
+        return true
+    }
+
+    const fromBin = (data: Float32Array<ArrayBuffer>): Promise<boolean> => {
+        if (destroyed) return Promise.resolve(false)
+        return generate((track) => {
+            const dist = track(device.createTexture({label: 'svg-sdf-bin', size: [binSize, binSize], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST}))
+            device.queue.writeTexture({texture: dist}, data, {bytesPerRow: binSize * 4}, [binSize, binSize])
+            submit((pass) => {
+                pass.setPipeline(pipes.finalize)
+                pass.setBindGroup(0, bind(pipes.finalize, [dist.createView(), gpuTexture.createView()]))
+                pass.dispatchWorkgroups(groups, groups)
+            })
+        })
     }
 
     const fetchBlob = async (url: string): Promise<Blob | null> => {
@@ -419,17 +500,18 @@ export function generateSvgSdfField(
             if (!raster && sources.svgUrl) {
                 const svgBlob = await fetchBlob(sources.svgUrl)
                 const candidate = svgBlob ? await rasterise(await svgBlob.text(), size).catch(() => null) : null
-                if (candidate && (!bin || binMatchesRaster(bin, binSize, candidate, size))) raster = candidate
+                if (candidate && (!bin || binMatchesRaster(bin, binSize, candidate.pixels(), size))) raster = candidate
             }
             if (destroyed) return 'none'
-            if (raster) {
-                await fromSvg(raster)
+            // Published only once the GPU work has written the field; a failed SVG pass falls
+            // back to the decoded `.bin` when there is one.
+            if (raster && await fromSvg(raster)) {
                 if (destroyed) return 'none'
                 version++
                 return 'svg'
             }
-            if (bin) {
-                await fromBin(bin)
+            if (destroyed) return 'none'
+            if (bin && await fromBin(bin)) {
                 if (destroyed) return 'none'
                 version++
                 return 'bin'

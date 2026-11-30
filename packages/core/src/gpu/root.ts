@@ -51,9 +51,10 @@ const ADAPTER_OPTIONS: GPURequestAdapterOptions = {powerPreference: 'high-perfor
 
 /**
  * Per-stage limits a large composition outgrows at the WebGPU defaults: every text atlas,
- * image and render-to-texture layer one pass reads counts against 16 sampled textures. The
- * default device asks for whatever the adapter supports (most desktop GPUs allow far more),
- * which costs nothing and lets big compositions compile.
+ * image and render-to-texture layer one pass reads counts against 16 sampled textures, and a
+ * big simulation's state buffer against the 128 MiB storage binding. The default device asks
+ * for whatever the adapter supports (most desktop GPUs allow far more), which costs nothing
+ * and lets big compositions compile.
  */
 const RAISED_LIMITS = [
     'maxSampledTexturesPerShaderStage',
@@ -61,6 +62,8 @@ const RAISED_LIMITS = [
     'maxStorageTexturesPerShaderStage',
     'maxStorageBuffersPerShaderStage',
     'maxUniformBufferBindingSize',
+    'maxStorageBufferBindingSize',
+    'maxBufferSize',
 ] as const
 
 /** The adapter's own values for {@link RAISED_LIMITS}; empty when it can't be asked. */

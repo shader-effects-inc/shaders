@@ -335,6 +335,14 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
         }
     }
 
+    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
+    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
+    const overlayStyle = useMemo(() => ({
+        ...OVERLAY_WRAPPER_STYLE_OBJECT,
+        ...(props.visible === false ? { display: 'none' } : {}),
+        ...(props.opacity !== undefined ? { opacity: props.opacity } : {})
+    }), [props.visible, props.opacity]);
+
     // Return provider with children
     const capturePortal = isCapturesDOM && captureHost ? createPortal(
         captureHost.drawable ? (
@@ -342,7 +350,7 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
                 {props.children}
             </div>
         ) : (
-            <div style={OVERLAY_WRAPPER_STYLE_OBJECT}>
+            <div style={overlayStyle as React.CSSProperties}>
                 {props.children}
             </div>
         ),

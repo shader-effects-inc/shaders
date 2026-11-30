@@ -5,8 +5,8 @@
 // code at the local copy instead.
 //
 //   <publicDir>/shaders/<file>   served at   /shaders/<file>
-import { createWriteStream } from 'node:fs'
-import { mkdir, rename, rm, stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -65,9 +65,12 @@ async function download(url: string, absFile: string): Promise<number> {
   const response = await fetch(url)
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
   await mkdir(path.dirname(absFile), { recursive: true })
-  const partial = `${absFile}.download`
+  // A fresh name created exclusively ('wx' refuses an existing path, symlinks included), so the
+  // bytes can only land in a file this call owns; rename then replaces the destination itself.
+  const partial = `${absFile}.${randomBytes(6).toString('hex')}.download`
+  const handle = await open(partial, 'wx')
   try {
-    await pipeline(Readable.fromWeb(response.body as WebReadableStream), createWriteStream(partial))
+    await pipeline(Readable.fromWeb(response.body as WebReadableStream), handle.createWriteStream())
     await rename(partial, absFile)
   } catch (error) {
     await rm(partial, { force: true })

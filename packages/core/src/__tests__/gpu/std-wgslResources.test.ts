@@ -212,6 +212,22 @@ describe('surface: a material on a picked shape', () => {
             expect(out).toMatch(/_shapeAtFn\(_shapeArg0, [^;]*_shapeScale, \(?shapeUV/)
         })
 
+        it('threads the field inputs through a helper that samples the shape', () => {
+            const Probe = defineShader({
+                name: 'Probe',
+                props: {},
+                helpers: wgsl`
+                    fn distAt(p: vec2f) -> f32 { return shapeAt(p); }
+                    fn edgeAt(p: vec2f) -> f32 { return step(distAt(p), 0.0); }`,
+                surface: wgsl`return vec4f(vec3f(edgeAt(shapeUV + vec2f(0.0, 0.05))), 1.0);`,
+            })
+            const {wgsl: out} = resolve(Probe, {shapeSdfUrl: 'https://example.com/logo.bin'})
+            expect(out).toMatch(/fn probeSurface\(shapeUV: vec2f, _shapeArg0: texture_2d<f32>, _shapeArg1: sampler, _shapeScale: f32\) -> vec4f/)
+            expect(out).toMatch(/fn distAt\(p: vec2f, _shapeArg0: texture_2d<f32>, _shapeArg1: sampler, _shapeScale: f32\) -> f32 \{\s*return _shapeAtFn\(_shapeArg0, _shapeArg1, _shapeScale, p\)/)
+            expect(out).toMatch(/distAt\(p, _shapeArg0, _shapeArg1, _shapeScale\)/)
+            expect(out).toMatch(/edgeAt\(\(?shapeUV[^;]*_shapeArg0, _shapeArg1, _shapeScale\)/)
+        })
+
         it('passes the SVG field texture and sampler in, so the pass still binds them', () => {
             const {wgsl: out} = resolve(Column, {shapeSdfUrl: 'https://example.com/logo.bin'})
             expect(out).toMatch(/fn _shapeAtFn\(_shapeArg0: texture_2d<f32>, _shapeArg1: sampler, _shapeScale: f32, p: vec2f\) -> f32/)
@@ -233,5 +249,21 @@ describe('surface: a material on a picked shape', () => {
             const probe = shell(`(t: texture_2d<f32>, a: f32, b: f32, c: f32, e: f32, f: f32, g: f32, p: vec2f) -> vec4f {\n  return ${portable.sample(names, 'p')};\n}`).$uses(portable.uses)
             expect(tgpu.resolve([probe as never], {names: 'strict'})).toMatch(/fieldSampleFastArg\(p, t, a, b, c, e, f, g\)/)
         })
+    })
+})
+
+describe('defineShader guards for resource props', () => {
+    it('marks a layer prop compileTime, so choosing a layer recomposes', () => {
+        const Pick = defineShader({name: 'Pick', props: {source: {default: '', ui: {type: 'layer'}}}, paint: wgsl`return source;`})
+        expect((Pick.props as Record<string, {compileTime?: boolean}>).source.compileTime).toBe(true)
+    })
+
+    it('rejects a second gradient-stops prop', () => {
+        const stops = [{color: '#ff0000', position: 0}, {color: '#0000ff', position: 1}]
+        expect(() => defineShader({
+            name: 'TwoRamps',
+            props: {warm: {default: stops, ui: {type: 'gradient-stops'}}, cool: {default: stops, ui: {type: 'gradient-stops'}}},
+            paint: wgsl`return mix(warm(uv.x), cool(uv.y), 0.5);`,
+        })).toThrow(/one gradient-stops prop per component \(found 'warm', 'cool'\)/)
     })
 })

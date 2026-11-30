@@ -4,9 +4,9 @@
  * `directionalBlur` smears a source along a direction.
  */
 import type {WgslBody} from '../wgsl'
-import {appendCallArgs, createComputeModule, rewriteForModule, type ModuleTextureRead} from './module'
-import {bodyText, canvasTexture, moduleFor, siblingReads, texelPrelude, uniformBlock} from './common'
-import {bufferOf, structWgsl} from './compute'
+import {appendCallArgs, createComputeModule, helperReach, rewriteForModule, type ModuleTextureRead} from './module'
+import {bodyText, canvasTexture, finiteOption, moduleFor, siblingReads, texelPrelude, uniformBlock} from './common'
+import {bufferOf, structDecls, type BufferHandle} from './compute'
 import {identifiersIn} from '../wgslSource'
 import {
     scalarValue,
@@ -47,10 +47,16 @@ export interface PassInput extends InputNode {
  */
 export function pass(body: WgslBody | string, opts: {scale?: number; format?: PassFormat} = {}): PassInput {
     const text = bodyText(body)
-    const scale = Math.min(1, Math.max(0.05, opts.scale ?? 1))
+    const scale = Math.min(1, Math.max(0.05, finiteOption(opts.scale, 1, 'pass: scale')))
     const format = opts.format ?? 'rgba16float'
-    const readsChild = /(?<![\w.])child(?![\w])/.test(text)
-    const node = {kind: 'pass' as const, body: text, scale, format, ...(readsChild ? {readsChild: true} : {})}
+    // Comments don't count: `// no child needed` must not ask for a nested layer.
+    const readsChild = identifiersIn(text).has('child')
+    const node = {
+        kind: 'pass' as const, body: text, scale, format,
+        // A 32-bit pass can't go through a filtering sampler: reads load its texels exactly.
+        ...(format === 'r32float' ? {unfilterable: true} : {}),
+        ...(readsChild ? {readsChild: true} : {}),
+    }
     return withBuilder(node, (ctx) => {
         const target = canvasTexture(ctx, {scale, format, label: `${ctx.name} (pass)`})
         const reads: ModuleTextureRead[] = siblingReads(ctx, text)
@@ -65,20 +71,19 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
             prelude = '  let child = _child(uv);\n'
         }
         const mod = moduleFor(ctx)
-        // Buffers the body names (`flies[i]`) are bound read-only, with their struct types.
-        const ids = identifiersIn(text)
-        const used = [...ctx.siblings()].map(([name, inst]) => [name, bufferOf(inst)] as const).filter(([name, b]) => b && ids.has(name))
-        const structDecls = [...new Map(used.map(([, b]) => [b!.type.name, structWgsl(b!.type)])).values()].join('\n')
+        // Buffers the body or its helpers name (`flies[i]`) are bound read-only, with their struct types.
+        const {ids} = helperReach(ctx.helpers, text)
+        const used = [...ctx.siblings()].filter(([name]) => ids.has(name)).map(([, inst]) => bufferOf(inst)).filter((b): b is BufferHandle => !!b)
         // `targetSize`: this pass's own size in pixels (the canvas times `scale`), for pixel maths.
         const fnText = `fn _pass_${ctx.name.replace(/\W/g, '_')}(uv: vec2f, targetSize: vec2f) -> vec4f {\n${prelude}${text}\n}`
         const module = createComputeModule(mod, {
             label: `pass '${ctx.name}'`,
-            decls: structDecls,
+            decls: structDecls(used),
             segments: [{label: `pass '${ctx.name}'`, text: rewriteForModule(fnText, mod, reads), offset: 1 + (prelude ? 1 : 0)}],
             entry: `${texelPrelude('_out')}\n  textureStore(_out, gid.xy, _pass_${ctx.name.replace(/\W/g, '_')}(uv, vec2f(_size)));`,
             resources: [
                 {kind: 'storageTexture', name: '_out', format, texture: target.current},
-                ...used.map(([name, b]) => ({kind: 'storage' as const, name, type: `array<${b!.type.name}>`, access: 'read' as const, buffer: b!.buffer})),
+                ...used.map((b) => ({kind: 'storage' as const, name: b.name, type: `array<${b.type.name}>`, access: 'read' as const, buffer: b.buffer})),
             ],
             textureReads: reads,
             workgroup: [8, 8],
@@ -108,7 +113,7 @@ export interface DownsampleInput extends InputNode {
  * @see blur, pass
  */
 export function downsample(source: InputSource, opts: {scale: number}): DownsampleInput {
-    const scale = Math.min(1, Math.max(0.02, opts.scale))
+    const scale = Math.min(1, Math.max(0.02, finiteOption(opts.scale, 1, 'downsample: scale')))
     const node = {kind: 'downsample' as const, source, scale}
     return withBuilder(node, (ctx) => {
         const input = ctx.source(source)

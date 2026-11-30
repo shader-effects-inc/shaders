@@ -166,6 +166,8 @@ export const Shader: React.FC<ShaderProps> = ({
     // Track whether the component has been initialized (Strict Mode protection)
     const isInitializedRef = useRef(false);
     const isInitializingRef = useRef(false);
+    /** The initialization in flight, so a rebuild requested meanwhile can wait for it to settle. */
+    const initializationRef = useRef<Promise<void> | null>(null);
     const isCleanedUpRef = useRef(false);
     const wasVisibleRef = useRef(false);
     const visibilityObserverRef = useRef<IntersectionObserver | null>(null);
@@ -210,12 +212,19 @@ export const Shader: React.FC<ShaderProps> = ({
     // Never rejects. `initialize()` resolves even when WebGPU is unavailable (it reports via
     // setOnUnavailable and leaves the canvas transparent), and the remaining steps are
     // guarded so a failure here can never surface as an unhandled promise rejection.
-    const initializeRenderer = async () => {
+    const initializeRenderer = (): Promise<void> => {
         const canvas = canvasRef.current;
         if (!canvas || isInitializedRef.current || isInitializingRef.current || gpuUnavailableRef.current) {
-            return;
+            return Promise.resolve();
         }
+        const run = runInitialization(canvas).finally(() => {
+            if (initializationRef.current === run) initializationRef.current = null;
+        });
+        initializationRef.current = run;
+        return run;
+    };
 
+    const runInitialization = async (canvas: HTMLCanvasElement) => {
         isInitializingRef.current = true;
 
         try {
@@ -237,6 +246,13 @@ export const Shader: React.FC<ShaderProps> = ({
             // re-check synchronously here too — nothing below is worth doing against a
             // renderer that has already given up.
             if (renderer.getFailureReason()) {
+                isInitializingRef.current = false;
+                return;
+            }
+            // A cleanup() while it was starting (a device lost mid-start, which recovery answers
+            // with cleanup + rebuild) aborts the start without failing it: nothing is initialized,
+            // and the rebuild waiting on this run starts over once it settles.
+            if (!renderer.isInitialized()) {
                 isInitializingRef.current = false;
                 return;
             }
@@ -275,7 +291,12 @@ export const Shader: React.FC<ShaderProps> = ({
 
     // The renderer lost its device and has been cleaned up: initialize again; the reset
     // signal bump at the end of initializeRenderer re-registers every mounted layer.
-    rebuildRef.current = () => {
+    rebuildRef.current = async () => {
+        if (isCleanedUpRef.current) return;
+        // A loss during start-up aborted the initialization in flight: let it settle first, or
+        // this rebuild would be swallowed by its in-progress guard and leave the canvas blank
+        const inFlight = initializationRef.current;
+        if (inFlight) await inFlight;
         if (isCleanedUpRef.current) return;
         isInitializedRef.current = false;
         return initializeRenderer();

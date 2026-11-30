@@ -222,8 +222,8 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
     // so resize pulls through without recompile), then walks the active half-kernel along X in
     // input pixels, writing the intermediate at the compute coord. Taps sit `stride` input pixels
     // apart (see buildFixedBlurPassPlan): stride 1 is one load per tap; a spread-out kernel
-    // (stride > 1, fractional) lerps the two texels around each tap so the comb has no holes
-    // up to stride 2 and never snaps to an uneven integer pattern. The branch is uniform.
+    // (stride > 1, fractional) area-weights the texels each tap's run overlaps, so the comb has
+    // no holes up to stride 2 and never snaps to an uneven integer pattern. The branch is uniform.
     const kernelH = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const p = hLayout.$.params
@@ -245,18 +245,29 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 sum = sum.add(texel.mul(hLayout.$.weights[off + HALF_KERNEL]))
             }
         } else if (stride <= 2.0) {
+            // Area-weighted taps: each tap stands for the `stride`-wide run of input centred on
+            // it and takes every texel that run overlaps by the overlap (at most three texels up
+            // to stride 2), so the runs tile the row with no gaps. A two-texel lerp would not: at
+            // stride 2 every tap lands on a texel centre, the texels between get no weight, and a
+            // 1 px line drops out of every other output pixel.
             const centerX = d.f32(inputCxI)
+            const halfSpan = stride * 0.5
+            const invStride = 1.0 / stride
             for (let i = 0; i < count; i++) {
                 const off = i - ah
                 const x = centerX + d.f32(off) * stride
-                const x0 = std.floor(x)
-                const fx = x - x0
-                const xa = std.clamp(d.i32(x0), 0, inputWm1)
-                const xb = std.clamp(d.i32(x0) + 1, 0, inputWm1)
-                const texA = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xa), d.u32(inputCyI)), 0)
-                const texB = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xb), d.u32(inputCyI)), 0)
-                const w = hLayout.$.weights[off + HALF_KERNEL]
-                sum = sum.add(texA.mul(w * (1.0 - fx))).add(texB.mul(w * fx))
+                const lo = x - halfSpan
+                const hi = x + halfSpan
+                const first = d.i32(std.floor(lo + 0.5))
+                let run = d.vec4f(0, 0, 0, 0)
+                for (let j = 0; j < 3; j++) {
+                    const k = first + j
+                    const kf = d.f32(k)
+                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
+                    const sx = std.clamp(k, 0, inputWm1)
+                    run = run.add(std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sx), d.u32(inputCyI)), 0).mul(cover))
+                }
+                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invStride))
             }
         } else {
             // Taps more than 2 texels apart: two lerped texels per tap leave holes in the comb, and
@@ -285,7 +296,7 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
     // Reads the intermediate at compute coord; taps sit `stride` compute rows apart. The V plan is
     // built from sigma / scaleY (see updateWeights), so its reach in CANVAS pixels — activeHalf ×
     // stride × scaleY — equals the H pass's, and the blur stays round on any canvas aspect.
-    // Same stride-1 / lerped split as the H pass. computeHeight-1 is a compile-time clamp bound.
+    // Same stride-1 / area-weighted split as the H pass. computeHeight-1 is a compile-time clamp bound.
     const kernelV = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const av = vLayout.$.params.activeHalf
@@ -301,18 +312,25 @@ export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, co
                 sum = sum.add(texel.mul(vLayout.$.weights[off + HALF_KERNEL]))
             }
         } else if (stride <= 2.0) {
+            // Area-weighted taps, as in the H pass.
             const centerY = d.f32(cyi)
+            const halfSpan = stride * 0.5
+            const invStride = 1.0 / stride
             for (let i = 0; i < count; i++) {
                 const off = i - av
                 const y = centerY + d.f32(off) * stride
-                const y0 = std.floor(y)
-                const fy = y - y0
-                const ya = std.clamp(d.i32(y0), 0, computeHeight - 1)
-                const yb = std.clamp(d.i32(y0) + 1, 0, computeHeight - 1)
-                const texA = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(ya)))
-                const texB = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yb)))
-                const w = vLayout.$.weights[off + HALF_KERNEL]
-                sum = sum.add(texA.mul(w * (1.0 - fy))).add(texB.mul(w * fy))
+                const lo = y - halfSpan
+                const hi = y + halfSpan
+                const first = d.i32(std.floor(lo + 0.5))
+                let run = d.vec4f(0, 0, 0, 0)
+                for (let j = 0; j < 3; j++) {
+                    const k = first + j
+                    const kf = d.f32(k)
+                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
+                    const sy = std.clamp(k, 0, computeHeight - 1)
+                    run = run.add(std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sy))).mul(cover))
+                }
+                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invStride))
             }
         } else {
             // Same run-averaging as the H pass, so the comb has no holes along Y either.

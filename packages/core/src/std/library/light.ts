@@ -31,10 +31,12 @@ fn fog(color: vec3f, fogColor: vec3f, depth: f32, density: f32) -> vec3f {
 export const phaseHG = libFn({
     name: 'phaseHG',
     family: 'light',
-    signature: 'phaseHG(cosTheta: f32, g: f32) -> f32  // >= 0, integrates to 1 over the sphere; g -1..1',
+    signature: 'phaseHG(cosTheta: f32, g: f32) -> f32  // >= 0, integrates to 1 over the sphere; g strictly between -1 and 1 (clamped to ±0.999)',
     doc: 'Henyey-Greenstein phase: how much light a hazy medium scatters toward the viewer, given the cosine between the light and view directions. g > 0 favours forward scattering (the bright halo around a sun behind clouds), g < 0 backward, 0 even.',
     code: `
-fn phaseHG(cosTheta: f32, g: f32) -> f32 {
+fn phaseHG(cosTheta: f32, g0: f32) -> f32 {
+    // g = ±1 is a singular spike (the numerator vanishes): keep g just inside.
+    let g = clamp(g0, -0.999, 0.999);
     let g2 = g * g;
     let denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-6);
     return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));

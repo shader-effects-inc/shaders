@@ -9,11 +9,12 @@
  * definition from, so the file compiles to the shader the editor showed.
  */
 import {wgslComponentData} from './wgslEnvelope'
+import {isBindingName} from './parse'
 import type {GraphPropConfigData, GraphPropTransformRef} from './define'
 import type {WgslEnvelope} from './types'
 
 export interface ComponentSourceOptions {
-    /** The exported variable, e.g. `Halo`. Must be a valid identifier. */
+    /** The exported variable, e.g. `Halo`. A binding name that is not one of the file's imports. */
     identifier: string
     /** The definition's `name` (what preset JSON and the registry call it). Defaults to the envelope's. */
     name?: string
@@ -26,7 +27,7 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 const INLINE_WIDTH = 100
 
 function quote(text: string): string {
-    return `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`
+    return `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')}'`
 }
 
 function key(name: string): string {
@@ -96,12 +97,13 @@ function bodySource(body: string, indent: string): string {
  * Imports come from `shaders/std`. Throws StdGraphError when the envelope doesn't validate.
  */
 export function wgslComponentSource(envelope: WgslEnvelope, options: ComponentSourceOptions): string {
-    if (!IDENTIFIER.test(options.identifier)) throw new Error(`wgslComponentSource: "${options.identifier}" is not a valid identifier`)
+    if (!isBindingName(options.identifier)) throw new Error(`wgslComponentSource: "${options.identifier}" is not a valid binding name`)
     const data = wgslComponentData(envelope)
     const name = options.name ?? data.name
 
     const transforms = [...new Set(Object.values(data.props).flatMap((config) => (config.transform ? [transformImport(config.transform)] : [])))].sort()
     const imports = ['defineShader', 'wgsl', ...transforms]
+    if (imports.includes(options.identifier)) throw new Error(`wgslComponentSource: "${options.identifier}" is imported by the file; pick another identifier`)
 
     const props = Object.entries(data.props)
         .map(([prop, config]) => `    ${key(prop)}: ${propSource(config, '    ')},`)

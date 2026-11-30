@@ -137,22 +137,13 @@ export {
 
 // Shaders written as data: JSON envelopes an editor or agent authors, stores and sends — a
 // `std-graph` composed from the vocabulary (the catalog), or a raw `wgsl` body — lowered at
-// runtime to ordinary definitions.
-export {
-    defineShaderEnvelope,
-    validateShaderEnvelope,
-    defineStdGraph,
-    validateStdGraph,
-    normalizeStdGraph,
-    renderStdGraphManifest,
-    resolveStdGraphWgsl,
-    defineWgslEnvelope,
-    validateWgslEnvelope,
-    wgslComponentData,
-    wgslComponentSource,
-    STD_GRAPH_LIMITS,
-    StdGraphError,
-} from './document/index'
+// runtime to ordinary definitions. Re-exported from the leaf modules, never `./document/index`:
+// that entry links the stored-component reader and evaluator, which stay behind
+// `shaders/std/document` (as do `defineShaderEnvelope` / `validateShaderEnvelope`).
+export {defineStdGraph, validateStdGraph, normalizeStdGraph, renderStdGraphManifest, resolveStdGraphWgsl} from './document/define'
+export {defineWgslEnvelope, validateWgslEnvelope, wgslComponentData} from './document/wgslEnvelope'
+export {wgslComponentSource} from './document/source'
+export {STD_GRAPH_LIMITS, StdGraphError} from './document/types'
 export type {
     ShaderEnvelope,
     ShaderEnvelopeValidation,

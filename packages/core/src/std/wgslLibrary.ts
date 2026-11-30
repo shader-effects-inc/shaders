@@ -22,7 +22,9 @@
 // shared by every composition, so two components listing `noise2` link the same function.
 import {tgpu} from '../gpu/kit/index'
 import {
+    callsIn,
     parseWgslDecls,
+    replaceFreeIdentifiers,
     replaceIdentifier,
     identifiersIn,
     schemaForWgslType,
@@ -102,13 +104,18 @@ export function libClosure(fns: readonly WgslLibFn[]): WgslLibFn[] {
     return out
 }
 
-/** Inline module-scope constants into a block's fn bodies (string fns cannot see module consts). */
 /**
- * Replace each helper `const` with its value. Consts may be written in terms of each other in any
- * order (WGSL allows it), so values are resolved against each other first. A scalar or vector
- * const with a declared type keeps it (`const K: f32 = 1;` reads as `f32(1)`).
+ * Replace each helper `const` with its value (string fns cannot see module consts). Consts may be
+ * written in terms of each other in any order (WGSL allows it), so values are resolved against
+ * each other first. A scalar or vector const with a declared type keeps it (`const K: f32 = 1;`
+ * reads as `f32(1)`). Only references that resolve to the module const are replaced: a name in
+ * `bound` (the function's parameters) or a local declared in scope shadows it.
  */
-export function inlineConsts(text: string, consts: readonly {name: string; value: string; type?: string | null}[]): string {
+export function inlineConsts(
+    text: string,
+    consts: readonly {name: string; value: string; type?: string | null}[],
+    bound: Iterable<string> = [],
+): string {
     if (!consts.length) return text
     const values = new Map(consts.map((c) => {
         const typed = c.type && !c.type.startsWith('array') ? `${c.type}(${c.value})` : c.value
@@ -127,17 +134,48 @@ export function inlineConsts(text: string, consts: readonly {name: string; value
         }
         if (!changed) break
     }
-    let out = text
-    for (const [name, value] of values) out = replaceIdentifier(out, name, value)
-    return out
+    return replaceFreeIdentifiers(text, values, bound)
+}
+
+/** WGSL built-ins that exist only in the fragment stage (derivatives and implicit-level sampling). */
+const FRAGMENT_ONLY_BUILTINS = new Set([
+    'dpdx', 'dpdxCoarse', 'dpdxFine', 'dpdy', 'dpdyCoarse', 'dpdyFine', 'fwidth', 'fwidthCoarse', 'fwidthFine',
+    'textureSample', 'textureSampleBias', 'textureSampleCompare',
+])
+
+/** The fragment-only built-in a library function's own code calls, or null when it runs in any stage. */
+export function fragmentOnlyBuiltin(fn: WgslLibFn): string | null {
+    for (const name of callsIn(fn.code)) if (FRAGMENT_ONLY_BUILTINS.has(name)) return name
+    return null
 }
 
 /**
- * The plain WGSL for a set of library functions and everything they call, deduplicated, in
- * dependency order. For compute modules, where it is pasted at module scope as is.
+ * The plain WGSL for a set of library functions and everything they call, in dependency order,
+ * each declaration once. For compute modules, where it is pasted at module scope as is: a function
+ * that needs the fragment stage (a derivative, like the anti-aliasing family) is refused by name,
+ * and two units declaring the same name differently are refused rather than emitted twice.
  */
 export function libSource(fns: readonly WgslLibFn[]): string {
-    return libClosure(fns).map((fn) => fn.code.trim()).join('\n\n')
+    const emitted = new Map<string, {text: string; unit: WgslLibFn}>()
+    const out: string[] = []
+    for (const unit of libClosure(fns)) {
+        const builtin = fragmentOnlyBuiltin(unit)
+        if (builtin) {
+            throw new Error(`wgsl library: ${unit.name} calls ${builtin}, which only exists in the fragment stage; it cannot run in a compute input`)
+        }
+        const decls = parseWgslDecls(unit.code)
+        for (const decl of [...decls.structs, ...decls.consts, ...decls.fns]) {
+            const text = decl.text.trim()
+            const prior = emitted.get(decl.name)
+            if (prior) {
+                if (prior.text !== text) throw new Error(`wgsl library: ${unit.name} and ${prior.unit.name} both declare '${decl.name}' differently`)
+                continue
+            }
+            emitted.set(decl.name, {text, unit})
+            out.push(text)
+        }
+    }
+    return out.join('\n\n')
 }
 
 // ── Linking into TypeGPU (fragment bodies) ──────────────────────────────────────────────
@@ -154,21 +192,26 @@ function linkUnit(unit: WgslLibFn): void {
     if (linkedUnits.has(unit)) return
     for (const dep of unit.deps) linkUnit(dep)
     const decls = parseWgslDecls(unit.code)
-    const claim = (name: string) => {
+    // Build every declaration of the unit before publishing any: a declaration that fails to build
+    // (an unsupported signature) must not leave its names claimed for a later, valid unit.
+    const staged = new Map<string, unknown>()
+    for (const name of [...decls.structs, ...decls.fns].map((x) => x.name)) {
         const owner = declOwner.get(name)
         if (owner && owner !== unit && owner.code !== unit.code) {
             throw new Error(`wgsl library: ${unit.name} and ${owner.name} both declare '${name}'`)
         }
-        declOwner.set(name, unit)
     }
     const structs = structSchemas(decls.structs, linkedStructs())
-    for (const s of decls.structs) {
-        claim(s.name)
-        linkedDecls.set(s.name, structs.get(s.name))
-    }
+    for (const s of decls.structs) staged.set(s.name, structs.get(s.name))
+    const scope = new Map([...linkedDecls, ...staged])
     for (const fn of orderFns(decls.fns)) {
-        claim(fn.name)
-        linkedDecls.set(fn.name, stringFn(fn, decls.consts, structs, linkedDecls))
+        const made = stringFn(fn, decls.consts, structs, scope)
+        staged.set(fn.name, made)
+        scope.set(fn.name, made)
+    }
+    for (const [name, value] of staged) {
+        declOwner.set(name, unit)
+        linkedDecls.set(name, value)
     }
     linkedUnits.add(unit)
 }
@@ -190,7 +233,7 @@ export function orderFns(fns: readonly WgslFnDecl[]): WgslFnDecl[] {
         if (done.has(fn.name)) return
         if (stack.has(fn.name)) throw new Error(`wgsl: fn ${fn.name} calls itself (WGSL has no recursion)`)
         stack.add(fn.name)
-        for (const id of identifiersIn(fn.body)) {
+        for (const id of callsIn(fn.body)) {
             const callee = byName.get(id)
             if (callee && callee !== fn) visit(callee, stack)
         }
@@ -220,7 +263,7 @@ export function stringFn(
     ]
     const ret = fn.ret ? schemaForWgslType(fn.ret, structs) : undefined
     const header = `(${params.map((p) => `${p.name}: ${p.type}`).join(', ')})${fn.ret ? ` -> ${fn.ret}` : ''}`
-    const body = rewriteBody(inlineConsts(fn.body, consts))
+    const body = rewriteBody(inlineConsts(fn.body, consts, params.map((p) => p.name)))
     const shell = (ret === undefined
         ? (tgpu.fn as unknown as (args: unknown[]) => StringFnShell)(params.map((p) => p.schema))
         : (tgpu.fn as unknown as (args: unknown[], r: unknown) => StringFnShell)(params.map((p) => p.schema), ret))

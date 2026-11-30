@@ -448,6 +448,16 @@ async function updatePackageExports() {
     if (deprecated.length) deprecatedNamesMap[shader] = deprecated
   }
 
+  // The CDN bundles carry the std authoring API too: point their types at the combined declarations
+  for (const binding of ['react', 'js']) {
+    if (await fs.pathExists(path.join(distDir, binding, 'bundle.d.ts'))) {
+      pkg.exports[`./${binding}/bundle`] = {
+        types: `./dist/${binding}/bundle.d.ts`,
+        import: `./dist/${binding}/bundle.js`
+      }
+    }
+  }
+
   // Add core main export
   pkg.exports['./core'] = {
     types: './dist/core/index.d.ts',
@@ -520,6 +530,7 @@ async function updatePackageExports() {
     'vue': ['./dist/vue/index.d.ts'],
     'vue/codegen': ['./dist/vue/codegen.d.ts'],
     'react': ['./dist/react/index.d.ts'],
+    'react/bundle': ['./dist/react/bundle.d.ts'],
     'react/codegen': ['./dist/react/codegen.d.ts'],
     'svelte': ['./dist/svelte/index.d.ts'],
     'svelte/codegen': ['./dist/svelte/codegen.d.ts'],
@@ -527,11 +538,14 @@ async function updatePackageExports() {
     'solid/codegen': ['./dist/solid/codegen.d.ts'],
     // Integration packages
     'js': ['./dist/js/index.d.ts'],
+    'js/bundle': ['./dist/js/bundle.d.ts'],
     'js/codegen': ['./dist/js/codegen.d.ts'],
     // Core exports
     'core': ['./dist/core/index.d.ts'],
     'core/telemetry': ['./dist/core/telemetry/index.d.ts'],
     'std': ['./dist/core/std/index.d.ts'],
+    'std/wgsl': ['./dist/core/std/library/index.d.ts'],
+    'std/document': ['./dist/core/std/document/index.d.ts'],
     // Registry
     'registry': ['./dist/registry.d.ts'],
     'config': ['./dist/config.d.ts'],
@@ -611,6 +625,18 @@ function cdnEntry(bindingEntry: string): esbuild.StdinOptions {
   }
 }
 
+/**
+ * Declarations for a CDN bundle, mirroring `cdnEntry`: the binding's types plus the
+ * `shaders/std` authoring API, so `import { defineShader } from 'shaders/js/bundle'` type-checks.
+ * Both re-export the shader registry from the same core module, so `export *` doesn't conflict.
+ */
+async function writeBundleTypes(binding: 'react' | 'js') {
+  await fs.writeFile(
+    path.join(distDir, binding, 'bundle.d.ts'),
+    `export * from './index'\nexport * from '../core/std/index'\n`
+  )
+}
+
 async function assertStdBuilt(step: string) {
   const stdEntry = path.join(distDir, 'core/std/index.js')
   if (!await fs.pathExists(stdEntry)) {
@@ -667,6 +693,7 @@ async function bundleReactForFramer() {
   })
 
   const sizeBytes = result.metafile ? Object.values(result.metafile.outputs)[0]?.bytes ?? 0 : 0
+  await writeBundleTypes('react')
   console.log(`  ✓ Bundled react/bundle.js (${(sizeBytes / 1024).toFixed(0)} KB minified)`)
 }
 
@@ -707,6 +734,7 @@ async function bundleJsForCDN() {
   })
 
   const sizeBytes = result.metafile ? Object.values(result.metafile.outputs)[0]?.bytes ?? 0 : 0
+  await writeBundleTypes('js')
   console.log(`  ✓ Bundled js/bundle.js (${(sizeBytes / 1024).toFixed(0)} KB minified)`)
 }
 

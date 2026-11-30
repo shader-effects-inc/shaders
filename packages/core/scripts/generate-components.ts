@@ -333,8 +333,44 @@ export interface GeneratePresetCodeOptions {
 // Set for the duration of one (synchronous) generatePresetCode call.
 let customExports: Record<string, CustomComponentExport> = {}
 
-function customExportFor(type: string): CustomComponentExport | null {
-  if (customExports[type]) return customExports[type]
+/** A custom export as the generated file binds it: \`identifier\` is the local name, \`imported\` the module's export. */
+type BoundCustomExport = CustomComponentExport & { imported: string }
+
+/** Names the library imports may take (every library component, plus the fixed imports). */
+const LIBRARY_BINDINGS = ['Shader', 'CustomShader', 'createShader']
+
+// The bindings resolved for the current customExports (recomputed when the caller passes new ones).
+let boundExports: { source: Record<string, CustomComponentExport>, byType: Map<string, BoundCustomExport> } | null = null
+
+/**
+ * Give every distinct definition (module + export) its own local name: its identifier, or a
+ * numbered alias (Halo2) when another definition or a library import already uses it. Repeated
+ * references to one definition share a binding.
+ */
+function bindCustomExports(): Map<string, BoundCustomExport> {
+  if (boundExports && boundExports.source === customExports) return boundExports.byType
+  const taken = new Set([...LIBRARY_BINDINGS, ...Object.keys(shaderMetadata)])
+  const byDefinition = new Map<string, string>()
+  const byType = new Map<string, BoundCustomExport>()
+  for (const type of Object.keys(customExports).sort()) {
+    const custom = customExports[type]
+    const key = custom.from + '\\0' + custom.identifier
+    let binding = byDefinition.get(key)
+    if (!binding) {
+      binding = custom.identifier
+      for (let n = 2; taken.has(binding); n++) binding = custom.identifier + n
+      taken.add(binding)
+      byDefinition.set(key, binding)
+    }
+    byType.set(type, { ...custom, identifier: binding, imported: custom.identifier })
+  }
+  boundExports = { source: customExports, byType }
+  return byType
+}
+
+function customExportFor(type: string): BoundCustomExport | null {
+  const bound = bindCustomExports().get(type)
+  if (bound) return bound
   if (type.startsWith('Custom:')) {
     throw new Error('generatePresetCode: "' + type + '" is a custom component; pass options.customComponents["' + type + '"] to say where its definition is imported from')
   }
@@ -345,16 +381,16 @@ function defaultsFor(type: string): Record<string, any> {
   return customExports[type]?.defaults ?? shaderMetadata[type] ?? {}
 }
 
-/** One import line per custom component used, sorted by identifier. */
+/** One import line per custom definition used, sorted by local name. */
 function customImportLines(types: Iterable<string>): string[] {
-  const byIdentifier = new Map<string, CustomComponentExport>()
+  const byBinding = new Map<string, BoundCustomExport>()
   for (const type of types) {
     const custom = customExportFor(type)
-    if (custom) byIdentifier.set(custom.identifier, custom)
+    if (custom) byBinding.set(custom.identifier, custom)
   }
-  return [...byIdentifier.values()]
+  return [...byBinding.values()]
     .sort((a, b) => a.identifier.localeCompare(b.identifier))
-    .map(custom => "import { " + custom.identifier + " } from '" + custom.from + "'")
+    .map(custom => "import { " + (custom.imported === custom.identifier ? custom.identifier : custom.imported + " as " + custom.identifier) + " } from '" + custom.from + "'")
 }`
 
 async function generateUtils(

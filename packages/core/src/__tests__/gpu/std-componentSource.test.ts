@@ -188,6 +188,6 @@ describe('wgslComponentSource', () => {
     })
 
     it('rejects an identifier that is not one', () => {
-        expect(() => wgslComponentSource(ENVELOPES.paint!, {identifier: 'my halo'})).toThrow(/not a valid identifier/)
+        expect(() => wgslComponentSource(ENVELOPES.paint!, {identifier: 'my halo'})).toThrow(/not a valid binding name/)
     })
 })

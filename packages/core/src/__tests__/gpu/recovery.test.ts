@@ -106,6 +106,20 @@ describe('createCrashGuard — validation failures', () => {
         expect(guard.isDisabled('custom')).toBe(false)
         expect(guard.disabledLayers()).toEqual([])
     })
+
+    it('a removed layer drops its definition but a disabled one stays disabled', () => {
+        const guard = createCrashGuard({warn: () => {}})
+        const broken = {name: 'Ripple'}
+        guard.noteLayer('custom', broken)
+        guard.noteLayer('gone', {name: 'Gone'})
+        guard.validationFailed(['custom'])
+        guard.forgetLayer('custom')
+        guard.forgetLayer('gone')
+        // Its name survives for the listing; re-adding the same bad definition stays cut
+        expect(guard.disabledLayers()).toEqual([{id: 'custom', name: 'Ripple'}])
+        guard.noteLayer('custom', broken)
+        expect(guard.isDisabled('custom')).toBe(true)
+    })
 })
 
 // ── Wrapper ───────────────────────────────────────────────────────────────────────────
@@ -198,6 +212,20 @@ describe('withGpuRecovery', () => {
         // Unrelated metadata updates pass through untouched.
         r.updateNodeMetadata('custom', {opacity: 0.5} as never)
         expect(f.nodes.get('custom')?.metadata).toMatchObject({visible: false, opacity: 0.5})
+    })
+
+    it('stops when the loss callback disposes the wrapper (the host unmounted)', async () => {
+        const f = fakeRenderer()
+        const rebuild = vi.fn()
+        const r = withGpuRecovery(f.r as typeof f.r & RecoverableRenderer, {
+            rebuild,
+            onDeviceLost: () => r.disposeRecovery(),
+            guard: createCrashGuard({warn: () => {}}),
+        })
+        await r.initialize({})
+        f.loseDevice()
+        await flush()
+        expect(rebuild).not.toHaveBeenCalled()
     })
 
     it('hides the layers a broken composition carried', async () => {

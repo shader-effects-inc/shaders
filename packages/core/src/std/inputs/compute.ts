@@ -8,9 +8,8 @@
 // kernel runs once per element of the buffer it is `over` (index in `index`), or once per cell of
 // a grid size (`cell: vec2i`), every frame, or once (`when: 'init'`, again on resize).
 import type {WgslBody} from '../wgsl'
-import {createComputeModule, rewriteForModule, type ModuleResource} from './module'
-import {bodyText, moduleFor, siblingReads} from './common'
-import {identifiersIn} from '../wgslSource'
+import {createComputeModule, helperReach, rewriteForModule, type ModuleResource} from './module'
+import {bindableBytes, bodyText, DEFAULT_BINDING_BYTES, finiteOption, moduleFor, siblingReads} from './common'
 import {scalarValue, withBuilder, type InputBuildContext, type InputInstance, type InputNode, type ScalarArg} from './types'
 
 /** The field types a `struct` may hold. */
@@ -67,6 +66,22 @@ export function structWgsl(type: StructType): string {
     return `struct ${type.name} {\n${Object.entries(type.fields).map(([n, t]) => `  ${n}: ${t},`).join('\n')}\n}`
 }
 
+/**
+ * The WGSL struct declarations for the buffers a module binds, one per struct name. Two buffers
+ * may share a name only with the same fields; otherwise one declaration would shadow the other.
+ */
+export function structDecls(used: readonly BufferHandle[]): string {
+    const seen = new Map<string, {type: StructType; buffer: string}>()
+    for (const b of used) {
+        const first = seen.get(b.type.name)
+        if (!first) seen.set(b.type.name, {type: b.type, buffer: b.name})
+        else if (structWgsl(first.type) !== structWgsl(b.type)) {
+            throw new Error(`buffers '${first.buffer}' and '${b.name}' use different structs both named '${b.type.name}': give each its own name`)
+        }
+    }
+    return [...seen.values()].map((x) => structWgsl(x.type)).join('\n')
+}
+
 export interface BufferInput extends InputNode {
     readonly kind: 'buffer'
     readonly type: StructType
@@ -84,6 +99,9 @@ export interface BufferHandle {
 }
 
 const buffers = new WeakMap<InputInstance, BufferHandle>()
+
+/** Invocations per workgroup of a kernel over a buffer. */
+const BUFFER_WORKGROUP = 64
 
 /** The buffer an input instance owns, if it is a buffer. */
 export function bufferOf(instance: InputInstance | undefined): BufferHandle | undefined {
@@ -106,11 +124,21 @@ export function bufferOf(instance: InputInstance | undefined): BufferHandle | un
  * @see kernel, struct
  */
 export function buffer(type: StructType, count: ScalarArg, opts: {max?: number} = {}): BufferInput {
-    const max = Math.max(1, Math.floor(opts.max ?? (typeof count === 'number' ? count : 65536)))
+    const max = Math.max(1, Math.floor(finiteOption(opts.max ?? (typeof count === 'number' ? finiteOption(count, 65536, 'buffer: count') : undefined), 65536, 'buffer: max')))
     if (max > 1 << 22) throw new Error(`buffer: ${max} records is more than the 4,194,304 a buffer may hold`)
+    const stride = structStride(type)
+    // Every GPU can bind 128 MiB (the WebGPU default, and all the device asks for).
+    if (stride * max > DEFAULT_BINDING_BYTES) {
+        throw new Error(`buffer: ${max} ${type.name} records take ${stride * max} bytes, more than the ${DEFAULT_BINDING_BYTES} a buffer may bind (at most ${Math.floor(DEFAULT_BINDING_BYTES / stride)} of them)`)
+    }
     const node = {kind: 'buffer' as const, type, count, max}
     return withBuilder(node, (ctx) => {
-        const stride = structStride(type)
+        // A device handed in from outside may bind less than the default.
+        const limit = bindableBytes(ctx.device)
+        if (stride * max > limit) {
+            ctx.report(`${max} ${type.name} records take ${stride * max} bytes, more than this GPU can bind (${limit})`)
+            return null
+        }
         const gpu = ctx.device.createBuffer({size: Math.max(16, stride * max), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.componentName}:${ctx.name}`})
         ctx.onCleanup(() => gpu.destroy())
         const instance: InputInstance = {outputs: {}, steps: () => []}
@@ -132,6 +160,9 @@ export interface KernelInput extends InputNode {
     readonly iterations: number
     readonly when: 'frame' | 'init'
 }
+
+/** The longest side of a kernel's grid: 65,535 workgroups of 8 (what every GPU can dispatch). */
+const MAX_GRID_SIDE = 65535 * 8
 
 /**
  * Your own compute pass. Over a buffer (`over: 'stars'`) it runs once per live element with
@@ -157,13 +188,20 @@ export function kernel(
     opts: {over: string | readonly [number, number]; iterations?: number; when?: 'frame' | 'init'},
 ): KernelInput {
     const text = bodyText(body)
-    const iterations = Math.max(1, Math.min(64, Math.round(opts.iterations ?? 1)))
+    const iterations = Math.max(1, Math.min(64, Math.round(finiteOption(opts.iterations, 1, 'kernel: iterations'))))
+    if (typeof opts.over !== 'string') {
+        const [w, h] = opts.over
+        if (![w, h].every((n) => Number.isInteger(n) && n > 0 && n <= MAX_GRID_SIDE)) {
+            throw new Error(`kernel: over: [${w}, ${h}] must be two whole numbers from 1 to ${MAX_GRID_SIDE}`)
+        }
+    }
     const node = {kind: 'kernel' as const, body: text, over: opts.over, iterations, when: opts.when ?? 'frame'}
     return withBuilder(node, (ctx) => buildKernel(ctx, node))
 }
 
 function buildKernel(ctx: InputBuildContext, node: {body: string; over: string | readonly [number, number]; iterations: number; when: 'frame' | 'init'}): InputInstance | null {
-    const ids = identifiersIn(node.body)
+    // Buffers the kernel names, directly or through the helpers it calls (they link in with it).
+    const {ids} = helperReach(ctx.helpers, node.body)
     const used: BufferHandle[] = []
     for (const [name, inst] of ctx.siblings()) {
         const handle = bufferOf(inst)
@@ -177,7 +215,7 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
             return null
         }
     }
-    const structs = [...new Map(used.map((b) => [b.type.name, b.type])).values()]
+    const structs = structDecls(used)
     const reads = siblingReads(ctx, node.body)
     const mod = moduleFor(ctx)
     const resources: ModuleResource[] = used.map((b) => ({
@@ -192,20 +230,28 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
     resources.push({kind: 'uniform', name: '_k', type: 'vec4u', buffer: () => countBuffer})
     const grid = Array.isArray(node.over) ? (node.over as readonly [number, number]) : null
     const fnName = `_kernel_${ctx.name.replace(/\W/g, '_')}`
+    // Over a buffer the records are laid out in rows of `_k.z` invocations, so a count past one
+    // row's worth of workgroups (the device's per-axis limit) spills into further rows.
     const entry = over
-        ? `  let index = gid.x;\n  if (index >= _k.x) { return; }\n  ${fnName}(index);`
+        ? `  if (gid.x >= _k.z) { return; }\n  let index = gid.y * _k.z + gid.x;\n  if (index >= _k.x) { return; }\n  ${fnName}(index);`
         : `  if (gid.x >= _k.x || gid.y >= _k.y) { return; }\n  ${fnName}(vec2i(gid.xy));`
     const signature = over ? `(index: u32)` : `(cell: vec2i)`
     const module = createComputeModule(mod, {
         label: `kernel '${ctx.name}'`,
-        decls: structs.map(structWgsl).join('\n'),
+        decls: structs,
         segments: [{label: `kernel '${ctx.name}'`, text: rewriteForModule(`fn ${fnName}${signature} {\n${node.body}\n}`, mod, reads), offset: 1}],
         entry,
         resources,
         textureReads: reads,
-        workgroup: over ? [64, 1] : [8, 8],
+        workgroup: over ? [BUFFER_WORKGROUP, 1] : [8, 8],
     })
-    const threads = (): readonly [number, number] => (over ? [over.count(), 1] : [grid![0], grid![1]])
+    const rowLength = (ctx.device.limits?.maxComputeWorkgroupsPerDimension ?? 65535) * BUFFER_WORKGROUP
+    /** The invocations to dispatch: a buffer's live count in rows of `rowLength`, or the grid. */
+    const threads = (): readonly [number, number] => {
+        if (!over) return [grid![0], grid![1]]
+        const count = over.count()
+        return count <= rowLength ? [count, 1] : [rowLength, Math.ceil(count / rowLength)]
+    }
     const step = module.step(threads)
     const countData = new Uint32Array(4)
     let initialised = false
@@ -214,7 +260,8 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
     })
     const writeCount = () => {
         const [x, y] = threads()
-        countData.set([x, y, 0, 0])
+        // Over a buffer: x = live records, z = row length. Over a grid: x, y = its size.
+        countData.set(over ? [over.count(), 0, x, 0] : [x, y, 0, 0])
         ctx.device.queue.writeBuffer(countBuffer, 0, countData)
     }
     return {
@@ -222,8 +269,10 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
         steps() {
             if (node.when === 'init') {
                 if (initialised) return []
-                // Runs once: wait until the pipeline has compiled, or the one run is lost.
-                if (!module.ready()) return []
+                // Runs once: wait until the pipeline has compiled, or the one run is lost, and
+                // until there is something to seed (a prop-sized buffer may start empty).
+                const [x, y] = threads()
+                if (x <= 0 || y <= 0 || !module.ready()) return []
                 initialised = true
             }
             return [writeCount, ...Array.from({length: node.iterations}, () => step)]

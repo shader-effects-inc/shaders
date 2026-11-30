@@ -9,7 +9,8 @@
  * flattened to 0.005 texel), so the walls are exact geometry; the field stays for the cheap far-field
  * skip, where its error can't show.
  *
- * How: the SVG is parsed (scripts, handlers and links stripped) and mounted invisibly so the browser
+ * How: the SVG is parsed (scripts, handlers, links and external `url()`s stripped) and mounted
+ * invisibly, inside a closed shadow root so its stylesheets stay scoped to it, so the browser
  * resolves each element's transform and the viewBox (`getScreenCTM`), in the same letterboxed
  * placement the raster uses. Path data and basic shapes are flattened here (lines and vertices exact;
  * curves and arcs to a texel tolerance — `getPointAtLength` re-walks the path per call, seconds for a
@@ -17,7 +18,8 @@
  * pieces with the shape on one side only are boundary (oriented so the inside is on the left),
  * anything else — an edge buried inside an overlapping shape, an evenodd seam — is dropped. Runs are
  * re-simplified (Douglas–Peucker, which recovers the exact vertices) and bucketed into a coarse grid
- * of per-cell candidate lists.
+ * of per-cell candidate lists. Every boundary texel of the raster must lie near a kept piece, or the
+ * outline can't account for part of the shape (a feature too thin to probe, say) and is not used.
  *
  * Content the walk can't reproduce exactly (strokes, text, `<use>`, images, masks, clips, filters,
  * patterns) returns null: the extrusion keeps the sampled field. Pure CPU/DOM; no GPU here.
@@ -48,18 +50,33 @@ export interface OutlinePlacement {
 /** Curve/arc flattening tolerance and the re-simplify tolerance, in field texels. */
 const FLATTEN_TEXELS = 0.005
 const SIMPLIFY_TEXELS = 0.005
-/** Boundary-test piece length (texels) and the probe offset either side of it. */
+/** Boundary-test piece length (texels) and the probe offsets either side of it (the nearer one
+ *  catches features too thin for the first: a 2-texel bar has outside on both sides at 1.5). */
 const PIECE_TEXELS = 1
-const PROBE_TEXELS = 1.5
+const PROBE_TEXELS = [1.5, 0.75]
+/** How far (texels) a raster boundary texel may sit from the nearest kept piece. */
+const COVER_TEXELS = 2
 const MAX_POINTS = 400_000
 const UNSUPPORTED = 'text, use, image, mask, clipPath, filter, pattern, foreignObject, switch'
 
+/** A `url(...)` that isn't a same-document fragment (`url(#grad)`): it would make a request. */
+const EXTERNAL_URL = /url\(\s*(?!['"]?\s*#)[^)]*\)/gi
+const IMPORT_RULE = /@import[^;]*;?/gi
+
+/**
+ * Strip what could run or fetch: scripts, handlers, links, `@import` and external `url()`s (the
+ * raster draws the SVG as an image, which loads none of them either).
+ */
 function sanitise(svg: SVGSVGElement): void {
     svg.querySelectorAll('script, foreignObject').forEach((el) => el.remove())
+    svg.querySelectorAll('style').forEach((el) => {
+        el.textContent = (el.textContent ?? '').replace(IMPORT_RULE, '').replace(EXTERNAL_URL, 'none')
+    })
     for (const el of [svg, ...Array.from(svg.querySelectorAll('*'))]) {
         for (const attr of Array.from(el.attributes)) {
             const name = attr.name.toLowerCase()
             if (name.startsWith('on') || name === 'href' || name === 'xlink:href') el.removeAttribute(attr.name)
+            else if (/url\(/i.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(EXTERNAL_URL, 'none'))
         }
     }
 }
@@ -139,8 +156,12 @@ function flattenCubic(out: Pt[], p0: Pt, p1: Pt, p2: Pt, p3: Pt, tol: number): v
     }
 }
 
-/** Path data → closed subpaths (fill closes every subpath), in user units. */
-function flattenPathData(dAttr: string, tol: number): Pt[][] {
+/**
+ * Path data → closed subpaths (fill closes every subpath), in user units. Malformed data is drawn
+ * up to the first error, as browsers do: a stray number, a command short of arguments or an
+ * unknown command ends the walk.
+ */
+export function flattenPathData(dAttr: string, tol: number): Pt[][] {
     const tokens = dAttr.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g) ?? []
     const subpaths: Pt[][] = []
     let cur: Pt[] = []
@@ -159,17 +180,29 @@ function flattenPathData(dAttr: string, tol: number): Pt[][] {
         pendingFlags = pendingFlags.slice(1)
         return f === '1'
     }
-    const close = () => { if (cur.length > 1) subpaths.push(cur); cur = [] }
+    // A fill closes every subpath, so an open one gets its closing edge back to the start
+    const close = () => {
+        if (cur.length > 1) {
+            const [fx, fy] = cur[0]
+            const [lx, ly] = cur[cur.length - 1]
+            if (fx !== lx || fy !== ly) cur.push([fx, fy])
+            subpaths.push(cur)
+        }
+        cur = []
+    }
     while (i < tokens.length) {
         if (isCmd(tokens[i])) cmd = tokens[i++]
-        else if (!cmd) { i++; continue }
+        else if (!cmd) break // a number with no command to repeat (also after Z): an error
         const rel = cmd === cmd.toLowerCase()
         const C = cmd.toUpperCase()
         const ox = rel ? x : 0, oy = rel ? y : 0
-        if (C === 'Z') { cur.push([sx, sy]); x = sx; y = sy; close(); lastCtrl = lastQuad = null; continue }
-        if (i >= tokens.length || isCmd(tokens[i])) { if (C !== 'Z') cmd = ''; continue }
+        if (C === 'Z') { cur.push([sx, sy]); x = sx; y = sy; close(); lastCtrl = lastQuad = null; cmd = ''; continue }
+        if (i >= tokens.length || isCmd(tokens[i])) break // a command without its arguments
         let ctrl: Pt | null = null
         let quad: Pt | null = null
+        // A drawing command after Z (no M) starts its subpath at the previous subpath's start
+        if (C !== 'M' && cur.length === 0) cur = [[x, y]]
+        const drawn = cur.length
         if (C === 'M') {
             close()
             x = num() + ox; y = num() + oy; sx = x; sy = y
@@ -196,8 +229,13 @@ function flattenPathData(dAttr: string, tol: number): Pt[][] {
             const x2 = num() + ox, y2 = num() + oy
             flattenArc(cur, x, y, rx, ry, rot, large, sweep, x2, y2, tol)
             x = x2; y = y2
-        } else { i++; continue }
-        if (cur.length === 0) cur = [[x, y]]
+        } else break // not a path command
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+            // Ran out of arguments mid-command: drop its partial points and stop
+            if (C === 'M') cur = []
+            else cur.length = drawn
+            break
+        }
         lastCtrl = ctrl
         lastQuad = quad
     }
@@ -269,12 +307,14 @@ export function extractSvgOutline(svgText: string, rgba: Uint8ClampedArray, plac
         return rgba[(yi * size + xi) * 4 + 3] / 255
     }
 
+    // Measured inside a closed shadow root: the SVG's stylesheets apply to it alone, never to the
+    // page, and the page's styles don't reach in (`all:initial` stops inherited ones at the host).
     const host = document.createElement('div')
-    host.setAttribute('style', 'position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none')
+    host.setAttribute('style', 'all:initial;position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none')
     const live = document.importNode(svg, true) as SVGSVGElement
     live.setAttribute('width', `${width}px`)
     live.setAttribute('height', `${height}px`)
-    host.appendChild(live)
+    host.attachShadow({mode: 'closed'}).appendChild(live)
     document.body.appendChild(host)
 
     const runs: number[][][] = []
@@ -326,8 +366,13 @@ export function extractSvgOutline(svgText: string, rgba: Uint8ClampedArray, plac
                         const b: Pt = j === pieces - 1 ? next : [prev[0] + dx * (j + 1) / pieces, prev[1] + dy * (j + 1) / pieces]
                         const mx = (a[0] + b[0]) / 2
                         const my = (a[1] + b[1]) / 2
-                        const aL = alphaAt(mx + nx * PROBE_TEXELS, my + ny * PROBE_TEXELS)
-                        const aR = alphaAt(mx - nx * PROBE_TEXELS, my - ny * PROBE_TEXELS)
+                        let aL = 0
+                        let aR = 0
+                        for (const probe of PROBE_TEXELS) {
+                            aL = alphaAt(mx + nx * probe, my + ny * probe)
+                            aR = alphaAt(mx - nx * probe, my - ny * probe)
+                            if (Math.abs(aL - aR) >= 0.5) break
+                        }
                         if (Math.abs(aL - aR) < 0.5) { flush(); continue } // not a boundary here
                         const left = aL > aR
                         if (runLeft !== null && left !== runLeft) flush()
@@ -343,6 +388,7 @@ export function extractSvgOutline(svgText: string, rgba: Uint8ClampedArray, plac
     } finally {
         host.remove()
     }
+    if (!coversBoundary(runs, rgba, size)) return null
 
     const segments = new Float32Array(OUTLINE_MAX_SEGMENTS * 4)
     let count = 0
@@ -355,6 +401,41 @@ export function extractSvgOutline(svgText: string, rgba: Uint8ClampedArray, plac
         }
     }
     return count > 0 ? {segments, count} : null
+}
+
+/**
+ * Whether every boundary texel of the raster (covered, with an uncovered 4-neighbour) lies within
+ * COVER_TEXELS of a kept run. A miss means part of the drawn shape has no outline (a feature the
+ * probes couldn't see, content drawn some other way), and the walls there would be measured
+ * against the wrong edge: better to keep the sampled field.
+ */
+function coversBoundary(runs: number[][][], rgba: Uint8ClampedArray, size: number): boolean {
+    const near = new Uint8Array(size * size)
+    const r = COVER_TEXELS
+    for (const run of runs) {
+        for (let k = 0; k + 1 < run.length; k++) {
+            const [ax, ay] = run[k]
+            const [bx, by] = run[k + 1]
+            const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)))
+            for (let j = 0; j <= steps; j++) {
+                const px = ax + (bx - ax) * j / steps
+                const py = ay + (by - ay) * j / steps
+                const x0 = Math.max(0, Math.floor(px - r)), x1 = Math.min(size - 1, Math.floor(px + r))
+                const y0 = Math.max(0, Math.floor(py - r)), y1 = Math.min(size - 1, Math.floor(py + r))
+                for (let ty = y0; ty <= y1; ty++) near.fill(1, ty * size + x0, ty * size + x1 + 1)
+            }
+        }
+    }
+    const inside = (x: number, y: number) => rgba[(y * size + x) * 4 + 3] >= 128
+    for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+            if (!inside(x, y) || near[y * size + x]) continue
+            const edge = (x > 0 && !inside(x - 1, y)) || (x + 1 < size && !inside(x + 1, y))
+                || (y > 0 && !inside(x, y - 1)) || (y + 1 < size && !inside(x, y + 1))
+            if (edge) return false
+        }
+    }
+    return true
 }
 
 /**

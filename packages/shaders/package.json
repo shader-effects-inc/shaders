@@ -45,7 +45,7 @@
       "import": "./dist/react/index.js"
     },
     "./react/bundle": {
-      "types": "./dist/react/index.d.ts",
+      "types": "./dist/react/bundle.d.ts",
       "import": "./dist/react/bundle.js"
     },
     "./react/codegen": {
@@ -74,7 +74,7 @@
       "import": "./dist/js/index.js"
     },
     "./js/bundle": {
-      "types": "./dist/js/index.d.ts",
+      "types": "./dist/js/bundle.d.ts",
       "import": "./dist/js/bundle.js"
     },
     "./js/codegen": {
@@ -1300,6 +1300,9 @@
       "react": [
         "./dist/react/index.d.ts"
       ],
+      "react/bundle": [
+        "./dist/react/bundle.d.ts"
+      ],
       "react/codegen": [
         "./dist/react/codegen.d.ts"
       ],
@@ -1318,6 +1321,9 @@
       "js": [
         "./dist/js/index.d.ts"
       ],
+      "js/bundle": [
+        "./dist/js/bundle.d.ts"
+      ],
       "js/codegen": [
         "./dist/js/codegen.d.ts"
       ],
@@ -1329,6 +1335,12 @@
       ],
       "std": [
         "./dist/core/std/index.d.ts"
+      ],
+      "std/wgsl": [
+        "./dist/core/std/library/index.d.ts"
+      ],
+      "std/document": [
+        "./dist/core/std/document/index.d.ts"
       ],
       "registry": [
         "./dist/registry.d.ts"

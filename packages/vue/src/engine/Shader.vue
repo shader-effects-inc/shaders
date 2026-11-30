@@ -103,6 +103,7 @@ const rendererResetSignal = ref(0)
 // toneMapping change takes, and a layer that keeps crashing the GPU is switched off.
 const rendererInstance = shallowRef(withGpuRecovery(shaderRendererGPU(), {
   rebuild: () => initializeRenderer().then(() => {
+    keepHostPause()
     rendererResetSignal.value++
   }),
   onGiveUp: handleUnavailable
@@ -240,6 +241,12 @@ let visibilityObserver: IntersectionObserver | null = null
 // without the visibility observer fighting them.
 let externallyPaused = false
 
+// initialize() starts the frame loop; a re-initialization (device-loss rebuild, toneMapping
+// change) must not undo a pause() the host made before it.
+function keepHostPause(): void {
+  if (externallyPaused && rendererInstance.value.isInitialized()) rendererInstance.value.stopAnimation()
+}
+
 const setupVisibilityObserver = () => {
   if (!containerRef.value || visibilityObserver) return
 
@@ -334,6 +341,7 @@ watch(() => props.toneMapping, () => {
   if (rendererInstance.value.isInitialized()) {
     rendererInstance.value.cleanup()
     void initializeRenderer().then(() => {
+      keepHostPause()
       rendererResetSignal.value++
     })
   }

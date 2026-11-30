@@ -106,7 +106,7 @@ export class GridSim {
     }
 
     output(name: string): SimOutputRef {
-        if (!(name in this.config.derive)) {
+        if (!Object.hasOwn(this.config.derive, name)) {
             throw new Error(`std: simulation has no derived output '${name}' (declared: ${Object.keys(this.config.derive).join(', ')})`)
         }
         return {kind: 'simOutput', sim: this, output: name}

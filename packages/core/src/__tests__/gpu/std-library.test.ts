@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest'
 import tgpu from 'typegpu'
-import {isWgslLibFn, libSource, linkLibFns, type WgslLibFn} from '@coreroot/std/wgslLibrary'
+import {fragmentOnlyBuiltin, isWgslLibFn, libClosure, libSource, linkLibFns, type WgslLibFn} from '@coreroot/std/wgslLibrary'
 import {parseWgslDecls} from '@coreroot/std/wgslSource'
 import * as library from '@coreroot/std/library/index'
 
@@ -30,9 +30,17 @@ describe('wgsl library: every public function', () => {
     })
 
     it('pastes as one module without duplicate declarations (compute modules)', () => {
-        const decls = parseWgslDecls(libSource(all))
+        const computeSafe = all.filter((fn) => libClosure([fn]).every((unit) => !fragmentOnlyBuiltin(unit)))
+        expect(computeSafe.length).toBeGreaterThan(50)
+        const decls = parseWgslDecls(libSource(computeSafe))
         const names = [...decls.fns.map((f) => f.name), ...decls.structs.map((s) => s.name), ...decls.consts.map((c) => c.name)]
         expect(new Set(names).size).toBe(names.length)
+    })
+
+    it('refuses a fragment-only function in a compute module, by name', () => {
+        const fragmentOnly = all.filter((fn) => fragmentOnlyBuiltin(fn))
+        expect(fragmentOnly.length).toBeGreaterThan(0)
+        for (const fn of fragmentOnly) expect(() => libSource([fn]), fn.name).toThrow(new RegExp(`${fn.name} calls \\w+, which only exists in the fragment stage`))
     })
 })
 

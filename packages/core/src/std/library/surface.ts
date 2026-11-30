@@ -43,7 +43,10 @@ fn specular(n: vec3f, l: vec3f, v: vec3f, roughness: f32) -> f32 {
     let vv = normalize(v);
     let h = normalize(ll + vv + vec3f(0.0, 0.0, 1e-6));
     let ndl = max(dot(nn, ll), 0.0);
-    let ndv = max(dot(nn, vv), 1e-4);
+    let rawNdv = dot(nn, vv);
+    // A viewer behind the surface sees no highlight; the floor only steadies grazing angles.
+    if (rawNdv <= 0.0) { return 0.0; }
+    let ndv = max(rawNdv, 1e-4);
     let ndh = max(dot(nn, h), 0.0);
     let a = max(roughness * roughness, 1e-3);
     let a2 = a * a;

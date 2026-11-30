@@ -118,6 +118,22 @@ export async function createShader(
   let destroyed = false
 
   /**
+   * Node ids made up for components without an `id`, kept per (owned, cloned) component so
+   * every rebuild registers the layer under the same id: the crash guard counts device losses
+   * and disables layers by id, and a fresh id per rebuild would never reach its limit.
+   * The component's own `id` stays unset, so it still names no mask or map source.
+   */
+  const generatedIds = new WeakMap<ComponentConfig, string>()
+  function generatedIdOf(component: ComponentConfig): string {
+    let id = generatedIds.get(component)
+    if (!id) {
+      id = `${component.type}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+      generatedIds.set(component, id)
+    }
+    return id
+  }
+
+  /**
    * Device-loss rebuilds are bounded by the crash guard every host shares (core
    * gpu/recovery.ts). A tab whose GPU was evicted recovers on the first attempt; a
    * composition that loses the device again and again inside a short window stops being
@@ -160,8 +176,8 @@ export async function createShader(
 
   /**
    * Recursively register a component and its children against a freshly-built
-   * renderer + node map. Pure function over the inputs — no shared state with
-   * other builds — so device-loss recovery can run it from scratch safely.
+   * renderer + node map. Shares nothing with other builds but the stable ids of
+   * id-less components, so device-loss recovery can run it from scratch safely.
    */
   function registerComponent(
     renderer: Renderer,
@@ -176,7 +192,7 @@ export async function createShader(
       return
     }
 
-    const nodeId = component.id || `${component.type}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+    const nodeId = component.id || generatedIdOf(component)
 
     // Separate PropDriver (map) values from static prop values.
     // createGpuUniformsMap expects static values only — PropDrivers go to metadata.maps

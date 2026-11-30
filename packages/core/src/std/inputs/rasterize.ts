@@ -12,7 +12,7 @@
 // with a depth buffer; the vertex stage reads the grid with textureLoad. Normals come from the
 // neighbouring positions, flipped to face the viewer.
 import type {GridSim} from '../sim'
-import {canvasTexture} from './common'
+import {canvasTexture, finiteOption} from './common'
 import {rawTimestampWrites} from '../../gpu/gpuTimer'
 import {authorError} from '../../gpu/support'
 import {withBuilder, type InputNode} from './types'
@@ -93,7 +93,7 @@ export function rasterize(grid: GridSim | InputNode, opts: {scale?: number; hole
     const node = {
         kind: 'rasterize' as const,
         grid,
-        scale: Math.min(1, Math.max(0.25, opts.scale ?? 1)),
+        scale: Math.min(1, Math.max(0.25, finiteOption(opts.scale, 1, 'rasterize: scale'))),
         holes: opts.holes ?? null,
         outputNames: ['normal'],
     }
@@ -124,7 +124,8 @@ export function rasterize(grid: GridSim | InputNode, opts: {scale?: number; hole
             vertex: {module, entryPoint: 'vs'},
             fragment: {module, entryPoint: 'fs', targets: [{format: 'rgba16float'}, {format: 'rgba16float'}]},
             primitive: {topology: 'triangle-list'},
-            depthStencil: {format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less'},
+            // less-equal: the depth clears to 1, and a sheet drawn at the far depth (z = 1) must still land.
+            depthStencil: {format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less-equal'},
             label: `${ctx.componentName}: ${ctx.name} (rasterize)`,
         }).then((p) => {
             pipeline = p

@@ -443,8 +443,11 @@ export interface GpuFragmentParams {
     /** HTMLInCanvas (`capturesDOM`): the `drawable` wrapper of the component's HTML, inside `canvas`. */
     domElement?: HTMLElement
     /** Raw device + root for HTMLInCanvas / texture uploads. */
-    gpu: {device: GPUDevice; root: import('typegpu').TgpuRoot}
+    gpu: {device: GPUDevice; root: GpuRoot}
 }
+
+/** The TypeGPU root a renderer runs on, for code outside src/gpu that may not import typegpu. */
+export type GpuRoot = import('typegpu').TgpuRoot
 
 /** UV-space rectangle bounds as KitExpr accessors (Repeater). */
 export interface GpuBoundsParams {

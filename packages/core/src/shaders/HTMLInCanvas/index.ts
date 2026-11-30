@@ -172,12 +172,13 @@ function createDomCaptureHost(params: GpuFragmentParams): SwappableMediaTexture 
         if (!geometrySynced) {
             // The wrapper covers the canvas 1:1, so the identity transform puts its content (for
             // hit testing and accessibility) exactly where it appears. Set once — it never changes.
+            // Marked synced only once it succeeds, so a failed attempt is retried on the next paint.
             try {
                 drawableCanvas.updateElementGeometry(domElement, {canvasTransform: new DOMMatrix()})
+                geometrySynced = true
             } catch {
                 /* geometry is best-effort — the texture is what matters */
             }
-            geometrySynced = true
         }
     })
 

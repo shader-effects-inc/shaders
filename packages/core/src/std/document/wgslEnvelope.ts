@@ -118,11 +118,17 @@ function checkProp(name: string, spec: WgslPropSpec, hasShape: boolean): void {
     switch (spec.kind) {
         case 'range':
             if (typeof dflt !== 'number' || !Number.isFinite(dflt)) throw new StdGraphError(`prop "${name}": default must be a number`)
-            if (typeof spec.min !== 'number' || typeof spec.max !== 'number') throw new StdGraphError(`prop "${name}": range props need min and max`)
-            if (spec.min >= spec.max) throw new StdGraphError(`prop "${name}": min must be below max`)
+            if (!Number.isFinite(spec.min) || !Number.isFinite(spec.max)) throw new StdGraphError(`prop "${name}": range props need min and max (finite numbers)`)
+            if (spec.min! >= spec.max!) throw new StdGraphError(`prop "${name}": min must be below max`)
+            checkStep(name, spec)
             break
         case 'number':
             if (typeof dflt !== 'number' || !Number.isFinite(dflt)) throw new StdGraphError(`prop "${name}": default must be a number`)
+            for (const bound of ['min', 'max'] as const) {
+                if (spec[bound] !== undefined && !Number.isFinite(spec[bound])) throw new StdGraphError(`prop "${name}": ${bound} must be a finite number`)
+            }
+            if (spec.min !== undefined && spec.max !== undefined && spec.min >= spec.max) throw new StdGraphError(`prop "${name}": min must be below max`)
+            checkStep(name, spec)
             break
         case 'checkbox':
             if (typeof dflt !== 'boolean') throw new StdGraphError(`prop "${name}": default must be true/false`)
@@ -158,7 +164,11 @@ function checkProp(name: string, spec: WgslPropSpec, hasShape: boolean): void {
             }
             const max = spec.maxItems
             if (typeof max !== 'number' || !Number.isInteger(max) || max < 1 || max > MAX_LIST_ITEMS) throw new StdGraphError(`prop "${name}": list props need "maxItems", 1–${MAX_LIST_ITEMS}`)
-            if (!Array.isArray(dflt) || dflt.length > max) throw new StdGraphError(`prop "${name}": default must be a list of at most ${max} items`)
+            const min = spec.minItems ?? 0
+            if (typeof min !== 'number' || !Number.isInteger(min) || min < 0 || min > max) throw new StdGraphError(`prop "${name}": "minItems" must be a whole number from 0 to maxItems (${max})`)
+            if (!Array.isArray(dflt) || dflt.length < min || dflt.length > max) {
+                throw new StdGraphError(`prop "${name}": default must be a list of ${min ? `${min} to ${max}` : `at most ${max}`} items`)
+            }
             break
         }
         case 'image-upload': case 'video-upload':
@@ -174,6 +184,11 @@ function checkProp(name: string, spec: WgslPropSpec, hasShape: boolean): void {
             break
         }
     }
+}
+
+/** A step, when given, is a positive finite number. */
+function checkStep(name: string, spec: WgslPropSpec): void {
+    if (spec.step !== undefined && (!Number.isFinite(spec.step) || spec.step <= 0)) throw new StdGraphError(`prop "${name}": step must be a positive number`)
 }
 
 /** Every problem with a props manifest, one message each. */
@@ -219,14 +234,19 @@ export function validateWgslEnvelope(envelope: unknown): WgslEnvelopeValidation 
         if (typeof env.name !== 'string' || !env.name.trim()) throw new StdGraphError('name is required')
         if (typeof env.body !== 'string' || !env.body.trim()) throw new StdGraphError('body is required: WGSL statements that return a vec4f colour')
         if (env.body.length > MAX_BODY) throw new StdGraphError(`body is ${env.body.length} chars (max ${MAX_BODY})`)
-        if (!/\breturn\b/.test(env.body)) throw new StdGraphError('body must `return` a vec4f colour')
+        // Comments are not code: a `// return …` note is no return statement.
+        const identifiers = scanIdentifiers(env.body)
+        if (!identifiers.has('return')) throw new StdGraphError('body must `return` a vec4f colour')
+        if (env.props != null && (typeof env.props !== 'object' || Array.isArray(env.props))) {
+            throw new StdGraphError('props must be an object: {"propName": {"kind": …, "default": …}}')
+        }
         const props = resolveAliases(env.props ?? {})
         const errors = propErrors(props)
         if (errors.length) throw new StdGraphError(summarize(errors))
-        const identifiers = scanIdentifiers(env.body)
         const hasShape = Object.values(props).some((spec) => spec.kind === 'shape')
-        if (!hasShape && ['shapeUV', 'shapeDepth', 'shapeField', 'shapeAt'].some((name) => identifiers.has(name))) {
-            throw new StdGraphError('the body reads the shape (shapeUV / shapeDepth / shapeField / shapeAt) but there is no shape: add a prop "shape" of kind "shape"')
+        const shapeNames = ['shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt']
+        if (!hasShape && shapeNames.some((name) => identifiers.has(name))) {
+            throw new StdGraphError(`the body reads the shape (${shapeNames.join(' / ')}) but there is no shape: add a prop "shape" of kind "shape"`)
         }
         const role = hasShape ? 'surface' : identifiers.has('child') || identifiers.has('childTexture') ? 'filter' : 'generator'
         return {ok: true, role, usesTime: identifiers.has('time')}

@@ -229,8 +229,9 @@ fn item_15(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
 }
 
 fn mixHueShortest(hA: f32, cA: f32, hB: f32, cB: f32, wB: f32, sw: f32, achromatic: f32) -> f32 {
-  let hueA = select(hA, hB, (cA < achromatic));
-  let hueB = select(hB, hueA, (cB < achromatic));
+  let wA = (sw - wB);
+  let hueA = select(hA, hB, ((cA < achromatic) && (wB > 0f)));
+  let hueB = select(hB, hueA, ((cB < achromatic) && (wA > 0f)));
   let diff = (hueB - hueA);
   let wrapped = (diff - (floor(((diff + 3.14159265359f) * 0.15915494309f)) * 6.28318530718f));
   return (hueA + (wrapped * (wB / sw)));

@@ -8,8 +8,7 @@
 // also carries, under a symbol, the function that builds it on the GPU. Symbols do not
 // serialise, so the data stays clean for the IR, and only the words a component imports pull
 // their GPU code into a bundle (§8.4 T1 of planning/AGENT_SHADER_FORMAT_PLAN.md).
-import type {TgpuRoot} from 'typegpu'
-import type {GpuFragmentParams} from '../../gpu/contract'
+import type {GpuFragmentParams, GpuRoot} from '../../gpu/contract'
 import type {ComputeStep} from '../../gpu/compute'
 import type {PropConfig} from '../../types'
 import type {PropRef} from '../values'
@@ -74,7 +73,7 @@ export interface InputBuildContext {
     readonly name: string
     readonly componentName: string
     readonly params: GpuFragmentParams
-    readonly root: TgpuRoot
+    readonly root: GpuRoot
     readonly device: GPUDevice
     readonly props: Readonly<Record<string, PropConfig<unknown>>>
     readonly frame: FrameTracker

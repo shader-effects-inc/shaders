@@ -135,7 +135,7 @@ export const triTile = libFn({
     name: 'triTile',
     family: 'space',
     signature: 'triTile(p: vec2f) -> TriCell { local: vec2f /* from the triangle centre */, id: vec2f /* whole numbers, unique */, edge: f32 /* distance to the nearest side, 0..0.289 */ }',
-    doc: 'Tile the plane with equilateral triangles of side 1, alternating up and down. local is p relative to its triangle\'s centre, edge the distance to the nearest side; id.x is odd for the upward-pointing triangles.',
+    doc: 'Tile the plane with equilateral triangles of side 1, alternating up and down. local is p relative to its triangle\'s centre, edge the distance to the nearest side; id.x is odd for triangles whose point faces -y and even for those whose point faces +y.',
     code: `
 struct TriCell { local: vec2f, id: vec2f, edge: f32 }
 fn triTile(p: vec2f) -> TriCell {
@@ -188,8 +188,9 @@ fn voronoiCell(p: vec2f, seed: f32) -> VoronoiCell {
     var mg = vec2f(0.0);
     var mr = vec2f(0.0);
     var md = 8.0;
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
+    // Points lie anywhere in their cell, so the nearest can be two cells over: 5x5 finds it exactly.
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
             let g = vec2f(f32(i), f32(j));
             let r = g + hash33(vec3f(ip + g, seed)).xy - fp;
             let dd = dot(r, r);

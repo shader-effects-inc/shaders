@@ -5,7 +5,8 @@
 // Maintainer notes. `planInputs` is pure (runs at definition time): it splits `inputs` into input
 // nodes and library functions, finds inputs nested inside others (`blur(downsample(child))`),
 // orders them deps-first, and lists the names a body may call (`soft`, `field.slope`). The
-// compute hook builds every input once per composition and returns their textures as compute
+// helpers are only known to the compute hook, which refines that order (`buildOrder`) for inputs
+// read through a helper. The hook builds every input once per composition and returns their textures as compute
 // outputs keyed `<input>:<output>`, which the body lowering binds (std/wgsl.ts).
 import type {GpuComputeNode, GpuFragmentParams, KitTexture} from '../../gpu/contract'
 import type {ComputeStep} from '../../gpu/compute'
@@ -15,6 +16,7 @@ import {isWgslLibFn, type WgslLibFn} from '../wgslLibrary'
 import {identifiersIn} from '../wgslSource'
 import {imageTexture, layerTexture} from '../wgslResources'
 import {frameTracker} from './frame'
+import {helperReach} from './module'
 import {premultipliedKeys} from './self'
 import {
     BUILD_INPUT,
@@ -129,7 +131,13 @@ export function planInputs(inputs: Readonly<Record<string, unknown>> | undefined
         const ids = identifiersIn(codeIn(node))
         for (const [name, dep] of byName) if (dep !== node && ids.has(name)) place(dep, stack)
         stack.delete(node)
-        const name = listed.get(node) ?? `_in${anon++}`
+        // A nested input's generated name skips every listed one (`inputs` may list an `_in0`).
+        let name = listed.get(node)
+        if (name === undefined) {
+            do {
+                name = `_in${anon++}`
+            } while (byName.has(name))
+        }
         placed.set(node, name)
         ordered.push({name, node, nested: !listed.has(node)})
     }
@@ -157,6 +165,35 @@ function nodeReadsChild(node: InputNode): boolean {
 
 // ── Building ────────────────────────────────────────────────────────────────────────────
 
+/**
+ * The plan's inputs in build order once the component's helpers are known: an input whose code
+ * calls a helper that reads another input (`lookup(uv)` calling `producer(uv)`) is built after
+ * that input, whichever is listed first. Stable: without such reads it is the plan's own order.
+ */
+export function buildOrder(inputs: readonly PlannedInput[], helpers: string | null): readonly PlannedInput[] {
+    if (!helpers) return inputs
+    const byNode = new Map(inputs.map((p) => [p.node, p]))
+    const listed = inputs.filter((p) => !p.nested)
+    const out: PlannedInput[] = []
+    const done = new Set<PlannedInput>()
+    const visit = (p: PlannedInput, stack: Set<PlannedInput>) => {
+        if (done.has(p)) return
+        if (stack.has(p)) throw new Error('inputs: an input reads itself through a helper (a loop)')
+        stack.add(p)
+        for (const dep of nestedNodes(p.node)) {
+            const q = byNode.get(dep)
+            if (q) visit(q, stack)
+        }
+        const {ids} = helperReach(helpers, codeIn(p.node))
+        for (const q of listed) if (q !== p && ids.has(q.name)) visit(q, stack)
+        stack.delete(p)
+        done.add(p)
+        out.push(p)
+    }
+    for (const p of inputs) visit(p, new Set())
+    return out
+}
+
 interface LateTexture {
     key: string
     resolved: unknown
@@ -182,6 +219,12 @@ export function inputsCompute(
         const device = params.gpu?.device
         if (!root || !device || plan.inputs.length === 0) return baseNode
         const frame = frameTracker(params, component.animated)
+        let order = plan.inputs
+        try {
+            order = buildOrder(plan.inputs, component.helpers)
+        } catch (e) {
+            authorError(`[shaders] ${component.name}: ${e instanceof Error ? e.message : String(e)}`)
+        }
         const instances = new Map<string, InputInstance>()
         const lates: LateTexture[] = []
         const reported = new Set<string>()
@@ -223,7 +266,7 @@ export function inputsCompute(
             return null
         }
 
-        for (const planned of plan.inputs) {
+        for (const planned of order) {
             const ctx: InputBuildContext = {
                 name: planned.name,
                 componentName: component.name,

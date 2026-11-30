@@ -1,6 +1,6 @@
 import {describe, it, expect} from 'vitest'
 import {isSvgShape, svgShapeBoundsUrl, svgUrlOfShape} from '../utilities/svgShape'
-import {isNonUniformShapeEffect} from '../utilities/shapeEffectBounds'
+import {isNonUniformShapeEffect, shapeContentExtent} from '../utilities/shapeEffectBounds'
 
 /**
  * A custom SVG shape is identified by the `svgUrl` in its shape config (generated in real time);
@@ -32,5 +32,12 @@ describe('svgShape routing', () => {
 
     it('shape-effect bounds treat an svgUrl-only shape as SVG (uniform box)', () => {
         expect(isNonUniformShapeEffect({shape: svgOnly, shapeSdfUrl: ''})).toBe(false)
+    })
+
+    it('shape-effect bounds route an svgUrl-only shape to the scanned SVG extent', () => {
+        // The analytic fallback would answer the default radius (0.35 × 0.35); only the SVG branch
+        // reads the scanned bounds.
+        const extent = shapeContentExtent({shape: svgOnly, shapeSdfUrl: '', _shapeBounds: {hwf: 0.2, hhf: 0.1}})
+        expect(extent).toEqual({hwf: 0.2, hhf: 0.1})
     })
 })

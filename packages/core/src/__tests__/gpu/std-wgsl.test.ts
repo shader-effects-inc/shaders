@@ -394,3 +394,65 @@ describe('wgsl revision follows the prop declarations', () => {
         expect(make({tint: {default: 0.5}, scale: {default: 2}})).not.toBe(base)
     })
 })
+
+describe('wgsl bodies bind by scope, helpers thread only what is reached', () => {
+    const resolveOne = (def: GpuShaderDefinition) => resolveTree([
+        {id: 'root', def: RootContainer, parentId: null},
+        {id: 'x', def, parentId: 'root', metadata: {renderOrder: 0}},
+    ]).wgsl
+
+    it('a helper the body never calls adds no binding', () => {
+        const Unused = defineShader({
+            name: 'UnusedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; return vec4f(gain);`,
+        })
+        expect(resolveOne(Unused)).toMatch(/fn unusedHelperPaint\(\) -> vec4f/)
+    })
+
+    it('a reached helper gets the prop under a reserved name when the body shadows it', () => {
+        const Shadowed = defineShader({
+            name: 'ShadowedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; return vec4f(gain * readGain());`,
+        })
+        const out = resolveOne(Shadowed)
+        expect(out).toMatch(/fn shadowedHelperPaint\(_hp_gain: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('a for-header declaration does not hide the built-in after the loop', () => {
+        const Loop = defineShader({
+            name: 'LoopTime',
+            role: 'generator',
+            props: {},
+            animatedTime: {speed: 'speed'},
+            paint: wgsl`
+                var acc = 0.0;
+                for (var time = 0; time < 3; time++) { acc += f32(time); }
+                return vec4f(acc * time);`,
+        })
+        expect(resolveOne(Loop)).toMatch(/fn loopTimePaint\(time: f32\) -> vec4f/)
+    })
+
+    it('two definitions sharing one body text each link their own helpers', () => {
+        const body = wgsl`return shade();`
+        const Red = defineShader({name: 'SharedRed', role: 'generator', props: {}, helpers: 'fn shade() -> vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }', paint: body})
+        const Blue = defineShader({name: 'SharedBlue', role: 'generator', props: {}, helpers: 'fn shade() -> vec4f { return vec4f(0.0, 0.0, 1.0, 1.0); }', paint: body})
+        expect(resolveOne(Red)).toMatch(/vec4f\(1\.0, 0\.0, 0\.0, 1\.0\)/)
+        expect(resolveOne(Blue)).toMatch(/vec4f\(0\.0, 0\.0, 1\.0, 1\.0\)/)
+    })
+
+    it('an inferred clock refuses an authored speed that is not a number', () => {
+        expect(() => defineShader({
+            name: 'SelectSpeed',
+            role: 'generator',
+            props: {speed: {default: 'slow', ui: {type: 'select', options: [{value: 'slow', label: 'Slow'}, {value: 'fast', label: 'Fast'}]}}},
+            paint: wgsl`return vec4f(sin(time));`,
+        })).toThrow(/'speed' drives its clock and must be a number/)
+    })
+})

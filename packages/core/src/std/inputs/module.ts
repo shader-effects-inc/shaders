@@ -164,17 +164,62 @@ function sanitize(name: string): string {
 }
 
 /**
+ * The WGSL identifier of each read's helper (`_read_<id>`), unique within one module. Distinct
+ * calls can sanitize to the same text (`field.slope` and a sibling named `field_slope`); a later
+ * one takes a numbered suffix. Deterministic for a given reads array, so the rewrite of the
+ * author's code and the helper declarations agree.
+ */
+function readIds(reads: readonly ModuleTextureRead[]): Map<ModuleTextureRead, string> {
+    const ids = new Map<ModuleTextureRead, string>()
+    const used = new Set<string>()
+    for (const r of reads) {
+        const base = sanitize(r.call)
+        let id = base
+        for (let n = 1; used.has(id); n++) id = `${base}_${n}`
+        used.add(id)
+        ids.set(r, id)
+    }
+    return ids
+}
+
+/**
+ * The component helpers `code` reaches, directly or through other helpers, and every identifier
+ * that code and those helpers use. What a module links and what it reads must come from the same
+ * reach: a helper that calls an input (`latest()` reading `clicks(0)`) needs that input bound.
+ */
+export function helperReach(helpers: string | null, code: string): {fns: Set<string>; ids: Set<string>; text: string} {
+    const ids = identifiersIn(code)
+    const fns = new Set<string>()
+    if (!helpers) return {fns, ids, text: code}
+    const decls = parseWgslDecls(helpers)
+    const byName = new Map(decls.fns.map((f) => [f.name, f]))
+    const visit = (name: string) => {
+        const fn = byName.get(name)
+        if (!fn || fns.has(name)) return
+        fns.add(name)
+        for (const id of identifiersIn(fn.body)) {
+            ids.add(id)
+            visit(id)
+        }
+    }
+    for (const id of [...ids]) visit(id)
+    const text = [code, ...decls.fns.filter((f) => fns.has(f.name)).map((f) => f.text)].join('\n')
+    return {fns, ids, text}
+}
+
+/**
  * Rewrite an author's WGSL so it compiles inside a module: frame names and props read their
  * uniforms, input calls read their textures, and `textureSample` (no implicit derivatives in
  * compute) becomes `textureSampleLevel(…, 0.0)`.
  */
 export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlots'>, reads: readonly ModuleTextureRead[]): string {
     let text = code
+    const ids = readIds(reads)
     // Named outputs before plain names: `field.slope(` must not become `field(`.
     const sorted = [...reads].sort((a, b) => b.call.length - a.call.length)
     for (const r of sorted) {
         const re = new RegExp(`(?<![\\w.])${r.call.replace('.', '\\s*\\.\\s*')}\\s*\\(`, 'g')
-        text = text.replace(re, `_read_${sanitize(r.call)}(`)
+        text = text.replace(re, `_read_${ids.get(r)}(`)
     }
     text = appendCallArgs(text, 'textureSample', ['0.0']).replace(/(?<![\w.])textureSample\s*\(/g, 'textureSampleLevel(')
     for (const f of FRAME_FIELDS) text = replaceIdentifier(text, f, `_f.${f}`)
@@ -205,8 +250,9 @@ export const BILINEAR_WGSL = `fn _bilinear(t: texture_2d<f32>, p: vec2f) -> vec4
 function readHelpers(reads: readonly ModuleTextureRead[], firstBinding: number): {decls: string; bindings: number} {
     let b = firstBinding
     const parts: string[] = []
+    const ids = readIds(reads)
     for (const r of reads) {
-        const id = sanitize(r.call)
+        const id = ids.get(r)!
         parts.push(`@group(0) @binding(${b++}) var _t_${id}: texture_2d<f32>;`)
         // 32-bit textures can't use a filtering sampler on every GPU: blend four exact texels.
         const sample = isUnfilterable(r.texture) ? `_bilinear(_t_${id}, p)` : `textureSampleLevel(_t_${id}, _samp, p, 0.0)`
@@ -283,22 +329,10 @@ function rawTexture(params: GpuFragmentParams, tex: unknown): GPUTexture | null 
 
 /** The helpers and library source a module's code reaches (transitively), rewritten for compute. */
 function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleTextureRead[]): {lib: string; helpers: string} {
-    const reached = identifiersIn(code)
+    const {fns: keep, ids: reached} = helperReach(ctx.helpers, code)
     let helperText = ''
     if (ctx.helpers) {
         const decls = parseWgslDecls(ctx.helpers)
-        const byName = new Map(decls.fns.map((f) => [f.name, f]))
-        const keep = new Set<string>()
-        const visit = (name: string) => {
-            const fn = byName.get(name)
-            if (!fn || keep.has(name)) return
-            keep.add(name)
-            for (const id of identifiersIn(fn.body)) {
-                reached.add(id)
-                visit(id)
-            }
-        }
-        for (const id of [...reached]) visit(id)
         const parts = [
             ...decls.structs.map((x) => x.text),
             ...decls.consts.map((x) => x.text),
@@ -422,6 +456,8 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
         authorError(`[shaders] ${ctx.componentName}: ${spec.label} could not be built: ${e instanceof Error ? e.message : String(e)}`)
     })
 
+    const maxGroups = device.limits?.maxComputeWorkgroupsPerDimension ?? 65535
+    let oversized = false
     let bindGroup: GPUBindGroup | null = null
     let identities: unknown[] = []
     const ensureBindGroup = (): boolean => {
@@ -462,6 +498,15 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
                 if (!ensureBindGroup()) return
                 const [x, y] = threads()
                 if (x <= 0 || y <= 0) return
+                const gx = Math.ceil(x / spec.workgroup[0])
+                const gy = Math.ceil(y / spec.workgroup[1])
+                // Past the device's per-axis workgroup limit the dispatch fails validation. Skip
+                // this frame and say so once, without switching the pass off: the size may shrink.
+                if (gx > maxGroups || gy > maxGroups) {
+                    if (!oversized) authorError(`[shaders] ${ctx.componentName}: ${spec.label}: ${x}×${y} invocations is more than this GPU can dispatch at once (${maxGroups * spec.workgroup[0]}×${maxGroups * spec.workgroup[1]})`)
+                    oversized = true
+                    return
+                }
                 // Scoped, so a failing dispatch switches this pass off and tells the author instead
                 // of raising uncaptured errors every frame (which stop the whole renderer).
                 device.pushErrorScope('validation')
@@ -469,7 +514,7 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
                 const pass = encoder.beginComputePass({label: spec.label, timestampWrites: rawTimestampWrites(ctx.params.gpu.root, timer, spec.label)})
                 pass.setPipeline(pipeline)
                 pass.setBindGroup(0, bindGroup!)
-                pass.dispatchWorkgroups(Math.ceil(x / spec.workgroup[0]), Math.ceil(y / spec.workgroup[1]), 1)
+                pass.dispatchWorkgroups(gx, gy, 1)
                 pass.end()
                 device.queue.submit([encoder.finish()])
                 void device.popErrorScope().then((e) => {

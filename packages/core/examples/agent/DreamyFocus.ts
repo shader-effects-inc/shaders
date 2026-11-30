@@ -17,6 +17,6 @@ export default defineShader({
     effect: wgsl`
         let band = smoothstep(0.05, 0.3, abs(uv.y - focus));
         let base = mix(child, soft(uv), band);
-        return vec4f(base.rgb + halo(uv).rgb * glow, base.a);
+        return vec4f(base.rgb + halo(uv).rgb * glow * band, base.a);
     `,
 })

@@ -9,7 +9,7 @@
 // passes, so the copy always sees the previous frame.
 import {selfOutput} from './self'
 import {createComputeModule} from './module'
-import {canvasTexture, moduleFor, texelPrelude} from './common'
+import {canvasTexture, finiteOption, moduleFor, texelPrelude} from './common'
 import {withBuilder, type InputNode, type InputTexture} from './types'
 
 export interface PreviousFrameInput extends InputNode {
@@ -37,8 +37,8 @@ export interface PreviousFrameInput extends InputNode {
  * @tip The whole body becomes one extra render pass, so a layer with a history costs a little more than one without.
  */
 export function previousFrame(opts: {frames?: number; scale?: number} = {}): PreviousFrameInput {
-    const frames = Math.max(1, Math.min(8, Math.round(opts.frames ?? 1)))
-    const scale = Math.min(1, Math.max(0.1, opts.scale ?? 1))
+    const frames = Math.max(1, Math.min(8, Math.round(finiteOption(opts.frames, 1, 'previousFrame: frames'))))
+    const scale = Math.min(1, Math.max(0.1, finiteOption(opts.scale, 1, 'previousFrame: scale')))
     const node = {kind: 'previousFrame' as const, frames, scale}
     return withBuilder(node, (ctx) => {
         const self = selfOutput(ctx.params)

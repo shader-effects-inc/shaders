@@ -88,15 +88,18 @@ describe('GLB reader', () => {
     })
 
     it('applies node transforms down the hierarchy and converts strips', () => {
-        // One quad as a 4-vertex triangle strip, quantized (normalized u16) positions.
-        const pos = new Uint16Array([0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0])
+        // One quad as a 4-vertex triangle strip, quantized (normalized u16) positions. As the
+        // extension requires, each vertex is padded to a 4-byte stride (8 bytes) and the
+        // accessor carries its raw integer bounds.
+        const pos = new Uint16Array([0, 0, 0, 0, 65535, 0, 0, 0, 0, 65535, 0, 0, 65535, 65535, 0, 0])
         const bin = new Uint8Array(pos.buffer)
         const json = {
             asset: {version: '2.0'},
             extensionsUsed: ['KHR_mesh_quantization'],
+            extensionsRequired: ['KHR_mesh_quantization'],
             buffers: [{byteLength: bin.byteLength}],
-            bufferViews: [{buffer: 0, byteOffset: 0, byteLength: bin.byteLength, byteStride: 6}],
-            accessors: [{bufferView: 0, componentType: 5123, normalized: true, count: 4, type: 'VEC3'}],
+            bufferViews: [{buffer: 0, byteOffset: 0, byteLength: bin.byteLength, byteStride: 8}],
+            accessors: [{bufferView: 0, componentType: 5123, normalized: true, count: 4, type: 'VEC3', min: [0, 0, 0], max: [65535, 65535, 0]}],
             meshes: [{primitives: [{attributes: {POSITION: 0}, mode: 5}]}],
             nodes: [
                 {children: [1], translation: [10, 0, 0]},
@@ -110,6 +113,51 @@ describe('GLB reader', () => {
         expect(geo.positions[3]).toBeCloseTo(10)
         expect(geo.positions[4]).toBeCloseTo(2)
         expect(geo.positions[5]).toBeCloseTo(0)
+    })
+
+    it('applies sparse substitutions to indices, including a sparse-only accessor', () => {
+        // Three vertices; dense indices [0, 0, 0] that sparse entries turn into [0, 1, 2].
+        const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+        const dense = new Uint16Array([0, 0, 0, 0]) // 3 indices + padding
+        const sparseIdx = new Uint16Array([1, 2])
+        const sparseVal = new Uint16Array([1, 2])
+        const bin = new Uint8Array(36 + 8 + 4 + 4)
+        bin.set(new Uint8Array(pos.buffer), 0)
+        bin.set(new Uint8Array(dense.buffer), 36)
+        bin.set(new Uint8Array(sparseIdx.buffer), 44)
+        bin.set(new Uint8Array(sparseVal.buffer), 48)
+        const sparse = {count: 2, indices: {bufferView: 2, componentType: 5123}, values: {bufferView: 3}}
+        const json = (indices: object) => ({
+            asset: {version: '2.0'},
+            buffers: [{byteLength: bin.byteLength}],
+            bufferViews: [
+                {buffer: 0, byteOffset: 0, byteLength: 36},
+                {buffer: 0, byteOffset: 36, byteLength: 6},
+                {buffer: 0, byteOffset: 44, byteLength: 4},
+                {buffer: 0, byteOffset: 48, byteLength: 4},
+            ],
+            accessors: [{bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'}, indices],
+            meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1}]}],
+        })
+        const withBase = parseGlb(glb(json({bufferView: 1, componentType: 5123, count: 3, type: 'SCALAR', sparse}), bin))
+        expect(Array.from(withBase.indices)).toEqual([0, 1, 2])
+        const sparseOnly = parseGlb(glb(json({componentType: 5123, count: 3, type: 'SCALAR', sparse}), bin))
+        expect(Array.from(sparseOnly.indices)).toEqual([0, 1, 2])
+    })
+
+    it('rejects a node graph that reuses a node instead of expanding it', () => {
+        const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
+        const bin = new Uint8Array(pos.buffer)
+        const json = {
+            asset: {version: '2.0'},
+            buffers: [{byteLength: bin.byteLength}],
+            bufferViews: [{buffer: 0, byteLength: bin.byteLength}],
+            accessors: [{bufferView: 0, componentType: 5126, count: 3, type: 'VEC3'}],
+            meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+            nodes: [{mesh: 0, children: [0, 0]}],
+            scenes: [{nodes: [0]}],
+        }
+        expect(() => parseGlb(glb(json, bin))).toThrow(MeshParseError)
     })
 
     it('rejects compressed models with a clear error', () => {

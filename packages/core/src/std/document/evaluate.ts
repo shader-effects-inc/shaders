@@ -94,7 +94,7 @@ export function evaluateComponentIR(ir: ComponentIR): GpuShaderDefinition {
         if ('$prop' in v) return p(String(v.$prop))
         if ('$value' in v) {
             const name = String(v.$value)
-            if (!(name in VALUES)) throw new ComponentIRError(`${path}: '${name}' is not a value a component may use`)
+            if (!Object.hasOwn(VALUES, name)) throw new ComponentIRError(`${path}: '${name}' is not a value a component may use`)
             return VALUES[name]
         }
         if ('$lib' in v) {

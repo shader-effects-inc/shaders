@@ -52,11 +52,37 @@ export class WgslSourceError extends Error {
     }
 }
 
-/** Replace comments with spaces, keeping every newline so line numbers stay true. */
+/**
+ * Replace comments with spaces, keeping every newline (and so every offset and line number) true.
+ * WGSL block comments nest (an inner block comment does not end the outer one), and a block
+ * comment opener inside a line comment opens nothing.
+ */
 export function blankComments(source: string): string {
-    return source
-        .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-        .replace(/\/\/[^\n]*/g, (m) => ' '.repeat(m.length))
+    let out = ''
+    let depth = 0
+    let i = 0
+    while (i < source.length) {
+        const two = source.slice(i, i + 2)
+        if (depth === 0 && two === '//') {
+            const end = source.indexOf('\n', i)
+            const stop = end < 0 ? source.length : end
+            out += ' '.repeat(stop - i)
+            i = stop
+        } else if (two === '/*') {
+            depth++
+            out += '  '
+            i += 2
+        } else if (depth > 0 && two === '*/') {
+            depth--
+            out += '  '
+            i += 2
+        } else {
+            const ch = source[i]!
+            out += depth > 0 && ch !== '\n' ? ' ' : ch
+            i++
+        }
+    }
+    return out
 }
 
 function lineAt(source: string, index: number): number {
@@ -201,14 +227,14 @@ export function parseWgslDecls(source: string): WgslDecls {
 
 // ── Types ───────────────────────────────────────────────────────────────────────────────
 
-const SCALARS: Record<string, unknown> = {
+const SCALARS = new Map<string, unknown>(Object.entries({
     f32: d.f32, i32: d.i32, u32: d.u32, bool: d.bool, f16: d.f16,
     vec2f: d.vec2f, vec3f: d.vec3f, vec4f: d.vec4f,
     vec2i: d.vec2i, vec3i: d.vec3i, vec4i: d.vec4i,
     vec2u: d.vec2u, vec3u: d.vec3u, vec4u: d.vec4u,
     vec2h: d.vec2h, vec3h: d.vec3h, vec4h: d.vec4h,
     mat2x2f: d.mat2x2f, mat3x3f: d.mat3x3f, mat4x4f: d.mat4x4f,
-}
+}))
 
 const GENERIC_VEC: Record<string, Record<string, string>> = {
     vec2: {f32: 'vec2f', i32: 'vec2i', u32: 'vec2u', f16: 'vec2h'},
@@ -224,13 +250,15 @@ const GENERIC_VEC: Record<string, Record<string, string>> = {
  */
 export function schemaForWgslType(type: string, structs: ReadonlyMap<string, unknown> = new Map()): unknown {
     const t = type.replace(/\s+/g, '')
-    if (SCALARS[t]) return SCALARS[t]
+    const scalar = SCALARS.get(t)
+    if (scalar) return scalar
     const generic = t.match(/^(vec[234])<(f32|i32|u32|f16)>$/)
-    if (generic) return SCALARS[GENERIC_VEC[generic[1]][generic[2]]]
+    if (generic) return SCALARS.get(GENERIC_VEC[generic[1]!]![generic[2]!]!)
     const mat = t.match(/^mat([234])x([234])<f32>$/)
-    if (mat && mat[1] === mat[2]) return SCALARS[`mat${mat[1]}x${mat[2]}f`]
-    const arr = t.match(/^array<(.+),(\d+)u?>$/)
-    if (arr) return d.arrayOf(schemaForWgslType(arr[1], structs) as never, Number(arr[2]))
+    if (mat && mat[1] === mat[2]) return SCALARS.get(`mat${mat[1]}x${mat[2]}f`)
+    // The length is a WGSL integer literal: decimal or hex, optionally suffixed `i` or `u`.
+    const arr = t.match(/^array<(.+),(0[xX][0-9a-fA-F]+|[1-9][0-9]*)[iu]?>$/)
+    if (arr) return d.arrayOf(schemaForWgslType(arr[1]!, structs) as never, Number(arr[2]))
     const named = structs.get(t)
     if (named) return named
     throw new Error(`wgsl: the type '${type}' cannot be passed to or returned from a helper function`)
@@ -257,31 +285,72 @@ export function structSchemas(decls: readonly WgslStructDecl[], known: ReadonlyM
     return out
 }
 
-/** Every identifier in a block of WGSL (comments ignored, member accesses excluded). */
-export function identifiersIn(source: string): Set<string> {
-    const out = new Set<string>()
-    for (const m of blankComments(source).matchAll(/(?<![\w.])[A-Za-z_][A-Za-z0-9_]*/g)) out.add(m[0])
+const IDENTIFIER = /(?<![\w.])[A-Za-z_][A-Za-z0-9_]*/g
+
+/** True when the token before `index` is a `.`, whitespace allowed between (`v . x`). */
+function isMemberAt(text: string, index: number): boolean {
+    let i = index - 1
+    while (i >= 0 && /\s/.test(text[i]!)) i--
+    return i >= 0 && text[i] === '.'
+}
+
+/** Each bare identifier in already-blanked text, with its offset (member names excluded). */
+function identifierTokens(text: string): {name: string; index: number}[] {
+    const out: {name: string; index: number}[] = []
+    for (const m of text.matchAll(IDENTIFIER)) {
+        const index = m.index ?? 0
+        if (!isMemberAt(text, index)) out.push({name: m[0], index})
+    }
     return out
 }
 
-/** Replace every bare use of `name` (not a member access, not part of a longer word). */
-export function replaceIdentifier(source: string, name: string, replacement: string): string {
-    return source.replace(new RegExp(`(?<![\\w.])${name}(?![\\w])`, 'g'), replacement)
+/** Every identifier in a block of WGSL (comments ignored, member accesses excluded). */
+export function identifiersIn(source: string): Set<string> {
+    return new Set(identifierTokens(blankComments(source)).map((t) => t.name))
 }
 
-/** Insert `extra` as trailing arguments to every call of `name(` in `text`. */
+/** Every name a block calls (`name(`), member accesses excluded. Includes type constructors. */
+export function callsIn(source: string): Set<string> {
+    const text = blankComments(source)
+    const out = new Set<string>()
+    for (const t of identifierTokens(text)) {
+        if (/^\s*\(/.test(text.slice(t.index + t.name.length))) out.add(t.name)
+    }
+    return out
+}
+
+/** Replace text at each offset (each `length` long) with `replacement`, offsets into `source`. */
+function spliceAt(source: string, at: readonly {index: number; length: number; replacement: string}[]): string {
+    let out = source
+    for (const s of [...at].sort((a, b) => b.index - a.index)) {
+        out = out.slice(0, s.index) + s.replacement + out.slice(s.index + s.length)
+    }
+    return out
+}
+
+/** Replace every bare use of `name` (not a member access, not part of a longer word, not in a comment). */
+export function replaceIdentifier(source: string, name: string, replacement: string): string {
+    const hits = identifierTokens(blankComments(source)).filter((t) => t.name === name)
+    return spliceAt(source, hits.map((t) => ({index: t.index, length: name.length, replacement})))
+}
+
+/**
+ * Insert `extra` as trailing arguments to every call of `name(` in `text`. Nested calls
+ * (`f(f(1))`) each get their own; parentheses in comments are ignored.
+ */
 export function appendCallArgs(text: string, name: string, extra: readonly string[]): string {
     if (extra.length === 0) return text
-    const re = new RegExp(`(?<![\\w.])${name.replace('.', '\\.')}\\s*\\(`, 'g')
-    let out = ''
-    let last = 0
-    for (const m of text.matchAll(re)) {
-        const open = (m.index ?? 0) + m[0].length - 1
+    const blank = blankComments(text)
+    const inserts: {index: number; length: number; replacement: string}[] = []
+    for (const t of identifierTokens(blank)) {
+        if (t.name !== name) continue
+        const open = blank.slice(t.index + name.length).search(/\S/) + t.index + name.length
+        if (blank[open] !== '(') continue
         let depth = 0
         let close = -1
-        for (let i = open; i < text.length; i++) {
-            if (text[i] === '(') depth++
-            else if (text[i] === ')') {
+        for (let i = open; i < blank.length; i++) {
+            if (blank[i] === '(') depth++
+            else if (blank[i] === ')') {
                 depth--
                 if (depth === 0) {
                     close = i
@@ -290,36 +359,114 @@ export function appendCallArgs(text: string, name: string, extra: readonly strin
             }
         }
         if (close < 0) continue
-        const inner = text.slice(open + 1, close).trim()
-        out += text.slice(last, close) + (inner ? ', ' : '') + extra.join(', ')
-        last = close
+        const inner = blank.slice(open + 1, close).trim()
+        inserts.push({index: close, length: 0, replacement: (inner ? ', ' : '') + extra.join(', ')})
     }
-    return out + text.slice(last)
+    return spliceAt(text, inserts)
 }
 
 /** Names a body declares itself (`let x`, `var y`, `const z`, `for (var i …)`), comments ignored. */
 export function localsIn(body: string): Set<string> {
     const out = new Set<string>()
-    for (const m of blankComments(body).matchAll(/\b(?:let|var|const)\s+([A-Za-z_][A-Za-z0-9_]*)/g)) out.add(m[1])
+    for (const m of blankComments(body).matchAll(DECLARATION_G)) out.add(m[1]!)
     return out
 }
 
-/** Names a body declares at its own top level (outside every `{}` block): the ones that would clash
- *  with a parameter of the same name. A declaration inside a loop or branch shadows legally. */
+/** `let x`, `var y`, `var<function> z`, `const k`: group 1 is the declared name. */
+const DECLARATION = /\b(?:let|var|const)\b\s*(?:<[^>]*>)?\s*([A-Za-z_][A-Za-z0-9_]*)/y
+const DECLARATION_G = new RegExp(DECLARATION.source, 'g')
+
+/**
+ * Names a body declares at its own top level (outside every `{}` block and every `for (…)`
+ * header): the ones that would clash with a parameter of the same name. A declaration inside a
+ * loop, a branch or a loop header shadows legally.
+ */
 export function topLevelLocalsIn(body: string): Set<string> {
     const text = blankComments(body)
     const out = new Set<string>()
-    let depth = 0
-    const decl = /\b(?:let|var|const)\s+([A-Za-z_][A-Za-z0-9_]*)/y
+    let braces = 0
+    let parens = 0
     for (let i = 0; i < text.length; i++) {
         const ch = text[i]
-        if (ch === '{') depth++
-        else if (ch === '}') depth = Math.max(0, depth - 1)
-        else if (depth === 0 && /[lvc]/.test(ch!) && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]!))) {
-            decl.lastIndex = i
-            const m = decl.exec(text)
+        if (ch === '{') braces++
+        else if (ch === '}') braces = Math.max(0, braces - 1)
+        else if (ch === '(') parens++
+        else if (ch === ')') parens = Math.max(0, parens - 1)
+        else if (braces === 0 && parens === 0 && /[lvc]/.test(ch!) && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]!))) {
+            DECLARATION.lastIndex = i
+            const m = DECLARATION.exec(text)
             if (m) out.add(m[1]!)
         }
     }
     return out
+}
+
+/**
+ * Each identifier a block reads that no declaration in scope at that point owns: the names it
+ * takes from outside (a prop, a built-in, a module constant). `bound` are names already in scope
+ * for the whole block (a function's parameters). Scopes follow WGSL: a declaration owns its name
+ * from the end of its statement to the end of the enclosing `{}` block, and a `for (…)` header's
+ * declaration to the end of the loop body. Offsets index into `source`.
+ */
+export function freeIdentifierRefs(source: string, bound: Iterable<string> = []): {name: string; index: number}[] {
+    const text = blankComments(source)
+    const out: {name: string; index: number}[] = []
+    // Each scope: its names, and whether it is a `for` header scope (closed with its loop body).
+    const scopes: {names: Set<string>; forHeader: boolean}[] = [{names: new Set(bound), forHeader: false}]
+    const owned = (name: string) => scopes.some((s) => s.names.has(name))
+    let pending: string[] = []
+    let forNext = false
+    let forParen = -1
+    let parens = 0
+    const tokens = /[A-Za-z_][A-Za-z0-9_]*|[{}();]/g
+    for (let m = tokens.exec(text); m; m = tokens.exec(text)) {
+        const tok = m[0]
+        const index = m.index
+        if (tok === '{') {
+            scopes.push({names: new Set(), forHeader: false})
+        } else if (tok === '}') {
+            if (scopes.length > 1) scopes.pop()
+            while (scopes.length > 1 && scopes[scopes.length - 1]!.forHeader) scopes.pop()
+        } else if (tok === '(') {
+            parens++
+            if (forNext) {
+                scopes.push({names: new Set(), forHeader: true})
+                forParen = parens
+                forNext = false
+            }
+        } else if (tok === ')') {
+            if (parens === forParen) {
+                for (const n of pending) scopes[scopes.length - 1]!.names.add(n)
+                pending = []
+                forParen = -1
+            }
+            parens = Math.max(0, parens - 1)
+        } else if (tok === ';') {
+            for (const n of pending) scopes[scopes.length - 1]!.names.add(n)
+            pending = []
+        } else if (tok === 'for') {
+            forNext = true
+        } else if (tok === 'let' || tok === 'var' || tok === 'const') {
+            if (index > 0 && /[\w.]/.test(text[index - 1]!)) continue
+            DECLARATION.lastIndex = index
+            const d = DECLARATION.exec(text)
+            if (!d) continue
+            pending.push(d[1]!)
+            tokens.lastIndex = index + d[0].length
+        } else if (!(index > 0 && /[\w.]/.test(text[index - 1]!)) && !isMemberAt(text, index) && !owned(tok)) {
+            out.push({name: tok, index})
+        }
+    }
+    return out
+}
+
+/** The names `freeIdentifierRefs` finds, as a set. */
+export function freeIdentifiersIn(source: string, bound: Iterable<string> = []): Set<string> {
+    return new Set(freeIdentifierRefs(source, bound).map((r) => r.name))
+}
+
+/** Replace each free use of a name in `values` (see `freeIdentifierRefs`) with its value. */
+export function replaceFreeIdentifiers(source: string, values: ReadonlyMap<string, string>, bound: Iterable<string> = []): string {
+    const hits = freeIdentifierRefs(source, bound).filter((r) => values.has(r.name))
+    return spliceAt(source, hits.map((r) => ({index: r.index, length: r.name.length, replacement: values.get(r.name)!})))
 }

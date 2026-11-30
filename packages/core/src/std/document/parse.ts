@@ -114,8 +114,15 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
     const consts = new Map<string, IRValue>()
     const constOrder: string[] = []
     let definition: {[key: string]: IRValue} | null = null
-    let exportName = ''
     let definitionNode: TS.Node | null = null
+    /** The const the definition is declared as (`const Halo = defineShader(…)`), if any. */
+    let definitionBinding: string | null = null
+    /** The names the module exports the definition under (`default` included). */
+    const definitionExports: string[] = []
+    /** Every name the module exports, so one is never exported twice. */
+    const exportedNames = new Set<string>()
+    /** `export {a as b}` clauses, resolved once every const is known (they may precede the const). */
+    const localExports: {local: string; exported: string; node: TS.Node}[] = []
 
     const unwrap = (e: TS.Expression): TS.Expression => {
         let x = e
@@ -129,6 +136,15 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
         if (ts.isPropertyAccessExpression(x) && ts.isIdentifier(x.expression) && ts.isIdentifier(x.name)) return `${x.expression.text}.${x.name.text}`
         return null
     }
+
+    /** The std word a plain local name was imported as (so an aliased `defineShader` still counts). */
+    const importedWord = (local: string | null): string | null => {
+        const imp = local === null ? undefined : imported.get(local)
+        return imp?.kind === 'word' ? imp.name : null
+    }
+
+    const isDefineCall = (e: TS.Expression): e is TS.CallExpression =>
+        ts.isCallExpression(e) && importedWord(calleeName(e.expression)) === 'defineShader'
 
     const foldNumber = (e: TS.Expression): number | null => {
         const x = unwrap(e)
@@ -191,8 +207,9 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
             for (const el of e.elements) {
                 if (ts.isSpreadElement(el)) {
                     const v = value(el.expression)
-                    if (!Array.isArray(v)) throw new Refusal('only an array can be spread into an array', el)
-                    out.push(...v)
+                    const resolved = isConstRef(v) ? consts.get((v as {$const: string}).$const) : v
+                    if (!Array.isArray(resolved)) throw new Refusal('only an array can be spread into an array', el)
+                    out.push(...resolved)
                 } else {
                     out.push(value(el))
                 }
@@ -222,7 +239,7 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
             return out
         }
         if (ts.isTaggedTemplateExpression(e)) {
-            if (calleeName(e.tag) !== 'wgsl' || imported.get('wgsl')?.kind !== 'word') {
+            if (importedWord(calleeName(e.tag)) !== 'wgsl') {
                 throw new Refusal('the only tagged template allowed is wgsl`…` (imported from shaders/std)', e.tag)
             }
             return {$wgsl: templateText(e.template), line: at(e.template).line}
@@ -268,81 +285,136 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
         throw new Refusal(`this kind of expression (${ts.SyntaxKind[e.kind]}) is not allowed in a component file`, e)
     }
 
-    for (const st of file.statements) {
+    /** Run one statement's checks; a refusal is recorded and the walk goes on. */
+    const walk = (body: () => void) => {
         try {
-            if (ts.isImportDeclaration(st)) {
-                const from = (st.moduleSpecifier as TS.StringLiteral).text
-                if (st.importClause?.isTypeOnly) continue
-                if (!ALLOWED_MODULES.has(from)) throw new Refusal(`imports may only come from shaders/std or shaders/std/wgsl (not '${from}')`, st.moduleSpecifier)
-                const clause = st.importClause
-                if (!clause) continue
-                if (clause.name) throw new Refusal('use named imports: import {defineShader, wgsl} from \'shaders/std\'', clause.name)
-                const bindings = clause.namedBindings
-                if (!bindings) continue
-                if (ts.isNamespaceImport(bindings)) throw new Refusal('use named imports, not import * as', bindings)
-                for (const el of bindings.elements) {
-                    if (el.isTypeOnly) continue
-                    const original = (el.propertyName ?? el.name).text
-                    const local = el.name.text
-                    if (from === 'shaders/std/wgsl') {
-                        if (!LIBRARY_NAMES.has(original)) throw new Refusal(`'${original}' is not in the WGSL library`, el)
-                        imported.set(local, {kind: 'lib', name: original})
-                    } else if (NAMESPACES.has(original)) {
-                        imported.set(local, {kind: 'namespace', name: original})
-                    } else if (CALLABLE_WORDS.has(original)) {
-                        imported.set(local, {kind: 'word', name: original})
-                    } else if (VALUE_WORDS.has(original)) {
-                        imported.set(local, {kind: 'value', name: original})
-                    } else {
-                        throw new Refusal(`'${original}' cannot be used in a component file (not a std word a component may call)`, el)
-                    }
-                }
-                continue
-            }
-            if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) continue
-            if (ts.isEmptyStatement(st)) continue
-            if (ts.isVariableStatement(st)) {
-                if (!(st.declarationList.flags & ts.NodeFlags.Const)) throw new Refusal('use const (a component file has no let or var)', st)
-                const exported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
-                for (const decl of st.declarationList.declarations) {
-                    if (!ts.isIdentifier(decl.name)) throw new Refusal('destructuring is not allowed; declare one name per const', decl.name)
-                    if (!decl.initializer) throw new Refusal('a const needs a value', decl)
-                    const init = unwrap(decl.initializer)
-                    if (ts.isCallExpression(init) && calleeName(init.expression) === 'defineShader') {
-                        claimDefinition(init, exported ? decl.name.text : null, decl)
-                        continue
-                    }
-                    if (consts.has(decl.name.text) || imported.has(decl.name.text)) throw new Refusal(`'${decl.name.text}' is already declared`, decl.name)
-                    consts.set(decl.name.text, value(decl.initializer))
-                    constOrder.push(decl.name.text)
-                }
-                continue
-            }
-            if (ts.isExportAssignment(st)) {
-                const init = unwrap(st.expression)
-                if (ts.isCallExpression(init) && calleeName(init.expression) === 'defineShader') {
-                    claimDefinition(init, 'default', st)
-                    continue
-                }
-                if (ts.isIdentifier(init) && exportName && exportName !== 'default') {
-                    // `export default Halo` after `export const Halo = defineShader(…)`.
-                    continue
-                }
-                throw new Refusal('export default must be the defineShader({...}) call', st)
-            }
-            if (ts.isExportDeclaration(st)) {
-                // `export {Halo}` re-exporting the definition const: allowed, changes nothing.
-                continue
-            }
-            throw new Refusal(`a component file holds imports, consts and one defineShader call (found ${ts.SyntaxKind[st.kind]})`, st)
+            body()
         } catch (e) {
             if (e instanceof Refusal) refuse(e.node, e.message)
             else throw e
         }
     }
 
-    function claimDefinition(call: TS.CallExpression, name: string | null, node: TS.Node) {
-        if (imported.get('defineShader')?.kind !== 'word') throw new Refusal('import defineShader from shaders/std', call.expression)
+    // Imports first: like the module itself, a name is usable wherever its import sits.
+    for (const st of file.statements) {
+        if (!ts.isImportDeclaration(st)) continue
+        walk(() => {
+            const from = (st.moduleSpecifier as TS.StringLiteral).text
+            if (st.importClause?.isTypeOnly) return
+            if (!ALLOWED_MODULES.has(from)) throw new Refusal(`imports may only come from shaders/std or shaders/std/wgsl (not '${from}')`, st.moduleSpecifier)
+            const clause = st.importClause
+            if (!clause) return
+            if (clause.name) throw new Refusal('use named imports: import {defineShader, wgsl} from \'shaders/std\'', clause.name)
+            const bindings = clause.namedBindings
+            if (!bindings) return
+            if (ts.isNamespaceImport(bindings)) throw new Refusal('use named imports, not import * as', bindings)
+            for (const el of bindings.elements) {
+                if (el.isTypeOnly) continue
+                const original = (el.propertyName ?? el.name).text
+                const local = el.name.text
+                if (from === 'shaders/std/wgsl') {
+                    if (!LIBRARY_NAMES.has(original)) throw new Refusal(`'${original}' is not in the WGSL library`, el)
+                    imported.set(local, {kind: 'lib', name: original})
+                } else if (NAMESPACES.has(original)) {
+                    imported.set(local, {kind: 'namespace', name: original})
+                } else if (CALLABLE_WORDS.has(original)) {
+                    imported.set(local, {kind: 'word', name: original})
+                } else if (VALUE_WORDS.has(original)) {
+                    imported.set(local, {kind: 'value', name: original})
+                } else {
+                    throw new Refusal(`'${original}' cannot be used in a component file (not a std word a component may call)`, el)
+                }
+            }
+        })
+    }
+
+    const isExported = (st: TS.Statement): boolean =>
+        (ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
+
+    const exportAs = (exported: string, node: TS.Node) => {
+        if (exportedNames.has(exported)) throw new Refusal(`'${exported}' is exported twice`, node)
+        exportedNames.add(exported)
+    }
+
+    for (const st of file.statements) {
+        if (ts.isImportDeclaration(st)) continue
+        walk(() => {
+            if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) return
+            if (ts.isEmptyStatement(st)) return
+            if (ts.isVariableStatement(st)) {
+                if (!(st.declarationList.flags & ts.NodeFlags.Const)) throw new Refusal('use const (a component file has no let or var)', st)
+                const exported = isExported(st)
+                for (const decl of st.declarationList.declarations) {
+                    if (!ts.isIdentifier(decl.name)) throw new Refusal('destructuring is not allowed; declare one name per const', decl.name)
+                    if (!decl.initializer) throw new Refusal('a const needs a value', decl)
+                    const name = decl.name.text
+                    if (consts.has(name) || imported.has(name) || name === definitionBinding) throw new Refusal(`'${name}' is already declared`, decl.name)
+                    const init = unwrap(decl.initializer)
+                    if (exported) exportAs(name, decl.name)
+                    if (isDefineCall(init)) {
+                        claimDefinition(init, decl)
+                        definitionBinding = name
+                        if (exported) definitionExports.push(name)
+                        continue
+                    }
+                    consts.set(name, value(decl.initializer))
+                    constOrder.push(name)
+                }
+                return
+            }
+            if (ts.isExportAssignment(st)) {
+                if (st.isExportEquals) throw new Refusal('use export default, not export =', st)
+                exportAs('default', st)
+                const init = unwrap(st.expression)
+                if (isDefineCall(init)) {
+                    claimDefinition(init, st)
+                    definitionExports.push('default')
+                    return
+                }
+                // `export default Halo` evaluates Halo here, so the definition must be declared above.
+                if (ts.isIdentifier(init) && definitionBinding !== null && init.text === definitionBinding) {
+                    definitionExports.push('default')
+                    return
+                }
+                if (ts.isCallExpression(init) && calleeName(init.expression) === 'defineShader') {
+                    const imp = imported.get('defineShader')
+                    throw new Refusal(imp ? `defineShader here is '${imp.name}' (imported under that name): import the real defineShader from shaders/std` : 'import defineShader from shaders/std', init.expression)
+                }
+                throw new Refusal('export default must be the component: the defineShader({...}) call, or the const declared above holding it', st)
+            }
+            if (ts.isExportDeclaration(st)) {
+                if (st.isTypeOnly) return
+                if (st.moduleSpecifier) {
+                    // A re-export stays in the file the app receives, so it may only reach the std modules.
+                    const from = (st.moduleSpecifier as TS.StringLiteral).text
+                    if (!ALLOWED_MODULES.has(from)) throw new Refusal(`re-exports may only come from shaders/std or shaders/std/wgsl (not '${from}')`, st.moduleSpecifier)
+                    if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+                        for (const el of st.exportClause.elements) if (!el.isTypeOnly) exportAs(el.name.text, el)
+                    } else if (st.exportClause) {
+                        exportAs(st.exportClause.name.text, st.exportClause)
+                    }
+                    return
+                }
+                if (!st.exportClause || !ts.isNamedExports(st.exportClause)) throw new Refusal('export the component by name: export {Halo}', st)
+                for (const el of st.exportClause.elements) {
+                    if (el.isTypeOnly) continue
+                    exportAs(el.name.text, el)
+                    localExports.push({local: (el.propertyName ?? el.name).text, exported: el.name.text, node: el})
+                }
+                return
+            }
+            throw new Refusal(`a component file holds imports, consts and one defineShader call (found ${ts.SyntaxKind[st.kind]})`, st)
+        })
+    }
+
+    // `export {Halo}` / `export {Halo as default}` name the definition; `export {stops}` a const.
+    for (const {local, exported, node} of localExports) {
+        if (definitionBinding !== null && local === definitionBinding) definitionExports.push(exported)
+        else if (exported === 'default') refuse(node, 'export default must be the component: the defineShader({...}) call, or the const holding it')
+        else if (!consts.has(local)) refuse(node, `'${local}' is not declared in this file`)
+    }
+
+    function claimDefinition(call: TS.CallExpression, node: TS.Node) {
         if (definitionNode) throw new Refusal('a file defines exactly one component', node)
         definitionNode = node
         const arg = call.arguments[0]
@@ -350,13 +422,15 @@ export function parseComponentSource(source: string, ts: typeof TS, fileName = '
         const v = value(arg)
         if (!v || typeof v !== 'object' || Array.isArray(v) || isEncoded(v)) throw new Refusal('defineShader takes an object literal', arg)
         definition = v as {[key: string]: IRValue}
-        exportName = name ?? 'default'
     }
 
     if (!errors.length && !definition) {
         errors.push({line: 1, column: 1, message: 'no component: export default defineShader({...})'})
     }
     if (errors.length) return {ok: false, errors}
+    // A named export when there is one, else the default; an unexported const keeps its own name
+    // (the exporter adds the export).
+    const exportName = definitionExports.find((name) => name !== 'default') ?? (definitionExports.length ? 'default' : definitionBinding!)
     const def = definition as unknown as {[key: string]: IRValue}
     if (typeof def.name !== 'string' || !def.name) {
         return {ok: false, errors: [{...at(definitionNode!), message: 'the definition needs a name: \'MyComponent\''}]}
@@ -401,7 +475,7 @@ function isEncoded(v: IRValue): boolean {
 
 /** How `componentSourceForExport` rewrites a file. */
 export interface ComponentExportOptions {
-    /** The named export the generated shader imports the component as. */
+    /** The named export the generated shader imports the component as. A valid binding name. */
     identifier: string
     /** The `name` the component registers under in the exported app. */
     name: string
@@ -409,60 +483,142 @@ export interface ComponentExportOptions {
     header?: string[]
 }
 
+/** Words a module cannot bind a name to (reserved words, strict-mode and module restrictions included). */
+const RESERVED_BINDINGS: ReadonlySet<string> = /* @__PURE__ */ new Set([
+    'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else',
+    'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new',
+    'null', 'return', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with',
+    'yield', 'let', 'static', 'implements', 'interface', 'package', 'private', 'protected', 'public',
+    'arguments', 'eval', 'undefined', 'NaN', 'Infinity',
+])
+
+/** True when `name` can be declared and exported as a const in a module (`Halo`, not `class` or `1x`). */
+export function isBindingName(name: string): boolean {
+    return /^[A-Za-z_$][\w$]*$/.test(name) && !RESERVED_BINDINGS.has(name)
+}
+
 /**
  * A parsed component file ready to drop into an app: its `name` replaced, its definition exported
  * under `identifier` (alongside any export it already had), header comments on top. Everything
  * else is the file exactly as written. Returns null when the file holds no definition to rewrite
- * (run `parseComponentSource` first).
+ * (run `parseComponentSource` first); throws when `identifier` is not a binding name, or the file
+ * already exports that name as something other than the component.
  */
 export function componentSourceForExport(source: string, ts: typeof TS, options: ComponentExportOptions): string | null {
+    const {identifier} = options
+    if (!isBindingName(identifier)) throw new Error(`componentSourceForExport: "${identifier}" is not a valid binding name`)
     const file = ts.createSourceFile('component.ts', source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS)
     const strip = (e: TS.Expression): TS.Expression => {
         let x = e
         while (ts.isAsExpression(x) || ts.isSatisfiesExpression(x) || ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x)) x = x.expression
         return x
     }
+
+    /** Every top-level value name the module binds, and the local names `defineShader` is imported as. */
+    const locals = new Set<string>()
+    const defineNames = new Set<string>()
+    for (const st of file.statements) {
+        if (!ts.isImportDeclaration(st) || !st.importClause) continue
+        const clause = st.importClause
+        if (clause.name) locals.add(clause.name.text)
+        const bindings = clause.namedBindings
+        if (!bindings) continue
+        if (ts.isNamespaceImport(bindings)) {
+            locals.add(bindings.name.text)
+            continue
+        }
+        for (const el of bindings.elements) {
+            locals.add(el.name.text)
+            const fromStd = (st.moduleSpecifier as TS.StringLiteral).text === 'shaders/std'
+            if (fromStd && !clause.isTypeOnly && !el.isTypeOnly && (el.propertyName ?? el.name).text === 'defineShader') defineNames.add(el.name.text)
+        }
+    }
     const isDefine = (e: TS.Expression | undefined): e is TS.CallExpression => {
         const x = e && strip(e)
-        return !!x && ts.isCallExpression(x) && ts.isIdentifier(x.expression) && x.expression.text === 'defineShader'
+        return !!x && ts.isCallExpression(x) && ts.isIdentifier(x.expression) && defineNames.has(x.expression.text)
     }
 
-    const edits: {start: number; end: number; text: string}[] = []
     let call: TS.CallExpression | null = null
     let constName: string | null = null
-    const exported = new Set<string>()
+    let defaultExport: TS.ExportAssignment | null = null
+    /** Exported name → the local it refers to (null for a re-export or an expression). */
+    const exports = new Map<string, string | null>()
     for (const st of file.statements) {
         if (ts.isVariableStatement(st)) {
-            const isExported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
+            const exported = st.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false
             for (const decl of st.declarationList.declarations) {
                 if (!ts.isIdentifier(decl.name)) continue
-                if (isExported) exported.add(decl.name.text)
+                locals.add(decl.name.text)
+                if (exported) exports.set(decl.name.text, decl.name.text)
                 if (isDefine(decl.initializer)) {
                     call = strip(decl.initializer) as TS.CallExpression
                     constName = decl.name.text
                 }
             }
-        } else if (ts.isExportAssignment(st) && isDefine(st.expression)) {
-            call = strip(st.expression) as TS.CallExpression
-            // `export default defineShader(…)` becomes `export const <identifier> = defineShader(…)`
-            // plus `export default <identifier>`, so both import styles keep working.
-            edits.push({start: st.getStart(file), end: st.expression.getStart(file), text: `export const ${options.identifier} = `})
-            edits.push({start: st.getEnd(), end: st.getEnd(), text: `\nexport default ${options.identifier}`})
-        } else if (ts.isExportDeclaration(st) && st.exportClause && ts.isNamedExports(st.exportClause)) {
-            for (const el of st.exportClause.elements) exported.add(el.name.text)
+        } else if (ts.isExportAssignment(st)) {
+            const x = strip(st.expression)
+            exports.set('default', ts.isIdentifier(x) ? x.text : null)
+            if (isDefine(st.expression)) {
+                call = x as TS.CallExpression
+                defaultExport = st
+            }
+        } else if (ts.isExportDeclaration(st) && st.exportClause) {
+            if (ts.isNamedExports(st.exportClause)) {
+                for (const el of st.exportClause.elements) exports.set(el.name.text, st.moduleSpecifier ? null : (el.propertyName ?? el.name).text)
+            } else {
+                exports.set(st.exportClause.name.text, null)
+            }
         }
     }
     if (!call) return null
     const arg = call.arguments[0] && strip(call.arguments[0])
     if (!arg || !ts.isObjectLiteralExpression(arg)) return null
-    const nameProp = arg.properties.find((pr): pr is TS.PropertyAssignment =>
-        ts.isPropertyAssignment(pr) && (ts.isIdentifier(pr.name) || ts.isStringLiteral(pr.name)) && pr.name.text === 'name')
-    if (!nameProp) return null
-    edits.push({start: nameProp.initializer.getStart(file), end: nameProp.initializer.getEnd(), text: JSON.stringify(options.name)})
-    if (constName && !exported.has(options.identifier)) {
+
+    const edits: {start: number; end: number; text: string}[] = []
+
+    // The requested name must be the one that takes effect: the last `name` or spread sets it.
+    const properties = arg.properties
+    const isName = (pr: TS.ObjectLiteralElementLike): boolean =>
+        (ts.isPropertyAssignment(pr) && (ts.isIdentifier(pr.name) || ts.isStringLiteral(pr.name)) && pr.name.text === 'name')
+        || (ts.isShorthandPropertyAssignment(pr) && pr.name.text === 'name')
+    const setter = [...properties].reverse().find((pr) => isName(pr) || ts.isSpreadAssignment(pr))
+    if (!setter) return null
+    const nameText = JSON.stringify(options.name)
+    if (ts.isPropertyAssignment(setter)) {
+        edits.push({start: setter.initializer.getStart(file), end: setter.initializer.getEnd(), text: nameText})
+    } else if (ts.isShorthandPropertyAssignment(setter)) {
+        edits.push({start: setter.getStart(file), end: setter.getEnd(), text: `name: ${nameText}`})
+    } else {
+        // A spread sets it: drop the direct names it overrides (each has a later property), set ours last.
+        properties.forEach((pr, i) => {
+            if (isName(pr)) edits.push({start: pr.getStart(file), end: properties[i + 1]!.getStart(file), text: ''})
+        })
+        const tail = properties[properties.length - 1]!
+        edits.push({start: tail.getEnd(), end: tail.getEnd(), text: `, name: ${nameText}`})
+    }
+
+    const conflict = () => new Error(`componentSourceForExport: the file already exports "${identifier}" as something other than the component`)
+    if (constName) {
+        if (exports.has(identifier)) {
+            if (exports.get(identifier) !== constName) throw conflict()
+        } else {
+            edits.push({
+                start: source.length, end: source.length,
+                text: `${source.endsWith('\n') ? '' : '\n'}export {${constName === identifier ? constName : `${constName} as ${identifier}`}}\n`,
+            })
+        }
+    } else if (defaultExport) {
+        // `export default defineShader(…)` becomes a const exported as `identifier` and as the
+        // default, so both import styles keep working. The const takes a fresh name when the
+        // file already binds `identifier` to something else.
+        if (exports.has(identifier)) throw conflict()
+        let local = identifier
+        for (let n = 1; locals.has(local); n++) local = `${identifier}Component${n > 1 ? n : ''}`
+        const terminated = source[defaultExport.getEnd() - 1] === ';'
+        edits.push({start: defaultExport.getStart(file), end: defaultExport.expression.getStart(file), text: local === identifier ? `export const ${identifier} = ` : `const ${local} = `})
         edits.push({
-            start: source.length, end: source.length,
-            text: `${source.endsWith('\n') ? '' : '\n'}export {${constName === options.identifier ? constName : `${constName} as ${options.identifier}`}}\n`,
+            start: defaultExport.getEnd(), end: defaultExport.getEnd(),
+            text: `${terminated ? '' : ';'}\nexport default ${local};${local === identifier ? '' : `\nexport {${local} as ${identifier}};`}`,
         })
     }
 

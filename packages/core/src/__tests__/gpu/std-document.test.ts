@@ -8,7 +8,10 @@ import {tgpu as kitTgpu, d} from '@coreroot/gpu/kit'
 import type {GpuShaderDefinition, GpuFragmentParams, Expr} from '@coreroot/gpu/contract'
 import * as std from '@coreroot/std'
 import * as library from '@coreroot/std/library/index'
-import {parseComponentSource, componentSourceForExport, evaluateComponentIR, defineStoredComponent, sourceHash, type StoredComponent} from '@coreroot/std/document/index'
+import {
+    parseComponentSource, componentSourceForExport, evaluateComponentIR, defineStoredComponent, sourceHash, isStoredComponent,
+    validateShaderEnvelope, validateWgslEnvelope, wgslComponentSource, ComponentIRError, type StoredComponent,
+} from '@coreroot/std/document/index'
 import {buildRegistry, RootContainer} from './_patternHarness'
 
 /**
@@ -147,6 +150,118 @@ export default defineShader({name: 'Folded', props: {k: {default: 1 / 2}}, paint
     it('keeps older envelopes working', () => {
         const def = defineStoredComponent({kind: 'wgsl', name: 'OldOne', props: {}, body: 'return vec4f(uv, 0.0, 1.0);'})
         expect(def.name).toBe('OldOne')
+    })
+})
+
+describe('exports and imports the reader resolves', () => {
+    const HEAD = `import {defineShader as make, wgsl as shaderBody} from 'shaders/std'\n`
+    const BODY = `{name: 'Halo', props: {}, paint: shaderBody\`return vec4f(1.0);\`}`
+    const parse = (source: string) => parseComponentSource(source, ts)
+    const errorsOf = (source: string) => {
+        const r = parse(source)
+        return r.ok ? [] : r.errors.map((e) => e.message)
+    }
+    const exported = (source: string, identifier = 'Halo', name = 'Renamed') => {
+        const out = componentSourceForExport(source, ts, {identifier, name})
+        if (out === null) throw new Error('no output')
+        const reparsed = parse(out)
+        if (!reparsed.ok) throw new Error(reparsed.errors.map((e) => e.message).join('\n'))
+        return {out, ir: reparsed.ir, exports: runModule(out)}
+    }
+
+    it('reads defineShader and wgsl through aliased imports, and not a look-alike', () => {
+        const r = parse(`${HEAD}export default make(${BODY})`)
+        expect(r.ok && r.ir.name).toBe('Halo')
+        expect(exported(`${HEAD}export default make(${BODY})`).exports.default).toBeTruthy()
+        expect(errorsOf(`import {p as defineShader, wgsl} from 'shaders/std'\nexport default defineShader({name: 'X', paint: wgsl\`return vec4f(1.0);\`})`)[0]).toMatch(/defineShader here is 'p'/)
+    })
+
+    it('resolves export default and export {…} to the definition binding', () => {
+        const local = `${HEAD}const Halo = make(${BODY})\n`
+        expect(parse(`${local}export default Halo`)).toMatchObject({ok: true, ir: {exportName: 'default'}})
+        expect(parse(`${local}export {Halo}`)).toMatchObject({ok: true, ir: {exportName: 'Halo'}})
+        expect(parse(`${local}export {Halo as default}`)).toMatchObject({ok: true, ir: {exportName: 'default'}})
+        expect(parse(local)).toMatchObject({ok: true, ir: {exportName: 'Halo'}})
+        expect(errorsOf(`${HEAD}const other = 1\nexport const Halo = make(${BODY})\nexport default other`)[0]).toMatch(/export default must be the component/)
+        expect(errorsOf(`${HEAD}export default Halo\nconst Halo = make(${BODY})`)[0]).toMatch(/export default must be the component/)
+        expect(errorsOf(`${HEAD}export const Halo = make(${BODY})\nexport {Halo}`)[0]).toMatch(/exported twice/)
+    })
+
+    it('applies the module allowlist to re-exports', () => {
+        expect(errorsOf(`${HEAD}export default make(${BODY})\nexport {readFile} from 'node:fs'`)[0]).toMatch(/re-exports may only come from/)
+        expect(errorsOf(`${HEAD}export default make(${BODY})\nexport * from './util'`)[0]).toMatch(/re-exports may only come from/)
+    })
+
+    it('spreads a const array', () => {
+        const r = parse(`${HEAD}const stops = [0, 1]\nexport default make({name: 'S', props: {k: {default: [...stops, 2]}}, paint: shaderBody\`return vec4f(1.0);\`})`)
+        expect(r.ok && (r.ir.definition.props as Record<string, {default: number[]}>).k.default).toEqual([0, 1, 2])
+    })
+
+    it('exports only what resolves to the component', () => {
+        const source = `${HEAD}export const Other = 1\nexport const Comp = make(${BODY})\n`
+        expect(() => componentSourceForExport(source, ts, {identifier: 'Other', name: 'X'})).toThrow(/already exports "Other"/)
+        expect(exported(source, 'Comp').exports.Comp).toMatchObject({name: 'Renamed'})
+        expect(exported(source, 'Fresh').exports.Fresh).toMatchObject({name: 'Renamed'})
+    })
+
+    it('makes the requested name the effective one, through a spread', () => {
+        const spread = exported(`${HEAD}const meta = {name: 'Halo'}\nexport default make({...meta, props: {}, paint: shaderBody\`return vec4f(1.0);\`})`)
+        expect(spread.ir.name).toBe('Renamed')
+        expect((spread.exports.default as GpuShaderDefinition).name).toBe('Renamed')
+        const overridden = exported(`${HEAD}const meta = {name: 'Halo'}\nexport default make({name: 'Old', ...meta, props: {}, paint: shaderBody\`return vec4f(1.0);\`})`)
+        expect(overridden.ir.name).toBe('Renamed')
+    })
+
+    it('exports a default component without clashing with a local of the same name, terminated', () => {
+        const clash = exported(`${HEAD}const Halo = 1\nexport default make({name: 'H', props: {k: {default: Halo}}, paint: shaderBody\`return vec4f(1.0);\`})`)
+        expect((clash.exports.Halo as GpuShaderDefinition).name).toBe('Renamed')
+        expect(clash.exports.default).toBe(clash.exports.Halo)
+        const sameLine = exported(`${HEAD}export default make(${BODY}); const spare = 1`)
+        expect(sameLine.exports.default).toBe(sameLine.exports.Halo)
+        expect(() => componentSourceForExport(`${HEAD}export default make(${BODY})`, ts, {identifier: 'class', name: 'X'})).toThrow(/not a valid binding name/)
+    })
+})
+
+describe('stored components and envelopes', () => {
+    const source = `import {defineShader, wgsl} from 'shaders/std'\nexport default defineShader({name: 'Halo', props: {}, paint: wgsl\`return vec4f(1.0);\`})`
+    const parsed = parseComponentSource(source, ts)
+    if (!parsed.ok) throw new Error('parse failed')
+    const stored: StoredComponent = {kind: 'source', source, ir: parsed.ir, irVersion: parsed.ir.v, parserVersion: parsed.ir.parser, hash: sourceHash(source)}
+
+    it('refuses a record without an IR, or one whose IR no longer matches its source', () => {
+        expect(isStoredComponent({...stored, ir: null})).toBe(false)
+        expect(() => defineStoredComponent({...stored, ir: null} as never)).toThrow(ComponentIRError)
+        expect(() => defineStoredComponent({...stored, source: `${source}\n`})).toThrow(/does not match its source/)
+        expect(defineStoredComponent(stored).name).toBe('Halo')
+    })
+
+    it('refuses an inherited name as a value', () => {
+        expect(() => evaluateComponentIR({...parsed.ir, definition: {...parsed.ir.definition, extra: {$value: 'toString'}}})).toThrow(/not a value a component may use/)
+    })
+
+    it('validates without throwing, even when reading kind throws', () => {
+        const hostile = new Proxy({}, {get: () => { throw new Error('nope') }})
+        expect(validateShaderEnvelope(hostile)).toMatchObject({ok: false})
+    })
+
+    it('checks a wgsl envelope\'s return, props, ranges, list limits and shape names', () => {
+        const ok = {kind: 'wgsl', name: 'X', body: 'return vec4f(1.0);'}
+        expect(validateWgslEnvelope({...ok, body: 'let a = 1.0; // return the colour'}).error).toMatch(/return/)
+        expect(validateWgslEnvelope({...ok, props: 42}).error).toMatch(/props must be an object/)
+        expect(validateWgslEnvelope({...ok, props: {r: {kind: 'range', default: 0, min: NaN, max: 1}}}).error).toMatch(/finite/)
+        const list = {kind: 'list', item: {at: {kind: 'position', default: {x: 0.5, y: 0.5}}}, maxItems: 2, default: []}
+        expect(validateWgslEnvelope({...ok, props: {pts: {...list, minItems: 3}}}).error).toMatch(/minItems/)
+        expect(validateWgslEnvelope({...ok, props: {pts: {...list, minItems: 1}}}).error).toMatch(/1 to 2 items/)
+        expect(validateWgslEnvelope({...ok, props: {pts: {...list, minItems: 1, default: [{at: {x: 0, y: 0}}]}}}).ok).toBe(true)
+        expect(validateWgslEnvelope({...ok, body: 'return vec4f(shapeDistance);'}).error).toMatch(/no shape/)
+    })
+
+    it('writes a source file that survives CRLF and refuses an identifier the file imports', () => {
+        const envelope = {kind: 'wgsl' as const, name: 'X', description: 'one\r\ntwo', body: 'return vec4f(1.0);'}
+        const out = wgslComponentSource(envelope, {identifier: 'Halo'})
+        expect((runModule(out).Halo as GpuShaderDefinition).description).toBe('one\r\ntwo')
+        expect(() => wgslComponentSource(envelope, {identifier: 'wgsl'})).toThrow(/imported by the file/)
+        expect(() => wgslComponentSource(envelope, {identifier: 'class'})).toThrow(/not a valid binding name/)
     })
 })
 

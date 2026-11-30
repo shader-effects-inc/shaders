@@ -249,9 +249,73 @@ function importPath(fromDir: string, relFile: string): string {
 }
 
 /**
- * Write the custom component files a shader imports, and keep the lock's
- * `components` in step. Returns the shader code with any import paths that had
- * to change rewritten.
+ * One file change, planned before anything is written so every local-edit check runs first.
+ * `previous` is what is on disk now, kept to restore it if a later write fails.
+ */
+interface FileOp {
+  absFile: string
+  previous: string | null
+  /** New contents, or null to remove the file */
+  next: string | null
+}
+
+/**
+ * Apply planned file changes in order. When one fails, the ones already applied are put back
+ * (files restored, new files removed), so a shader is never left half-installed.
+ */
+async function applyFileOps(ops: FileOp[]): Promise<void> {
+  const done: FileOp[] = []
+  try {
+    for (const op of ops) {
+      if (op.next === null) {
+        await rm(op.absFile, { force: true })
+      } else {
+        await mkdir(path.dirname(op.absFile), { recursive: true })
+        await writeFile(op.absFile, op.next)
+      }
+      done.push(op)
+    }
+  } catch (error) {
+    for (const op of done.reverse()) {
+      try {
+        if (op.previous === null) await rm(op.absFile, { force: true })
+        else await writeFile(op.absFile, op.previous)
+      } catch {
+        // Best effort: the original error is the one worth reporting
+      }
+    }
+    throw error
+  }
+}
+
+/** Escape a string for use inside a RegExp. */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Rewrite quoted import specifiers in one pass over the original code, so a specifier that was
+ * just rewritten is never matched by a later rename (`Halo` → `Halo-2` while `Halo-2` → `Halo-2-2`).
+ */
+function renameImports(code: string, renamed: Map<string, string>): string {
+  if (!renamed.size) return code
+  const pattern = new RegExp([...renamed.keys()].map(spec => `'${escapeRegExp(spec)}'`).join('|'), 'g')
+  return code.replace(pattern, match => `'${renamed.get(match.slice(1, -1))}'`)
+}
+
+interface CustomFilesPlan {
+  /** The shader code with any import paths that had to change rewritten */
+  code: string
+  components: WriteResult['components']
+  ops: FileOp[]
+  /** The lock's `components` once the plan is applied */
+  lockComponents: LockFile['components']
+}
+
+/**
+ * Plan the custom component files a shader imports, and the lock's `components` that go with
+ * them. Reads the disk and throws on local edits, but writes nothing and leaves `lock` as it is:
+ * the caller applies the plan once every other check has passed.
  *
  * - A type already installed (by any shader) keeps its file; identical
  *   components are shared.
@@ -262,25 +326,27 @@ function importPath(fromDir: string, relFile: string): string {
  * - Files this shader no longer imports are removed once nothing uses them,
  *   unless they have local edits.
  */
-async function writeCustomFiles(ctx: ProjectContext, shaderKey: string, shaderFile: string, code: string, files: ExportFile[], lock: LockFile, force: boolean): Promise<{ code: string, components: WriteResult['components'] }> {
+async function planCustomFiles(ctx: ProjectContext, shaderKey: string, shaderFile: string, code: string, files: ExportFile[], lock: LockFile, force: boolean): Promise<CustomFilesPlan> {
   const shaderDir = path.posix.dirname(shaderFile)
   const components: WriteResult['components'] = []
+  const ops: FileOp[] = []
+  const next: LockFile['components'] = { ...lock.components }
   const wanted = new Set(files.map(file => file.type))
   const previous = Object.entries(lock.components).filter(([, entry]) => entry.usedBy.includes(shaderKey))
   const claimed = new Set(Object.values(lock.components).map(entry => entry.file))
-  let rewritten = code
+  const renamed = new Map<string, string>()
 
   for (const file of files) {
     const contents = file.contents.replace(/\n?$/, '\n')
     const hash = hashContent(contents)
-    let entry: ComponentLockEntry | undefined = lock.components[file.type]
+    let entry: ComponentLockEntry | undefined = next[file.type]
 
     if (!entry) {
       // A revision of a component only this shader used: take over its file
       const slot = previous.find(([type, old]) => !wanted.has(type) && old.suggested === file.path && old.usedBy.every(key => key === shaderKey))
       if (slot) {
         entry = { ...slot[1], usedBy: [] }
-        delete lock.components[slot[0]]
+        delete next[slot[0]]
       } else {
         entry = { file: await freeComponentFile(ctx, path.posix.join(shaderDir, file.path), file.type, claimed), suggested: file.path, hash: '', usedBy: [] }
       }
@@ -292,38 +358,37 @@ async function writeCustomFiles(ctx: ProjectContext, shaderKey: string, shaderFi
     if (current === null || hashContent(current) !== hash) {
       const pristine = current === null || hashContent(current) === entry.hash
       if (!pristine && !force) throw new Error(`${entry.file} has local edits — re-run with --force to overwrite them`)
-      await mkdir(path.dirname(absFile), { recursive: true })
-      await writeFile(absFile, contents)
+      ops.push({ absFile, previous: current, next: contents })
       components.push({ file: entry.file, status: current === null ? 'installed' : 'updated' })
     }
-    lock.components[file.type] = { ...entry, hash, usedBy: [...new Set([...entry.usedBy, shaderKey])].sort() }
+    next[file.type] = { ...entry, hash, usedBy: [...new Set([...entry.usedBy, shaderKey])].sort() }
 
     const expected = importPath(shaderDir, path.posix.join(shaderDir, file.path))
     const actual = importPath(shaderDir, entry.file)
-    if (actual !== expected) rewritten = rewritten.split(`'${expected}'`).join(`'${actual}'`)
+    if (actual !== expected) renamed.set(expected, actual)
   }
 
   // Components this shader no longer imports
   for (const [type, entry] of previous) {
-    if (wanted.has(type) || !lock.components[type]) continue
+    if (wanted.has(type) || !next[type]) continue
     const usedBy = entry.usedBy.filter(key => key !== shaderKey)
     if (usedBy.length) {
-      lock.components[type] = { ...entry, usedBy }
+      next[type] = { ...entry, usedBy }
       continue
     }
-    delete lock.components[type]
+    delete next[type]
     const absFile = resolveInsideProject(ctx.detected.dir, entry.file)
     const current = await readIfExists(absFile)
     if (current === null) continue
     if (hashContent(current) === entry.hash) {
-      await rm(absFile)
+      ops.push({ absFile, previous: current, next: null })
       components.push({ file: entry.file, status: 'removed' })
     } else {
       components.push({ file: entry.file, status: 'kept' })
     }
   }
 
-  return { code: rewritten, components }
+  return { code: renameImports(code, renamed), components, ops, lockComponents: next }
 }
 
 /** Where a shader's animations file goes: beside its component, `HeroShader.animations.ts`. */
@@ -343,52 +408,70 @@ function animationsSource(title: string, animations: unknown[]): string {
   ].join('\n')
 }
 
+interface AnimationsPlan {
+  /** The file's new hash (undefined when there is no file of ours left) */
+  hash: string | undefined
+  ops: FileOp[]
+  components: WriteResult['components']
+}
+
 /**
- * Write, refresh or remove the animations file beside a shader component. Local edits are kept
- * unless `force`, as for every other file the CLI writes. Returns the new hash (undefined when
- * the shader has no animations).
+ * Plan writing, refreshing or removing the animations file beside a shader component. Local
+ * edits are kept unless `force`, as for every other file the CLI writes. Writes nothing.
+ *
+ * `keepModule` is for a component that is being left as it is (it has local edits): it may
+ * import the file, so when the animations are gone the file stays, exporting an empty list.
  */
-async function writeAnimationsFile(ctx: ProjectContext, shaderFile: string, title: string, animations: unknown[] | undefined, existing: LockEntry | null, force: boolean, components: WriteResult['components']): Promise<string | undefined> {
+async function planAnimationsFile(ctx: ProjectContext, shaderFile: string, title: string, animations: unknown[] | undefined, existing: LockEntry | null, force: boolean, keepModule = false): Promise<AnimationsPlan> {
   const relFile = animationsFileFor(shaderFile)
   const absFile = resolveInsideProject(ctx.detected.dir, relFile)
   const current = await readIfExists(absFile)
-  const pristine = current === null || (existing?.animationsHash !== undefined && hashContent(current) === existing.animationsHash)
+  const ours = current !== null && existing?.animationsHash !== undefined
+  const pristine = current === null || (ours && hashContent(current) === existing!.animationsHash)
+  const plan: AnimationsPlan = { hash: undefined, ops: [], components: [] }
 
-  if (!animations?.length) {
+  if (!animations?.length && !(keepModule && ours)) {
     // Animations removed in the editor: remove the file we wrote, keep one with local edits
-    if (current !== null && existing?.animationsHash !== undefined) {
+    if (ours) {
       if (pristine) {
-        await rm(absFile)
-        components.push({ file: relFile, status: 'removed' })
+        plan.ops.push({ absFile, previous: current, next: null })
+        plan.components.push({ file: relFile, status: 'removed' })
       } else {
-        components.push({ file: relFile, status: 'kept' })
+        plan.components.push({ file: relFile, status: 'kept' })
       }
     }
-    return undefined
+    return plan
   }
 
-  const contents = animationsSource(title, animations)
+  const contents = animationsSource(title, animations ?? [])
   const hash = hashContent(contents)
-  if (current !== null && hashContent(current) === hash) return hash
-  if (!pristine && !force) throw new Error(`${relFile} has local edits — re-run with --force to overwrite them`)
-  await mkdir(path.dirname(absFile), { recursive: true })
-  await writeFile(absFile, contents)
-  components.push({ file: relFile, status: current === null ? 'installed' : 'updated' })
-  return hash
+  if (current !== null && hashContent(current) === hash) return { ...plan, hash }
+  if (!pristine) {
+    if (!force && animations?.length) throw new Error(`${relFile} has local edits — re-run with --force to overwrite them`)
+    if (!force) {
+      // keepModule with nothing to play: an edited file is left as it is
+      plan.components.push({ file: relFile, status: 'kept' })
+      return { ...plan, hash: existing!.animationsHash }
+    }
+  }
+  plan.ops.push({ absFile, previous: current, next: contents })
+  plan.components.push({ file: relFile, status: current === null ? 'installed' : 'updated' })
+  return { ...plan, hash }
 }
 
 /**
  * Refresh only a shader's animations file: `update` does this when the component itself has local
  * edits (often the wiring that plays its animations), so new timings still arrive. Returns the
- * files written, or removed, and updates the lock entry's hash.
+ * files written, or removed, and updates the lock entry's hash. The edited component may import
+ * the file, so it is never removed here: with no animations left it exports an empty list.
  */
 export async function refreshAnimationsFile(ctx: ProjectContext, response: CodeResponse, existing: LockEntry, force: boolean): Promise<{ entry: LockEntry, components: WriteResult['components'] }> {
-  const components: WriteResult['components'] = []
-  const hash = await writeAnimationsFile(ctx, existing.file, response.title, response.animations, existing, force, components)
+  const plan = await planAnimationsFile(ctx, existing.file, response.title, response.animations, existing, force, true)
+  await applyFileOps(plan.ops)
   const entry: LockEntry = { ...existing }
-  if (hash) entry.animationsHash = hash
+  if (plan.hash) entry.animationsHash = plan.hash
   else delete entry.animationsHash
-  return { entry, components }
+  return { entry, components: plan.components }
 }
 
 /**
@@ -434,31 +517,27 @@ export async function writeComponentFile(ctx: ProjectContext, input: WriteInput,
   const named = localized.code
   if (!pristine && !force && hashContent(current!) !== hashContent(named.replace(/\n?$/, '\n'))) guard()
 
-  // Custom components first: the shader imports them, and their final paths can change its imports
-  const custom = await writeCustomFiles(ctx, input.id, relFile, named, input.files ?? [], lock, force)
+  // Plan the companions first (their final paths can change the shader's imports). Every
+  // local-edit check runs before any file or the lock changes, so a refusal leaves both untouched.
+  const custom = await planCustomFiles(ctx, input.id, relFile, named, input.files ?? [], lock, force)
   const code = custom.code.replace(/\n?$/, '\n')
   const hash = hashContent(code)
   // Keyframe animations: a data file beside the component, refreshed on every update
-  const animationsHash = await writeAnimationsFile(ctx, relFile, input.title, input.animations, existing, force, custom.components)
-  const entryFor = () => {
-    const entry = makeEntry(existing, component, relFile, ctx.framework, hash, input)
-    if (animationsHash) entry.animationsHash = animationsHash
-    return entry
-  }
+  const animations = await planAnimationsFile(ctx, relFile, input.title, input.animations, existing, force)
+  const unchanged = current !== null && hashContent(current) === hash
+  if (!unchanged && current !== null && !pristine && !force) guard()
 
-  if (current !== null) {
-    if (hashContent(current) === hash) {
-      return { entry: entryFor(), status: 'unchanged', components: [...custom.components, ...localized.media] }
-    }
-    if (!pristine && !force) guard()
-  }
+  const ops = [...custom.ops, ...animations.ops]
+  if (!unchanged) ops.push({ absFile, previous: current, next: code })
+  await applyFileOps(ops)
+  lock.components = custom.lockComponents
 
-  await mkdir(path.dirname(absFile), { recursive: true })
-  await writeFile(absFile, code)
+  const entry = makeEntry(existing, component, relFile, ctx.framework, hash, input)
+  if (animations.hash) entry.animationsHash = animations.hash
   return {
-    entry: entryFor(),
-    status: current === null ? 'installed' : 'updated',
-    components: [...custom.components, ...localized.media]
+    entry,
+    status: unchanged ? 'unchanged' : current === null ? 'installed' : 'updated',
+    components: [...custom.components, ...animations.components, ...localized.media]
   }
 }
 
@@ -698,6 +777,7 @@ export async function upgradeToClone(ctx: ProjectContext, credentials: Credentia
     title: response.title,
     code: response.code,
     files: response.files,
+    animations: response.animations,
     updatedAt: response.updated_at ?? pending.updatedAt,
     source: presetSource(preset, 'preset')
   }, pending, lock, force)

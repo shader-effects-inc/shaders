@@ -25,7 +25,8 @@ import {
 import {colorStopsTransform} from '../../utilities/colorStops'
 import {listPropTransform} from '../../utilities/listProps'
 
-import {defineShader} from "../lower"
+import {defineShader} from '../lower'
+import {scanIdentifiers} from '../wgsl'
 import type {StdPropConfig} from '../types'
 import * as m from '../math'
 import {CATALOG, animatedTime, colorSpaceModeOf, isNumVal, num, uniformOf, volumeMarch, type BuildCtx, type InputSpec, type InputType, type NumericType, type OpDef, type StaticType, type Val} from './catalog'
@@ -39,7 +40,8 @@ const SYSTEM_TYPES: Record<string, NumericType> = {uv: 'vec2', aspect: 'f32', vi
 const BODY_BOUND = new Set(['p', 'i', 'z', 't'])
 const PROP_TYPES: Record<GraphPropKind, NumericType> = {float: 'f32', angle: 'f32', bool: 'f32', color: 'vec4', position: 'vec2'}
 const RESERVED_PROPS = new Set(['colorSpace', 'opacity', 'blendMode', 'visible', 'transform', 'boundingBox', 'maskSource', 'maskType'])
-const SWIZZLE = /^[xyzwrgba]{1,4}$/
+/** One naming set per swizzle: `.xyz` or `.rgb`, never `.rgx` (WGSL rejects the mix). */
+const SWIZZLE = /^(?:[xyzw]{1,4}|[rgba]{1,4})$/
 const SWIZZLE_MIN: Record<string, number> = {x: 1, r: 1, y: 2, g: 2, z: 3, b: 3, w: 4, a: 4}
 const WIDTH: Record<NumericType, number> = {f32: 1, vec2: 2, vec3: 3, vec4: 4}
 const BY_WIDTH: NumericType[] = ['f32', 'f32', 'vec2', 'vec3', 'vec4']
@@ -231,6 +233,8 @@ function outputType(op: OpDef, inputs: Record<string, StaticType | undefined>, i
         out = BY_WIDTH[width]!
     } else if (typeof rule === 'function') {
         out = rule(inputs)
+    } else if (typeof rule === 'object' && 'field' in rule) {
+        return {type: 'field', valueType: rule.field}
     } else {
         out = rule
     }
@@ -282,6 +286,7 @@ function validateNodes(
             throw new StdGraphError(`unknown op "${node.op}"${close.length ? ` — did you mean ${close.join(', ')}?` : ''}`, node.id)
         }
         if (COLOR_SPACE_OPS.has(node.op)) usage.colorSpace = true
+        if (op.readsClock) usage.time = true
         const args = node.args ?? {}
         if (op.control === 'wgsl') {
             const spec = readWgslSpec(node, (arg, where) => {
@@ -397,7 +402,7 @@ function checkProp(name: string, spec: GraphPropSpec): void {
     switch (spec.kind) {
         case 'float': case 'angle':
             if (typeof dflt !== 'number' || !Number.isFinite(dflt)) throw new StdGraphError(`prop "${name}": default must be a number`)
-            if (spec.kind === 'float' && (typeof spec.min !== 'number' || typeof spec.max !== 'number')) throw new StdGraphError(`prop "${name}": float props need min and max`)
+            if (spec.kind === 'float' && (!Number.isFinite(spec.min) || !Number.isFinite(spec.max))) throw new StdGraphError(`prop "${name}": float props need min and max (finite numbers)`)
             if (spec.kind === 'float' && spec.min! >= spec.max!) throw new StdGraphError(`prop "${name}": min must be below max`)
             break
         case 'bool':
@@ -476,7 +481,7 @@ function readWgslSpec(node: GraphNode, typeOfArg: (arg: GraphArg, where: string)
     const code = typeof args.code === 'string' ? args.code.trim() : ''
     if (!code) throw new StdGraphError('wgsl needs "code": the function body', node.id)
     if (code.length > WGSL_MAX_CODE) throw new StdGraphError(`wgsl code is ${code.length} chars (max ${WGSL_MAX_CODE}) — split it, or find the word`, node.id)
-    if (!/\breturn\b/.test(code)) throw new StdGraphError('wgsl code must return a value', node.id)
+    if (!scanIdentifiers(code).has('return')) throw new StdGraphError('wgsl code must return a value', node.id)
     const forbidden = code.match(WGSL_FORBIDDEN)
     if (forbidden) throw new StdGraphError(`wgsl code may not use "${forbidden[0]}" — a hand-rolled part is a pure function of its inputs`, node.id)
     let depth = 0
@@ -560,6 +565,7 @@ export function validateStdGraph(envelope: unknown): StdGraphValidation {
         if (!Array.isArray(env.nodes) || !env.nodes.length) throw new StdGraphError('nodes must be a non-empty list')
         if (env.nodes.length > STD_GRAPH_LIMITS.maxNodes) throw new StdGraphError(`${env.nodes.length} nodes (max ${STD_GRAPH_LIMITS.maxNodes})`)
         hoistBodyFields(env.nodes)
+        if (env.props != null && (typeof env.props !== 'object' || Array.isArray(env.props))) throw new StdGraphError('props must be an object: {"propName": {"kind": …, "default": …}}')
         const props = env.props ?? {}
         // Everything wrong is reported in one pass, so one repair can fix it all.
         const errors = graphPropErrors(props)
@@ -585,6 +591,9 @@ export function validateStdGraph(envelope: unknown): StdGraphValidation {
 }
 
 // ── Build pass ──────────────────────────────────────────────────────────────────────────
+
+/** The build context before a scope binds `resolveRef` to itself (see buildNodes). */
+type UnscopedCtx = Omit<BuildCtx, 'resolveRef'>
 
 interface BuildScope {
     nodes: Map<string, Val>
@@ -618,7 +627,7 @@ function memberOf(v: Val, member: string, where: string): Val {
     throw new StdGraphError(`"${where}": cannot read .${member}`)
 }
 
-function buildArg(arg: GraphArg, scope: BuildScope, ctx: BuildCtx, props: Record<string, GraphPropSpec>, where: string): Val {
+function buildArg(arg: GraphArg, scope: BuildScope, ctx: UnscopedCtx, props: Record<string, GraphPropSpec>, where: string): Val {
     if (typeof arg === 'number') return {type: 'literal', value: arg}
     if (typeof arg === 'boolean') return {type: 'literal', value: arg ? 1 : 0}
     if (arg === null) throw new StdGraphError(`"${where}" is null`)
@@ -697,10 +706,17 @@ function bindLocal(v: Val, id: string): Val {
     return v
 }
 
-function buildNodes(nodes: GraphNode[], scope: BuildScope, ctx: BuildCtx, props: Record<string, GraphPropSpec>): void {
+function buildNodes(nodes: GraphNode[], scope: BuildScope, outerCtx: UnscopedCtx, props: Record<string, GraphPropSpec>): void {
+    // `"$ref"`s inside data (layer lists) resolve in this scope, so a body's own nodes are found.
+    const ctx: BuildCtx = {...outerCtx, resolveRef: (ref) => buildArg(ref, scope, ctx, props, 'layers')}
     for (const node of nodes) {
         const op = CATALOG[node.op]!
         const args = node.args ?? {}
+        if (op.control === 'wgsl') {
+            // Its args are metadata (name, why, code, type); only `inputs` holds graph values.
+            buildWgslNode(node, scope, ctx, props)
+            continue
+        }
         const resolved: Record<string, Val | undefined> = {}
         for (const [name, spec] of Object.entries(op.inputs)) {
             const raw = args[name]
@@ -754,26 +770,6 @@ function buildNodes(nodes: GraphNode[], scope: BuildScope, ctx: BuildCtx, props:
             scope.nodes.set(node.id, {type: 'field', field, valueType})
             continue
         }
-        if (op.control === 'wgsl') {
-            const inputVal = (arg: GraphArg, where: string): Val => vectorLiteral(arg) ?? buildArg(arg, scope, ctx, props, where)
-            const spec = readWgslSpec(node, (arg, where) => {
-                const v = inputVal(arg, where)
-                return v.type === 'literal' ? 'f32' : (v.type as NumericType)
-            })
-            const argExprs = spec.params.map((p) => exprOf(inputVal(p.arg, `${node.id}.inputs.${p.name}`), node.id))
-            // Hand-rolled WGSL compiles inside the renderer's validation scope, so a broken body
-            // marks this composition broken and reports the compiler's message.
-            markCustomWgslUsed()
-            ctx.params.noteCustomWgsl?.()
-            const signature = `(${spec.params.map((p) => `${p.name}: ${WGSL_TYPE_NAMES[p.type]}`).join(', ')}) -> ${WGSL_TYPE_NAMES[spec.returns]}`
-            const schemas = spec.params.map((p) => WGSL_SCHEMAS[p.type])
-            // The documented string form of tgpu.fn: raw WGSL, no build plugin involved. Named so
-            // the emitted program shows what was hand-rolled.
-            const fn = (tgpu.fn(schemas as never, WGSL_SCHEMAS[spec.returns]) as unknown as (src: string) => {$name: (n: string) => unknown})(`${signature} {\n${spec.code}\n}`)
-                .$name(`handRolled_${spec.name.replace(/[^A-Za-z0-9_]/g, '_')}`)
-            scope.nodes.set(node.id, bindLocal({type: spec.returns, expr: call(fn, `handRolled_${spec.name}`, argExprs)}, node.id))
-            continue
-        }
         if (op.control === 'march') {
             const body = node.body!
             const steps = Math.round(args.steps as number)
@@ -810,6 +806,27 @@ function buildNodes(nodes: GraphNode[], scope: BuildScope, ctx: BuildCtx, props:
     }
 }
 
+/** A hand-rolled `wgsl` node: its `inputs` become the arguments of a raw-WGSL function. */
+function buildWgslNode(node: GraphNode, scope: BuildScope, ctx: BuildCtx, props: Record<string, GraphPropSpec>): void {
+    const inputVal = (arg: GraphArg, where: string): Val => vectorLiteral(arg) ?? buildArg(arg, scope, ctx, props, where)
+    const spec = readWgslSpec(node, (arg, where) => {
+        const v = inputVal(arg, where)
+        return v.type === 'literal' ? 'f32' : (v.type as NumericType)
+    })
+    const argExprs = spec.params.map((p) => exprOf(inputVal(p.arg, `${node.id}.inputs.${p.name}`), node.id))
+    // Hand-rolled WGSL compiles inside the renderer's validation scope, so a broken body
+    // marks this composition broken and reports the compiler's message.
+    markCustomWgslUsed()
+    ctx.params.noteCustomWgsl?.()
+    const signature = `(${spec.params.map((p) => `${p.name}: ${WGSL_TYPE_NAMES[p.type]}`).join(', ')}) -> ${WGSL_TYPE_NAMES[spec.returns]}`
+    const schemas = spec.params.map((p) => WGSL_SCHEMAS[p.type])
+    // The documented string form of tgpu.fn: raw WGSL, no build plugin involved. Named so
+    // the emitted program shows what was hand-rolled.
+    const fn = (tgpu.fn(schemas as never, WGSL_SCHEMAS[spec.returns]) as unknown as (src: string) => {$name: (n: string) => unknown})(`${signature} {\n${spec.code}\n}`)
+        .$name(`handRolled_${spec.name.replace(/[^A-Za-z0-9_]/g, '_')}`)
+    scope.nodes.set(node.id, bindLocal({type: spec.returns, expr: call(fn, `handRolled_${spec.name}`, argExprs)}, node.id))
+}
+
 /** Interpret the graph against composition params — the generator's `paint`. */
 function paintGraph(env: StdGraphEnvelope, params: GpuFragmentParams): Expr {
     const props = env.props ?? {}
@@ -817,11 +834,10 @@ function paintGraph(env: StdGraphEnvelope, params: GpuFragmentParams): Expr {
     const viewport = params.effectiveViewportSize ?? params.ctx.viewportSize
     const aspect = m.local(m.div(viewport.member('x'), m.max(viewport.member('y'), 1e-6)), 'aspect')
     let clock: Expr | undefined
-    const ctx: BuildCtx = {
+    const ctx: UnscopedCtx = {
         params, uv, aspect, viewport,
         time: () => (clock ??= m.local(animatedTime(params), 'clock')),
         colorSpaceMode: colorSpaceModeOf(params.propValues.colorSpace),
-        resolveRef: (ref) => buildArg(ref, scope, ctx, props, 'layers'),
     }
     const scope: BuildScope = {nodes: new Map(), bound: {}}
     buildNodes(env.nodes, scope, ctx, props)
@@ -927,21 +943,24 @@ export function fingerprint(text: string): string {
 export function defineStdGraph(envelope: StdGraphEnvelope): GpuShaderDefinition {
     const check = validateStdGraph(envelope)
     if (!check.ok) throw new StdGraphError(check.error!)
-    const usesTime = !!check.usesTime || !!envelope.props?.speed
+    // A private copy of the validated (normalized) graph: the revision and the body both come from
+    // it, so the caller editing its envelope afterwards can't build one graph under another's key.
+    const graph = structuredClone(envelope)
+    const usesTime = !!check.usesTime || !!graph.props?.speed
     return {
         // The renderer's pipeline cache keys on name + structure; an edited graph can replace the
         // body under the same name, so the body's fingerprint has to be part of the key.
-        revision: fingerprint(JSON.stringify({p: envelope.props ?? {}, n: envelope.nodes, o: envelope.output})),
+        revision: fingerprint(JSON.stringify({p: graph.props ?? {}, n: graph.nodes, o: graph.output})),
         ...defineShader<ComponentProps>({
-        name: envelope.name,
+        name: graph.name,
         role: 'generator',
         category: 'Custom',
-        description: envelope.description ?? envelope.name,
+        description: graph.description ?? graph.name,
         boundingBoxDeclaration: {aspectRatio: null, supportsResizeFit: true},
         acceptsUVContext: true,
         ...(usesTime ? {animatedTime: {speed: 'speed'}} : {}),
-        props: graphPropConfigs(envelope.props ?? {}, {usesTime, colorSpace: !!check.usesColorSpace}) as never,
-        paint: (params) => paintGraph(envelope, params),
+        props: graphPropConfigs(graph.props ?? {}, {usesTime, colorSpace: !!check.usesColorSpace}) as never,
+        paint: (params) => paintGraph(graph, params),
         }),
     }
 }
@@ -975,6 +994,7 @@ function outputLabel(op: OpDef): string {
     const rule = op.output
     if (rule === 'broadcast') return 'same as inputs'
     if (typeof rule === 'function') return 'depends'
+    if (typeof rule === 'object' && 'field' in rule) return `field of ${rule.field}`
     if (typeof rule === 'object') return `{${Object.entries(rule.record).map(([k, v]) => `${k}: ${v}`).join(', ')}}`
     return rule
 }

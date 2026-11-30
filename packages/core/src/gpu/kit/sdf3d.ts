@@ -747,6 +747,9 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
         let tPrev = tStart
         let minD = d.f32(10)
         let tMinD = tStart
+        // The sample before the closest one: an outside point the near-miss search below can
+        // bracket an entry from (every sample of a ray that never hit is outside)
+        let tMinDPrev = tStart
         let hit = d.f32(0)
 
         // Hit test is d < 0 (strictly inside), not a small positive epsilon: the march must CROSS
@@ -757,6 +760,7 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
             if (dd < minD) {
                 minD = dd
                 tMinD = t
+                tMinDPrev = tPrev
             }
             if (dd < 0.0) {
                 hit = d.f32(1)
@@ -774,18 +778,45 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
         // feathering). A few golden-section steps around the nearest sample find the true closest
         // approach, making the outside field continuous. Far misses (> 0.15) skip it: they are
         // smooth enough and most of the texels.
+        //
+        // The search can also land INSIDE: a ray steps clean over a chord thinner than the 0.002
+        // step floor (a near-flat box seen face-on). That ray did hit, so it takes the hit path,
+        // bracketed from the nearest outside sample before the inside one; a miss then always
+        // keeps a nonnegative field, consistent with its background depth.
         if (hit < 0.5 && minD < 0.15) {
             const reach = std.max(minD, 0.002) * 2.0
             let lo = tMinD - reach
             let hi = tMinD + reach
+            let inD = d.f32(0)
+            let tIn = tMinD
             for (let i = 0; i < 5; i++) {
                 const m1 = hi - (hi - lo) * 0.618034
                 const m2 = lo + (hi - lo) * 0.618034
                 const f1 = sdfFn(ro.add(rd.mul(m1)))
                 const f2 = sdfFn(ro.add(rd.mul(m2)))
+                if (f1 < inD) {
+                    inD = f1
+                    tIn = m1
+                }
+                if (f2 < inD) {
+                    inD = f2
+                    tIn = m2
+                }
                 if (f1 < f2) { hi = m2 } else { lo = m1 }
             }
-            minD = std.min(minD, sdfFn(ro.add(rd.mul((lo + hi) * 0.5))))
+            const tMid = (lo + hi) * 0.5
+            const fMid = sdfFn(ro.add(rd.mul(tMid)))
+            if (fMid < inD) {
+                inD = fMid
+                tIn = tMid
+            }
+            if (inD < 0.0) {
+                hit = d.f32(1)
+                t = tIn
+                tPrev = std.select(std.select(tStart, tMinDPrev, tMinDPrev < tIn), tMinD, tMinD < tIn)
+            } else {
+                minD = std.min(minD, fMid)
+            }
         }
 
         // Outputs — miss defaults; all refinement work below only runs for rays that actually hit.
@@ -1265,8 +1296,11 @@ export interface VolumetricFieldCompute {
     readonly activeRes: number
     /** Write the whole march uniform (the parent's per-frame CPU setup drives this). */
     writeParams(value: InferInput<typeof MarchParams>): void
-    /** Dispatch a 2D `activeRes × activeRes` guarded grid, filling the top-left block. */
-    dispatch(activeRes: number): void
+    /**
+     * Dispatch a 2D `activeRes × activeRes` guarded grid, filling the top-left block. Pass the
+     * frame's pass timer while profiling so the march is timed (`profileGpu`).
+     */
+    dispatch(activeRes: number, timer?: GpuPassTimer): void
 }
 
 /**
@@ -1338,9 +1372,10 @@ export function createVolumetricFieldCompute(
         maxRes,
         get activeRes() { return activeRes },
         writeParams(value: InferInput<typeof MarchParams>) { paramsUniform.write(value) },
-        dispatch(res: number) {
+        dispatch(res: number, timer?: GpuPassTimer) {
             activeRes = res
-            pipeline.dispatchThreads(res, res)
+            const writes = timer?.next('volumetric field march')
+            ;(writes ? pipeline.withTimestampWrites(writes) : pipeline).dispatchThreads(res, res)
         },
     }
 }
@@ -2792,8 +2827,9 @@ export function createVolumetricFieldComputeNode(
             getStateKey: s.getStateKey,
             stepFor: (res) => {
                 s.setActiveRes(res)
-                // A thunk since the pipeline has no pre-bound size.
-                return () => compute.dispatch(res)
+                // A thunk since the pipeline has no pre-bound size; it times the march like the
+                // mesh path's passes
+                return (timer?: GpuPassTimer) => compute.dispatch(res, timer)
             },
         }
     }

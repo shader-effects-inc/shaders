@@ -389,7 +389,9 @@ describe('passManager — background compile', () => {
             settled.push('reported')
         })
         rejectFinal(new Error('bad wgsl'))
-        await Promise.resolve()
+        // A whole task turn with the RTT pass still compiling: a fail-fast wait would report now
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(settled).toEqual(['final'])
         resolveRtt()
         await done
         expect(settled).toEqual(['final', 'rtt0', 'reported'])

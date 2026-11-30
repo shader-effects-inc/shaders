@@ -191,5 +191,7 @@ export function occupancy(): OccupancyOp {
  */
 export function kernel(body: WgslBody | string, opts: {iterations?: number} = {}): CellKernelOp {
     const text = typeof body === 'string' ? body : body.spec.body
-    return {kind: 'op.kernel', body: text, iterations: Math.max(1, Math.min(64, Math.round(opts.iterations ?? 1)))}
+    const iterations = opts.iterations ?? 1
+    if (!Number.isFinite(iterations)) throw new Error(`op.kernel: iterations must be a finite number (got ${iterations})`)
+    return {kind: 'op.kernel', body: text, iterations: Math.max(1, Math.min(64, Math.round(iterations)))}
 }

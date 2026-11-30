@@ -408,7 +408,28 @@ function fragmentOf(node: RegistryNode, params: GpuFragmentParams): Expr {
     }
 }
 
+/**
+ * Compose the registry's tree into a composition IR. Layers register `onCleanup` callbacks as
+ * they build (a texture or buffer they allocated); if a later layer throws, the IR is never
+ * returned, so those callbacks run here before the error propagates.
+ */
 export function composeNodeTree(registry: RegistryView, options: ComposeOptions = {}): CompositionIR {
+    const onCleanup: (() => void)[] = []
+    try {
+        return composeTree(registry, options, onCleanup)
+    } catch (e) {
+        for (const cb of onCleanup) {
+            try {
+                cb()
+            } catch (cleanupError) {
+                debugError('[gpu] layer onCleanup error after a failed compose:', cleanupError)
+            }
+        }
+        throw e
+    }
+}
+
+function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup: (() => void)[]): CompositionIR {
     const layouts: LayoutRefs = {sampler: SHARED_SAMPLER_LAYOUT}
     const rttBoundaries: {key: string; root: Expr; label?: string}[] = []
     const textures: TextureBinding[] = []
@@ -418,7 +439,6 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     const onBeforeRender: ((p: unknown) => void)[] = []
     const onAfterRender: ((p: unknown) => void)[] = []
     const onResize: ((p: unknown) => void)[] = []
-    const onCleanup: (() => void)[] = []
     // Composition-scoped objects nodes share (GpuFragmentParams.shared)
     const sharedObjects = new Map<string, unknown>()
     let rttCounter = 0
@@ -1204,16 +1224,23 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         composedNodeIds.add(dNode.id)
         const params = makeParams(dNode, undefined)
         const computeOutputs = initNodeCompute(dNode, params)
-        return dNode.definition.uvRemap!({
-            uv,
-            mask,
-            uniforms: uniformExprs(dNode),
-            propValues: propValuesFor(dNode), // compile-time prop reads
-            props: propsAccessor(dNode),
-            aspect: sysCtx.aspect,
-            onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
-            computeOutputs,
-        })
+        // Named for the distortion, as fragmentOf names a fragment builder: the caller composing
+        // the parent would otherwise report the parent as the layer that failed
+        try {
+            return dNode.definition.uvRemap!({
+                uv,
+                mask,
+                uniforms: uniformExprs(dNode),
+                propValues: propValuesFor(dNode), // compile-time prop reads
+                props: propsAccessor(dNode),
+                aspect: sysCtx.aspect,
+                onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
+                computeOutputs,
+            })
+        } catch (e) {
+            if (e instanceof LayerBuildError) throw e
+            throw new LayerBuildError(dNode.id, dNode.definition.name ?? dNode.id, e)
+        }
     }
 
     // foldAnalyticRun — fold a run into one combined UV over the base UV.
@@ -1757,6 +1784,24 @@ export function structuralNodeOrder(registry: RegistryView): string[] {
     return out
 }
 
+const programIds = new WeakMap<object, number>()
+let nextProgramId = 0
+
+/**
+ * Which code a definition builds, known by the definition object itself: fragment builders are
+ * closures with no stable text, and a `revision` only fingerprints a definition's `wgsl` slots,
+ * not std-word slots beside them. Library shaders come from one module object, and the editor
+ * keeps one definition per custom type, so the shaders that should share still match.
+ */
+function programIdentity(def: RegistryNode['definition']): number {
+    let id = programIds.get(def)
+    if (id === undefined) {
+        id = ++nextProgramId
+        programIds.set(def, id)
+    }
+    return id
+}
+
 /**
  * `alias` maps a node id to the name the hash records for it. The default keeps ids (each
  * renderer's own cache binds compositions by id). The renderer's SHARE key passes positions
@@ -1805,6 +1850,10 @@ export function collectStructuralHashInputs(registry: RegistryView, options: Com
                 `parent:${name(node.parentId)}`,
                 `name:${node.componentName}`,
                 `rev:${def.revision ?? ''}`,
+                // Share key only: which program the layer runs. Two definitions can match on name,
+                // props and tree yet build different code (a std-word component redefined live, a
+                // second component that reuses a name), and a borrower would draw the owner's.
+                ...(alias ? [`prog:${programIdentity(def)}`] : []),
                 `blend:${m.blendMode ?? 'normal'}`,
                 `mask:${maskCfg}`,
                 `order:${m.renderOrder ?? 0}`,

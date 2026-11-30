@@ -242,6 +242,7 @@ fn raymarchedField(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
   var tPrev = tStart;
   var minD = 10f;
   var tMinD = tStart;
+  var tMinDPrev = tStart;
   var hit = 0f;
   for (var i = 0; (i < steps); i++) {
     let p = (ro + (rd * t));
@@ -249,6 +250,7 @@ fn raymarchedField(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     if ((dd < minD)) {
       minD = dd;
       tMinD = t;
+      tMinDPrev = tPrev;
     }
     if ((dd < 0f)) {
       hit = 1f;
@@ -264,11 +266,21 @@ fn raymarchedField(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     let reach = (max(minD, 2e-3f) * 2f);
     var lo = (tMinD - reach);
     var hi = (tMinD + reach);
+    var inD = 0f;
+    var tIn = tMinD;
     for (var i = 0; (i < 5i); i++) {
       let m1 = (hi - ((hi - lo) * 0.618034f));
       let m2 = (lo + ((hi - lo) * 0.618034f));
       let f1 = sdfFn((ro + (rd * m1)));
       let f2 = sdfFn((ro + (rd * m2)));
+      if ((f1 < inD)) {
+        inD = f1;
+        tIn = m1;
+      }
+      if ((f2 < inD)) {
+        inD = f2;
+        tIn = m2;
+      }
       if ((f1 < f2)) {
         hi = m2;
       }
@@ -276,7 +288,20 @@ fn raymarchedField(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
         lo = m1;
       }
     }
-    minD = min(minD, sdfFn((ro + (rd * ((lo + hi) * 0.5f)))));
+    let tMid = ((lo + hi) * 0.5f);
+    let fMid = sdfFn((ro + (rd * tMid)));
+    if ((fMid < inD)) {
+      inD = fMid;
+      tIn = tMid;
+    }
+    if ((inD < 0f)) {
+      hit = 1f;
+      t = tIn;
+      tPrev = select(select(tStart, tMinDPrev, (tMinDPrev < tIn)), tMinD, (tMinD < tIn));
+    }
+    else {
+      minD = min(minD, fMid);
+    }
   }
   var fieldVal = minD;
   let patternU = 0f;
@@ -358,6 +383,7 @@ fn raymarchedField_1(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
   var tPrev = tStart;
   var minD = 10f;
   var tMinD = tStart;
+  var tMinDPrev = tStart;
   var hit = 0f;
   for (var i = 0; (i < steps); i++) {
     let p = (ro + (rd * t));
@@ -365,6 +391,7 @@ fn raymarchedField_1(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     if ((dd < minD)) {
       minD = dd;
       tMinD = t;
+      tMinDPrev = tPrev;
     }
     if ((dd < 0f)) {
       hit = 1f;
@@ -380,11 +407,21 @@ fn raymarchedField_1(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     let reach = (max(minD, 2e-3f) * 2f);
     var lo = (tMinD - reach);
     var hi = (tMinD + reach);
+    var inD = 0f;
+    var tIn = tMinD;
     for (var i = 0; (i < 5i); i++) {
       let m1 = (hi - ((hi - lo) * 0.618034f));
       let m2 = (lo + ((hi - lo) * 0.618034f));
       let f1 = sdfFn((ro + (rd * m1)));
       let f2 = sdfFn((ro + (rd * m2)));
+      if ((f1 < inD)) {
+        inD = f1;
+        tIn = m1;
+      }
+      if ((f2 < inD)) {
+        inD = f2;
+        tIn = m2;
+      }
       if ((f1 < f2)) {
         hi = m2;
       }
@@ -392,7 +429,20 @@ fn raymarchedField_1(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
         lo = m1;
       }
     }
-    minD = min(minD, sdfFn((ro + (rd * ((lo + hi) * 0.5f)))));
+    let tMid = ((lo + hi) * 0.5f);
+    let fMid = sdfFn((ro + (rd * tMid)));
+    if ((fMid < inD)) {
+      inD = fMid;
+      tIn = tMid;
+    }
+    if ((inD < 0f)) {
+      hit = 1f;
+      t = tIn;
+      tPrev = select(select(tStart, tMinDPrev, (tMinDPrev < tIn)), tMinD, (tMinD < tIn));
+    }
+    else {
+      minD = min(minD, fMid);
+    }
   }
   var fieldVal = minD;
   var patternU = 0f;
@@ -516,6 +566,7 @@ fn raymarchedField_2(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
   var tPrev = tStart;
   var minD = 10f;
   var tMinD = tStart;
+  var tMinDPrev = tStart;
   var hit = 0f;
   for (var i = 0; (i < steps); i++) {
     let p = (ro + (rd * t));
@@ -523,6 +574,7 @@ fn raymarchedField_2(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     if ((dd < minD)) {
       minD = dd;
       tMinD = t;
+      tMinDPrev = tPrev;
     }
     if ((dd < 0f)) {
       hit = 1f;
@@ -538,11 +590,21 @@ fn raymarchedField_2(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     let reach = (max(minD, 2e-3f) * 2f);
     var lo = (tMinD - reach);
     var hi = (tMinD + reach);
+    var inD = 0f;
+    var tIn = tMinD;
     for (var i = 0; (i < 5i); i++) {
       let m1 = (hi - ((hi - lo) * 0.618034f));
       let m2 = (lo + ((hi - lo) * 0.618034f));
       let f1 = sdfFn_1((ro + (rd * m1)));
       let f2 = sdfFn_1((ro + (rd * m2)));
+      if ((f1 < inD)) {
+        inD = f1;
+        tIn = m1;
+      }
+      if ((f2 < inD)) {
+        inD = f2;
+        tIn = m2;
+      }
       if ((f1 < f2)) {
         hi = m2;
       }
@@ -550,7 +612,20 @@ fn raymarchedField_2(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
         lo = m1;
       }
     }
-    minD = min(minD, sdfFn_1((ro + (rd * ((lo + hi) * 0.5f)))));
+    let tMid = ((lo + hi) * 0.5f);
+    let fMid = sdfFn_1((ro + (rd * tMid)));
+    if ((fMid < inD)) {
+      inD = fMid;
+      tIn = tMid;
+    }
+    if ((inD < 0f)) {
+      hit = 1f;
+      t = tIn;
+      tPrev = select(select(tStart, tMinDPrev, (tMinDPrev < tIn)), tMinD, (tMinD < tIn));
+    }
+    else {
+      minD = min(minD, fMid);
+    }
   }
   var fieldVal = minD;
   var patternU = 0f;
@@ -650,6 +725,7 @@ fn raymarchedField_3(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
   var tPrev = tStart;
   var minD = 10f;
   var tMinD = tStart;
+  var tMinDPrev = tStart;
   var hit = 0f;
   for (var i = 0; (i < steps); i++) {
     let p = (ro + (rd * t));
@@ -657,6 +733,7 @@ fn raymarchedField_3(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     if ((dd < minD)) {
       minD = dd;
       tMinD = t;
+      tMinDPrev = tPrev;
     }
     if ((dd < 0f)) {
       hit = 1f;
@@ -672,11 +749,21 @@ fn raymarchedField_3(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     let reach = (max(minD, 2e-3f) * 2f);
     var lo = (tMinD - reach);
     var hi = (tMinD + reach);
+    var inD = 0f;
+    var tIn = tMinD;
     for (var i = 0; (i < 5i); i++) {
       let m1 = (hi - ((hi - lo) * 0.618034f));
       let m2 = (lo + ((hi - lo) * 0.618034f));
       let f1 = sdfFn((ro + (rd * m1)));
       let f2 = sdfFn((ro + (rd * m2)));
+      if ((f1 < inD)) {
+        inD = f1;
+        tIn = m1;
+      }
+      if ((f2 < inD)) {
+        inD = f2;
+        tIn = m2;
+      }
       if ((f1 < f2)) {
         hi = m2;
       }
@@ -684,7 +771,20 @@ fn raymarchedField_3(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
         lo = m1;
       }
     }
-    minD = min(minD, sdfFn((ro + (rd * ((lo + hi) * 0.5f)))));
+    let tMid = ((lo + hi) * 0.5f);
+    let fMid = sdfFn((ro + (rd * tMid)));
+    if ((fMid < inD)) {
+      inD = fMid;
+      tIn = tMid;
+    }
+    if ((inD < 0f)) {
+      hit = 1f;
+      t = tIn;
+      tPrev = select(select(tStart, tMinDPrev, (tMinDPrev < tIn)), tMinD, (tMinD < tIn));
+    }
+    else {
+      minD = min(minD, fMid);
+    }
   }
   var fieldVal = minD;
   let patternU = 0f;
@@ -767,6 +867,7 @@ fn raymarchedField_4(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
   var tPrev = tStart;
   var minD = 10f;
   var tMinD = tStart;
+  var tMinDPrev = tStart;
   var hit = 0f;
   for (var i = 0; (i < steps); i++) {
     let p = (ro + (rd * t));
@@ -774,6 +875,7 @@ fn raymarchedField_4(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     if ((dd < minD)) {
       minD = dd;
       tMinD = t;
+      tMinDPrev = tPrev;
     }
     if ((dd < 0f)) {
       hit = 1f;
@@ -789,11 +891,21 @@ fn raymarchedField_4(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
     let reach = (max(minD, 2e-3f) * 2f);
     var lo = (tMinD - reach);
     var hi = (tMinD + reach);
+    var inD = 0f;
+    var tIn = tMinD;
     for (var i = 0; (i < 5i); i++) {
       let m1 = (hi - ((hi - lo) * 0.618034f));
       let m2 = (lo + ((hi - lo) * 0.618034f));
       let f1 = sdfFn_2((ro + (rd * m1)));
       let f2 = sdfFn_2((ro + (rd * m2)));
+      if ((f1 < inD)) {
+        inD = f1;
+        tIn = m1;
+      }
+      if ((f2 < inD)) {
+        inD = f2;
+        tIn = m2;
+      }
       if ((f1 < f2)) {
         hi = m2;
       }
@@ -801,7 +913,20 @@ fn raymarchedField_4(fuv: vec2f, rot: RotStruct, rBound: f32) -> vec4f {
         lo = m1;
       }
     }
-    minD = min(minD, sdfFn_2((ro + (rd * ((lo + hi) * 0.5f)))));
+    let tMid = ((lo + hi) * 0.5f);
+    let fMid = sdfFn_2((ro + (rd * tMid)));
+    if ((fMid < inD)) {
+      inD = fMid;
+      tIn = tMid;
+    }
+    if ((inD < 0f)) {
+      hit = 1f;
+      t = tIn;
+      tPrev = select(select(tStart, tMinDPrev, (tMinDPrev < tIn)), tMinD, (tMinD < tIn));
+    }
+    else {
+      minD = min(minD, fMid);
+    }
   }
   var fieldVal = minD;
   var patternU = 0f;

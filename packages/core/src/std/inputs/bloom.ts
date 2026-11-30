@@ -4,7 +4,7 @@
  */
 import {blur as blurKit} from '../../gpu/kit/index'
 import {createComputeModule} from './module'
-import {canvasTexture, moduleFor, texelPrelude, uniformBlock} from './common'
+import {canvasTexture, canvasToSource, moduleFor, texelPrelude, uniformBlock} from './common'
 import {scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 
 export interface BloomInput extends InputNode {
@@ -31,7 +31,8 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
     return withBuilder(node, (ctx) => {
         const input = ctx.source(source)
         if (!input) return null
-        // The bright extract at half resolution: glow is soft, so it never needs more.
+        // The bright extract at half resolution: glow is soft, so it never needs more. Capped
+        // evenly on both sides, so one radius spreads the same distance across and down.
         const bright = canvasTexture(ctx, {scale: 0.5, max: 1024, label: `${ctx.name} (bright)`})
         const args = uniformBlock(ctx, 1, `${ctx.name}:args`)
         const mod = moduleFor(ctx)
@@ -52,12 +53,8 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
             includeShared: false,
         })
         const extractStep = extract.step(() => [bright.width(), bright.height()])
-        let canvas = ctx.canvas()
         const gaussian = blurKit.createGaussianBlurCompute(ctx.root, null, bright.width(), bright.height(), ctx.onCleanup)
         let bound: unknown = null
-        ctx.onResize((size) => {
-            canvas = size
-        })
         return {
             outputs: {
                 '': {
@@ -77,8 +74,8 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
                 }
                 const threshold = scalarValue(node.threshold, ctx.params, 0.7)
                 args.write([threshold, 0.15])
-                // The radius is in canvas pixels; the extract is at half that resolution.
-                const scale = bright.width() / Math.max(1, canvas.width)
+                // The radius is in canvas pixels; the Gaussian measures it in extract pixels.
+                const scale = canvasToSource(bright.size(), ctx.canvas())
                 gaussian.updateRadius(Math.max(0, scalarValue(node.radius, ctx.params, 30) * scale))
                 return [extractStep, ...gaussian.computeSteps]
             },

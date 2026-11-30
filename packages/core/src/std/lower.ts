@@ -173,7 +173,10 @@ function lowerGatherFilter<T extends ComponentProps>(definition: StdGatherFilter
     if (effect.kind === 'displaceBy') {
         // The lowering travels with the word (std/displaceBy.ts), so the wave-field runtime is only
         // bundled into apps that use `displaceBy`.
-        const lower = (effect as unknown as Record<symbol, unknown>)[LOWER_DISPLACE] as DisplaceLowering
+        const lower = (effect as unknown as Record<symbol, unknown>)[LOWER_DISPLACE] as DisplaceLowering | undefined
+        if (typeof lower !== 'function') {
+            throw new Error(`defineShader("${definition.name}"): a displaceBy effect must come from displaceBy(…) (or a spread copy of one)`)
+        }
         return lower(definition, {lowerProps, lowerIdentity}) as GpuShaderDefinition<T>
     }
     if (isWgslBody(effect)) {
@@ -402,6 +405,11 @@ function withImpliedClock<T extends ComponentProps>(definition: StdDefinition<T>
     const readsTime = [...bodies.map((b) => b.spec.body), ...extraCode].some((code) => scanIdentifiers(code).has('time'))
     if (!readsTime) return definition
     const props = {...(record.props as Record<string, StdPropConfig<unknown>>)}
+    // The clock reads `speed` as its rate, so an authored `speed` must be a plain number: a select
+    // would hand the clock its option index.
+    if (props.speed && typeof props.speed.default !== 'number') {
+        throw new Error(`defineShader("${definition.name}"): the body reads time, so 'speed' drives its clock and must be a number prop — rename this one`)
+    }
     props.speed ??= {default: 1, description: 'How fast it moves (0 holds it still)', ui: {type: 'range', min: 0, max: 5, step: 0.01, label: 'Speed', group: 'Animation'}}
     return {...definition, props, animatedTime: {speed: 'speed'}} as StdDefinition<T>
 }
@@ -432,11 +440,14 @@ function withImpliedProps<T extends ComponentProps>(input: StdDefinition<T>, ext
     }
     for (const [name, config] of configs) {
         const type = Array.isArray(config.ui?.type) ? config.ui?.type[0] : config.ui?.type
+        // A layer's texture is resolved once per composition, so choosing a layer must recompose.
+        if (type === 'layer' && !config.compileTime) props[name] = {...config, compileTime: true}
         if (type === 'video-upload' && !props[`${name}Loop`]) {
             props[`${name}Loop`] = {default: true, transform: transformBool01, description: 'Loop the video', ui: {type: 'checkbox', label: 'Loop', group: config.ui?.group}}
         }
     }
-    return Object.keys(props).length === before ? definition : {...definition, props} as StdDefinition<T>
+    const changed = Object.keys(props).length !== before || configs.some(([name, config]) => props[name] !== config)
+    return changed ? {...definition, props} as StdDefinition<T> : definition
 }
 
 function lowerCustom<T extends ComponentProps>(definition: StdCustomDefinition<T>): GpuShaderDefinition<T> {
@@ -553,6 +564,12 @@ function validatePropNames(name: string, props: Record<string, unknown>): void {
         if (SYNTHETIC_PROP_NAMES.has(prop) || SYNTHETIC_PROP_PREFIXES.some((prefix) => prop.startsWith(prefix))) {
             throw new Error(`defineShader("${name}"): '${prop}' collides with a field the renderer manages itself — rename the shader prop`)
         }
+    }
+    // The uniform bridge packs colour stops into one fixed set of uniforms (`colorsArray`, …), so a
+    // second gradient prop would silently read the first one's stops.
+    const gradients = Object.entries(props).filter(([, config]) => (config as StdPropConfig<unknown> | undefined)?.transform === (colorStopsTransform as unknown))
+    if (gradients.length > 1) {
+        throw new Error(`defineShader("${name}"): one gradient-stops prop per component (found ${gradients.map(([prop]) => `'${prop}'`).join(', ')})`)
     }
 }
 

@@ -372,8 +372,11 @@ fn worley2(p: vec2f) -> Worley {
     var d1 = 8.0;
     var d2 = 8.0;
     var near = vec2f(0.0);
-    for (var j = -1; j <= 1; j++) {
-        for (var i = -1; i <= 1; i++) {
+    // Each cell's point lies anywhere in it, so the own cell bounds f1 by sqrt(2) and a side
+    // neighbour bounds f2 by about 1.8. Points three cells over are always more than 2 away:
+    // a 5x5 block makes f1, f2 and id exact.
+    for (var j = -2; j <= 2; j++) {
+        for (var i = -2; i <= 2; i++) {
             let g = vec2i(i, j);
             let h = latticeHash2(ip + g);
             let o = vec2f(f32(h & 0xffffu), f32(h >> 16u)) * (1.0 / 65536.0);

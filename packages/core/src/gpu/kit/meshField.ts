@@ -93,6 +93,129 @@ function weldVertices(pos: Float32Array, eps: number): Int32Array {
     return weld
 }
 
+/** Distinct face directions around one vertex past which they're binned coarsely: the crease test
+ *  compares every direction with every other, so this bounds it at high-valence vertices. */
+const MAX_DIRECTION_GROUPS = 64
+/** Coarse bins per side of the octahedral direction grid (~22° cells, well inside the 60° crease). */
+const COARSE_BINS = 8
+/** Fine direction key: unit components quantised to 1e-4 (coplanar faces share one). */
+const KEY_STEPS = 10_000
+const KEY_SPAN = 2 * KEY_STEPS + 1
+
+/** Octahedral bin of a unit direction on a COARSE_BINS² grid; -1 for a degenerate (zero) face. */
+function coarseBin(x: number, y: number, z: number): number {
+    const l1 = Math.abs(x) + Math.abs(y) + Math.abs(z)
+    if (l1 < 1e-12) return -1
+    let u = x / l1, v = y / l1
+    if (z < 0) {
+        const ou = (1 - Math.abs(v)) * (u >= 0 ? 1 : -1)
+        v = (1 - Math.abs(u)) * (v >= 0 ? 1 : -1)
+        u = ou
+    }
+    const bu = Math.min(COARSE_BINS - 1, Math.floor((u + 1) / 2 * COARSE_BINS))
+    const bv = Math.min(COARSE_BINS - 1, Math.floor((v + 1) / 2 * COARSE_BINS))
+    return bv * COARSE_BINS + bu
+}
+
+/**
+ * Crease-aware smooth normals for the corners without an authored one: each corner sums the
+ * area-weighted normals of the faces around its position that are within 60° of its own face
+ * (winding-agnostic: opposed faces flip). Faces around a vertex are grouped by direction first,
+ * so coplanar faces (a planar fan) share one crease test: the work per vertex is its valence plus
+ * the square of its distinct directions, which past MAX_DIRECTION_GROUPS are binned coarsely.
+ */
+function smoothCornerNormals(
+    indices: Uint32Array, weld: Int32Array, start: Int32Array, list: Int32Array,
+    face: Float32Array, faceUnit: Float32Array, authored: Float32Array, out: Uint32Array,
+): void {
+    const tris = indices.length / 3
+    const n = start.length - 1
+    const fineKey = new Float64Array(tris)
+    for (let t = 0; t < tris; t++) {
+        const qx = Math.round(faceUnit[t * 3] * KEY_STEPS) + KEY_STEPS
+        const qy = Math.round(faceUnit[t * 3 + 1] * KEY_STEPS) + KEY_STEPS
+        const qz = Math.round(faceUnit[t * 3 + 2] * KEY_STEPS) + KEY_STEPS
+        fineKey[t] = (qx * KEY_SPAN + qy) * KEY_SPAN + qz
+    }
+    let maxValence = 0
+    for (let w = 0; w < n; w++) maxValence = Math.max(maxValence, start[w + 1] - start[w])
+    const slot = new Int32Array(maxValence)
+    const capacity = Math.max(MAX_DIRECTION_GROUPS, COARSE_BINS * COARSE_BINS + 1)
+    const dir = new Float64Array(capacity * 3) // each group's direction
+    const sum = new Float64Array(capacity * 3) // its faces' area-weighted normals
+    const res = new Float64Array(capacity * 3) // its resolved (unnormalised) corner normal
+    const groupOf = new Map<number, number>()
+
+    for (let w = 0; w < n; w++) {
+        const s0 = start[w], s1 = start[w + 1]
+        if (s0 === s1) continue
+        // Group the faces around the vertex by direction (coplanar faces share one group)
+        let groups = 0
+        const group = (key: number): number => {
+            let g = groupOf.get(key)
+            if (g === undefined) {
+                g = groups++
+                groupOf.set(key, g)
+                dir.fill(0, g * 3, g * 3 + 3)
+                sum.fill(0, g * 3, g * 3 + 3)
+            }
+            return g
+        }
+        groupOf.clear()
+        let coarse = false
+        for (let j = s0; j < s1; j++) {
+            const u = list[j]
+            if (!groupOf.has(fineKey[u]) && groups === MAX_DIRECTION_GROUPS) { coarse = true; break }
+            const g = group(fineKey[u])
+            slot[j - s0] = g
+            dir[g * 3] = faceUnit[u * 3]; dir[g * 3 + 1] = faceUnit[u * 3 + 1]; dir[g * 3 + 2] = faceUnit[u * 3 + 2]
+        }
+        if (coarse) {
+            // Too many distinct directions: bin them, each bin's direction the mean of its faces'
+            // (a degenerate face's bin, -1, keeps a zero direction and so joins no crease test)
+            groupOf.clear()
+            groups = 0
+            for (let j = s0; j < s1; j++) {
+                const u = list[j]
+                const g = group(coarseBin(faceUnit[u * 3], faceUnit[u * 3 + 1], faceUnit[u * 3 + 2]))
+                slot[j - s0] = g
+                dir[g * 3] += faceUnit[u * 3]; dir[g * 3 + 1] += faceUnit[u * 3 + 1]; dir[g * 3 + 2] += faceUnit[u * 3 + 2]
+            }
+            for (let g = 0; g < groups; g++) {
+                const len = Math.hypot(dir[g * 3], dir[g * 3 + 1], dir[g * 3 + 2])
+                if (len > 1e-12) { dir[g * 3] /= len; dir[g * 3 + 1] /= len; dir[g * 3 + 2] /= len }
+            }
+        }
+        for (let j = s0; j < s1; j++) {
+            const u = list[j], g = slot[j - s0]
+            sum[g * 3] += face[u * 3]; sum[g * 3 + 1] += face[u * 3 + 1]; sum[g * 3 + 2] += face[u * 3 + 2]
+        }
+        for (let g = 0; g < groups; g++) {
+            let sx = 0, sy = 0, sz = 0
+            for (let h = 0; h < groups; h++) {
+                const d = dir[g * 3] * dir[h * 3] + dir[g * 3 + 1] * dir[h * 3 + 1] + dir[g * 3 + 2] * dir[h * 3 + 2]
+                if (Math.abs(d) < CREASE_COS) continue
+                const sign = d < 0 ? -1 : 1
+                sx += sum[h * 3] * sign; sy += sum[h * 3 + 1] * sign; sz += sum[h * 3 + 2] * sign
+            }
+            res[g * 3] = sx; res[g * 3 + 1] = sy; res[g * 3 + 2] = sz
+        }
+        // Hand each group's normal to the corners of its faces that sit on this vertex
+        for (let j = s0; j < s1; j++) {
+            const u = list[j], g = slot[j - s0]
+            const sx = res[g * 3], sy = res[g * 3 + 1], sz = res[g * 3 + 2]
+            const len = Math.hypot(sx, sy, sz)
+            for (let k = 0; k < 3; k++) {
+                const v = indices[u * 3 + k]
+                if (weld[v] !== w || !Number.isNaN(authored[v * 3])) continue
+                out[u * 3 + k] = len > 1e-20
+                    ? octEncode(sx / len, sy / len, sz / len)
+                    : octEncode(faceUnit[u * 3], faceUnit[u * 3 + 1], faceUnit[u * 3 + 2] || 1)
+            }
+        }
+    }
+}
+
 /** Centre, normalise, flip z, and pack one normal per corner (authored, else crease-smoothed). */
 export function prepareMesh(geometry: MeshGeometry): PreparedMesh {
     const src = geometry.positions
@@ -158,30 +281,11 @@ export function prepareMesh(geometry: MeshGeometry): PreparedMesh {
     }
 
     const cornerNormals = new Uint32Array(tris * 3)
-    for (let t = 0; t < tris; t++) {
-        const fx = faceUnit[t * 3], fy = faceUnit[t * 3 + 1], fz = faceUnit[t * 3 + 2]
-        for (let k = 0; k < 3; k++) {
-            const v = indices[t * 3 + k]
-            const ax = authored[v * 3]
-            if (!Number.isNaN(ax)) {
-                cornerNormals[t * 3 + k] = octEncode(ax, authored[v * 3 + 1], -authored[v * 3 + 2])
-                continue
-            }
-            // Crease-aware smooth normal: sum the area-weighted normals of the faces around this
-            // position that are within 60° of this face (winding-agnostic: flip opposed faces).
-            let sx = 0, sy = 0, sz = 0
-            const w = weld![v]
-            for (let j = start![w]; j < start![w + 1]; j++) {
-                const u = list![j]
-                const d = fx * faceUnit[u * 3] + fy * faceUnit[u * 3 + 1] + fz * faceUnit[u * 3 + 2]
-                if (Math.abs(d) < CREASE_COS) continue
-                const sign = d < 0 ? -1 : 1
-                sx += face[u * 3] * sign; sy += face[u * 3 + 1] * sign; sz += face[u * 3 + 2] * sign
-            }
-            const len = Math.hypot(sx, sy, sz)
-            cornerNormals[t * 3 + k] = len > 1e-20 ? octEncode(sx / len, sy / len, sz / len) : octEncode(fx, fy, fz || 1)
-        }
+    for (let t = 0; t < tris * 3; t++) {
+        const v = indices[t] * 3
+        if (!Number.isNaN(authored[v])) cornerNormals[t] = octEncode(authored[v], authored[v + 1], -authored[v + 2])
     }
+    if (missing) smoothCornerNormals(indices, weld!, start!, list!, face, faceUnit, authored, cornerNormals)
 
     return {
         positions,
@@ -198,29 +302,31 @@ const reportedFailures = new Set<string>()
 
 /** Fetch, parse and prepare a model, once per URL. Resolves null when it can't be loaded. */
 export function loadPreparedMesh(url: string): Promise<PreparedMesh | null> {
-    let p = meshCache.get(url)
-    if (!p) {
-        p = (async () => {
-            try {
-                const response = await fetch(url, {mode: 'cors'})
-                if (!response.ok) throw new Error(`HTTP ${response.status}`)
-                return prepareMesh(parseGlb(await response.arrayBuffer()))
-            } catch (e) {
-                meshCache.delete(url) // let a later mount retry (network blips)
-                if (!reportedFailures.has(url)) {
-                    reportedFailures.add(url)
-                    console.warn(`[shaders] Couldn't load the 3D model ${url}: ${e instanceof Error ? e.message : String(e)}`)
-                }
-                return null
-            }
-        })()
-        if (meshCache.size >= MESH_CACHE_MAX) {
-            const oldest = meshCache.keys().next().value
-            if (oldest !== undefined) meshCache.delete(oldest)
+    const cached = meshCache.get(url)
+    if (cached) return cached
+    const request = fetchPreparedMesh(url).catch((e: unknown) => {
+        // Let a later mount retry (network blips) — unless this request was evicted and a newer
+        // one for the same URL now owns the entry.
+        if (meshCache.get(url) === request) meshCache.delete(url)
+        if (!reportedFailures.has(url)) {
+            reportedFailures.add(url)
+            console.warn(`[shaders] Couldn't load the 3D model ${url}: ${e instanceof Error ? e.message : String(e)}`)
         }
-        meshCache.set(url, p)
+        return null
+    })
+    if (meshCache.size >= MESH_CACHE_MAX) {
+        const oldest = meshCache.keys().next().value
+        if (oldest !== undefined) meshCache.delete(oldest)
     }
-    return p
+    meshCache.set(url, request)
+    return request
+}
+
+/** One model download, parsed and prepared; throws on any failure. */
+async function fetchPreparedMesh(url: string): Promise<PreparedMesh> {
+    const response = await fetch(url, {mode: 'cors'})
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return prepareMesh(parseGlb(await response.arrayBuffer()))
 }
 
 // ─── GPU programs (raw WGSL, one set per device) ────────────────────────────────────────────
@@ -629,8 +735,10 @@ export function createMeshFieldProducer(opts: {
         const deltaTime = frameParams?.deltaTime ?? 0
         elapsed += deltaTime
         const raw = getShapeConfig()
-        if (raw && typeof raw === 'object') lastCfg = raw as Record<string, unknown>
-        else if (typeof raw === 'string' && raw !== lastShapeJson) {
+        if (raw && typeof raw === 'object') {
+            lastCfg = raw as Record<string, unknown>
+            lastShapeJson = '' // the next JSON string is parsed again, even if it repeats the last one
+        } else if (typeof raw === 'string' && raw !== lastShapeJson) {
             lastShapeJson = raw
             try { lastCfg = JSON.parse(raw) as Record<string, unknown> } catch { /* keep previous */ }
         }

@@ -9,15 +9,25 @@
 // scan resolves, letting an origin-anchored shape re-anchor to its real content extent (the box
 // "snaps in" instead of staying on the full-field fallback).
 //
-// Scope: half-extents only, assuming the content is CENTRED in the field (generateSdf letterboxes
-// the SVG centred). Off-centre content sizes correctly but stays centred on `center` — a noted
-// refinement shared with the editor scanner.
+// Scope: half-extents about the FIELD CENTRE. The generator letterboxes the SVG's viewBox centred,
+// not its artwork, and every consumer centres the box on `center` (the field centre), so art that
+// sits off-centre in its viewBox is measured out to its farthest side: the box always contains the
+// drawn art (a little roomier than tight for off-centre art), never cuts it off.
 
 // Edge length of the square SVG-SDF data field. Must match the kit's SDF texture size
 // (`gpu/kit/sdf.ts` SVG_SDF_SIZE) — the .bin fields this scans are generated at that resolution.
 const SVG_SDF_SIZE = 512
 
-export interface SdfContentExtent { hwf: number; hhf: number }  // half-extents in field-UV (full = 0.5)
+export interface SdfContentExtent { hwf: number; hhf: number }  // half-extents in field-UV about the field centre (full = 0.5)
+
+/** Half-extents about the field centre of an inside-pixel bbox (inclusive pixel indices). */
+function centredExtent(minX: number, maxX: number, minY: number, maxY: number, size: number): SdfContentExtent {
+    const half = size / 2
+    return {
+        hwf: Math.max(half - minX, maxX + 1 - half) / size,
+        hhf: Math.max(half - minY, maxY + 1 - half) / size,
+    }
+}
 
 // `null` = scanned but no inside pixels (full-field fallback). Absent = not yet scanned.
 const cache: Record<string, SdfContentExtent | null> = {}
@@ -74,7 +84,7 @@ async function scanSvg(blob: Blob): Promise<SdfContentExtent | null> {
                 }
             }
         }
-        return maxX < 0 ? null : { hwf: (maxX - minX + 1) / size / 2, hhf: (maxY - minY + 1) / size / 2 }
+        return maxX < 0 ? null : centredExtent(minX, maxX, minY, maxY, size)
     } finally {
         URL.revokeObjectURL(objectUrl)
     }
@@ -119,7 +129,7 @@ async function scan(url: string): Promise<void> {
         }
         cache[url] = maxX < 0
             ? null  // no inside pixels → full field
-            : { hwf: (maxX - minX + 1) / SVG_SDF_SIZE / 2, hhf: (maxY - minY + 1) / SVG_SDF_SIZE / 2 }
+            : centredExtent(minX, maxX, minY, maxY, SVG_SDF_SIZE)
     } catch {
         cache[url] = null
     } finally {

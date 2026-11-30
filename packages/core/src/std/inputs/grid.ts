@@ -15,7 +15,7 @@ import type {PropConfig} from '../../types'
 import type {GridDeriveOp, GridStepOp, OpArg} from '../ops'
 import type {GridSimConfig} from '../sim'
 import {createComputeModule, createStorageTexture, destroyTexture, rewriteForModule} from './module'
-import {bodyText, moduleFor, siblingReads} from './common'
+import {bodyText, finiteOption, floatLiteral, moduleFor, siblingReads} from './common'
 import type {ComputeStep} from '../../gpu/compute'
 import type {InputBuildContext, InputInstance, InputTexture} from './types'
 
@@ -24,16 +24,11 @@ function stateFormat(config: GridSimConfig): GPUTextureFormat {
     return config.precision === 'full' ? 'rgba32float' : 'rgba16float'
 }
 
-function argExpr(arg: OpArg | undefined, props: Readonly<Record<string, PropConfig<unknown>>>, fallback: number): string {
-    if (arg === undefined) return float(fallback)
-    if (typeof arg === 'number') return float(arg)
+function argExpr(arg: OpArg | undefined, props: Readonly<Record<string, PropConfig<unknown>>>, fallback: number, what: string): string {
+    if (arg === undefined) return floatLiteral(fallback, what)
+    if (typeof arg === 'number') return floatLiteral(arg, what)
     if (!props[arg.name]) throw new Error(`p('${arg.name}') is not a prop of this component`)
     return arg.name
-}
-
-function float(n: number): string {
-    const s = String(n)
-    return /[.eE]/.test(s) ? s : `${s}.0`
 }
 
 /** A grid step's per-cell WGSL body (returns the cell's new vec4f). */
@@ -43,29 +38,31 @@ function stepBody(op: GridStepOp, props: Readonly<Record<string, PropConfig<unkn
         case 'op.wave':
             return `let c = read(cell);
   let avg = (read(cell + vec2i(1, 0)).x + read(cell - vec2i(1, 0)).x + read(cell + vec2i(0, 1)).x + read(cell - vec2i(0, 1)).x) * 0.5;
-  let next = (avg - readPrev(cell).x) * (1.0 - clamp(${argExpr(op.damping, props, 10)}, 0.0, 20.0) * 0.004);
+  let next = (avg - readPrev(cell).x) * (1.0 - clamp(${argExpr(op.damping, props, 10, `${op.kind}: damping`)}, 0.0, 20.0) * 0.004);
   return vec4f(next, c.yzw);`
         case 'op.splat': {
-            const max = float(op.amount.max ?? 2)
+            const max = floatLiteral(op.amount.max ?? 2, 'op.splat: amount.max')
             return `let c = read(cell);
   let aspectFix = vec2f(f32(gridSize.x) / f32(gridSize.y), 1.0);
-  let r = max(${argExpr(op.radius, props, 0.5)} * 0.05, 0.001);
+  let r = max(${argExpr(op.radius, props, 0.5, `${op.kind}: radius`)} * 0.05, 0.001);
   let d = length((cellUV - pointer) * aspectFix) / r;
   let speed = min(length(pointerVelocity) * dt * 20.0, ${max});
   let push = select(0.0, exp(-d * d * 4.0) * speed, d < 3.0);
   return vec4f(c.x + push, c.yzw);`
         }
         case 'op.diffuse':
-            return `return read(cell) + ${lap} * clamp(${argExpr(op.rate, props, 0.5)} * dt * 4.0, 0.0, 0.24);`
+            return `return read(cell) + ${lap} * clamp(${argExpr(op.rate, props, 0.5, `${op.kind}: rate`)} * dt * 4.0, 0.0, 0.24);`
         case 'op.decay':
-            return `return read(cell) * exp2(-dt / max(${argExpr(op.halfLife, props, 1)}, 0.001));`
+            // An infinite half-life is a decay that never fades.
+            if (op.halfLife === Infinity) return 'return read(cell);'
+            return `return read(cell) * exp2(-dt / max(${argExpr(op.halfLife, props, 1, 'op.decay: halfLife')}, 0.001));`
         case 'op.reactDiffuse':
             return `let c = read(cell);
   let l = ${lap};
   let a = c.x; let b = c.y;
-  let k = clamp(${argExpr(op.speed, props, 1)}, 0.0, 4.0);
-  let na = a + (1.0 * l.x - a * b * b + ${argExpr(op.feed, props, 0.055)} * (1.0 - a)) * k;
-  let nb = b + (0.5 * l.y + a * b * b - (${argExpr(op.kill, props, 0.062)} + ${argExpr(op.feed, props, 0.055)}) * b) * k;
+  let k = clamp(${argExpr(op.speed, props, 1, `${op.kind}: speed`)}, 0.0, 4.0);
+  let na = a + (1.0 * l.x - a * b * b + ${argExpr(op.feed, props, 0.055, `${op.kind}: feed`)} * (1.0 - a)) * k;
+  let nb = b + (0.5 * l.y + a * b * b - (${argExpr(op.kill, props, 0.062, `${op.kind}: kill`)} + ${argExpr(op.feed, props, 0.055, `${op.kind}: feed`)}) * b) * k;
   return vec4f(clamp(na, 0.0, 1.0), clamp(nb, 0.0, 1.0), c.zw);`
         case 'op.automaton': {
             const hit = (list: readonly number[]) => list.length ? list.map((n) => `n == ${Math.round(n)}`).join(' || ') : 'false'
@@ -81,16 +78,16 @@ function stepBody(op: GridStepOp, props: Readonly<Record<string, PropConfig<unkn
         }
         case 'op.heat':
             return `let c = read(cell);
-  let spread = ${lap}.x * clamp(${argExpr(op.spread, props, 0.3)} * dt * 4.0, 0.0, 0.24);
-  return vec4f(max(0.0, (c.x + spread) * exp(-${argExpr(op.cool, props, 0.4)} * dt)), c.yzw);`
+  let spread = ${lap}.x * clamp(${argExpr(op.spread, props, 0.3, `${op.kind}: spread`)} * dt * 4.0, 0.0, 0.24);
+  return vec4f(max(0.0, (c.x + spread) * exp(-${argExpr(op.cool, props, 0.4, `${op.kind}: cool`)} * dt)), c.yzw);`
         case 'op.growthFront':
             return `let c = read(cell);
-  let reverse = ${argExpr(op.reverse, props, 0)} > 0.5;
+  let reverse = ${argExpr(op.reverse, props, 0, `${op.kind}: reverse`)} > 0.5;
   let n = max(max(read(cell + vec2i(1, 0)).x, read(cell - vec2i(1, 0)).x), max(read(cell + vec2i(0, 1)).x, read(cell - vec2i(0, 1)).x));
   let m = min(min(read(cell + vec2i(1, 0)).x, read(cell - vec2i(1, 0)).x), min(read(cell + vec2i(0, 1)).x, read(cell - vec2i(0, 1)).x));
   let h = fract(sin(dot(vec2f(cell) + time * 0.123, vec2f(12.9898, 78.233))) * 43758.5453);
-  let rough = mix(1.0, h * 2.0, clamp(${argExpr(op.roughness, props, 0.5)}, 0.0, 1.0));
-  let chance = clamp(${argExpr(op.rate, props, 6)} * dt * rough, 0.0, 1.0);
+  let rough = mix(1.0, h * 2.0, clamp(${argExpr(op.roughness, props, 0.5, `${op.kind}: roughness`)}, 0.0, 1.0));
+  let chance = clamp(${argExpr(op.rate, props, 6, `${op.kind}: rate`)} * dt * rough, 0.0, 1.0);
   let grown = select(c.x, 1.0, !reverse && c.x < 0.5 && n > 0.5 && h < chance);
   let shrunk = select(grown, 0.0, reverse && c.x > 0.5 && m < 0.5 && h < chance);
   return vec4f(shrunk, c.yzw);`
@@ -128,7 +125,7 @@ fn readLinear(p: vec2f) -> vec4f {
 export function gridSize(config: GridSimConfig): {width: number; height: number} {
     const r = config.resolution
     const [w, h] = Array.isArray(r) ? r : [r as number, r as number]
-    const clampSide = (n: number) => Math.max(2, Math.min(2048, Math.round(n)))
+    const clampSide = (n: number) => Math.max(2, Math.min(2048, Math.round(finiteOption(n, 2, 'simulate.grid: resolution'))))
     return {width: clampSide(w), height: clampSide(h)}
 }
 

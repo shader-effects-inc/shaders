@@ -11,6 +11,7 @@ import {
     type InputTexture,
     type ScalarArg,
 } from './types'
+import {canvasToSource} from './common'
 
 export interface BlurInput extends InputNode {
     readonly kind: 'blur'
@@ -63,7 +64,9 @@ export function blur(source: InputSource, opts: {radius: ScalarArg}): BlurInput 
             steps() {
                 sync()
                 if (!bound) return []
-                gaussian.updateRadius(Math.max(0, scalarValue(node.radius, ctx.params, 8)))
+                // The radius is in canvas pixels; the Gaussian measures it in the source's pixels
+                // (half as many for a half-size `downsample`).
+                gaussian.updateRadius(Math.max(0, scalarValue(node.radius, ctx.params, 8) * canvasToSource(size, ctx.canvas())))
                 return gaussian.computeSteps
             },
             bindLate() {

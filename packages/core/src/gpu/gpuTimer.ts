@@ -35,8 +35,12 @@ export interface PassTime {
 export interface GpuFrameTimer extends GpuPassTimer {
     /** Start a frame: slots count from zero again. */
     begin(): void
-    /** The frame's GPU time once its passes finish, or null if it timed no passes. */
-    read(): Promise<{ms: number; passes: number; perPass: PassTime[]} | null>
+    /**
+     * The frame's GPU time once its passes finish, or null if it timed no passes. `passes` is
+     * how many were timed; `untimed` counts passes past the frame's slots, which `ms` leaves
+     * out (the time is then partial).
+     */
+    read(): Promise<{ms: number; passes: number; untimed: number; perPass: PassTime[]} | null>
     destroy(): void
 }
 
@@ -51,14 +55,19 @@ export function canTimeGpu(root: TgpuRoot): boolean {
 export function createGpuFrameTimer(root: TgpuRoot): GpuFrameTimer {
     const querySet = root.createQuerySet('timestamp', MAX_PASSES * 2)
     let used = 0
+    let untimed = 0
     const labels: string[] = []
     return {
         begin() {
             used = 0
+            untimed = 0
             labels.length = 0
         },
         next(label) {
-            if (used >= MAX_PASSES) return null
+            if (used >= MAX_PASSES) {
+                untimed++
+                return null
+            }
             const slot = used++
             labels[slot] = label ?? 'unnamed pass'
             return {querySet, beginningOfPassWriteIndex: slot * 2, endOfPassWriteIndex: slot * 2 + 1}
@@ -81,7 +90,7 @@ export function createGpuFrameTimer(root: TgpuRoot): GpuFrameTimer {
                 counts.set(label, (counts.get(label) ?? 0) + 1)
             }
             const perPass = [...byLabel].map(([label, t]) => ({label, ms: Number(t) / 1e6, count: counts.get(label) ?? 1}))
-            return {ms: Number(ns) / 1e6, passes, perPass}
+            return {ms: Number(ns) / 1e6, passes, untimed, perPass}
         },
         destroy() {
             querySet.destroy()

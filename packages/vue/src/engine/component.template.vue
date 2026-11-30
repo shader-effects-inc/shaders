@@ -223,6 +223,13 @@ const drawableAttrs = {drawable: '', style: DRAWABLE_WRAPPER_STYLE}
 // Fallback (no html-in-canvas / no WebGPU): the slot moves out of the canvas into the `.shader`
 // container, laid over the canvas as plain HTML — visible and interactive, just not shaded.
 const overlayHost = shallowRef<HTMLElement | null>(null)
+// The overlay is plain DOM above the canvas, so it honours visible / opacity itself (the renderer
+// only applies them to what it draws). display:none keeps the slot mounted.
+const overlayAttrs = computed(() => ({
+  style: OVERLAY_WRAPPER_STYLE
+    + (props.visible === false ? 'display:none;' : '')
+    + (props.opacity !== undefined ? `opacity:${props.opacity};` : '')
+}))
 if (isCapturesDOM) {
   onMounted(() => {
     const host = findCaptureHost(orderMarker.value)
@@ -353,14 +360,13 @@ onBeforeUnmount(() => {
 
 <template>
   <span ref="orderMarker" style="display:contents" :data-shader-id="instanceId">
-    <div v-if="isCapturesDOM && !overlayHost" ref="captureElement" v-bind="drawableAttrs">
-      <slot></slot>
-    </div>
-    <slot v-else-if="!isCapturesDOM"></slot>
+    <!-- One slot subtree for capturesDOM: a disabled Teleport keeps it in place (the drawable
+         wrapper), and enabling it moves the same subtree to the overlay host, never remounting it. -->
+    <Teleport v-if="isCapturesDOM" :to="overlayHost" :disabled="!overlayHost">
+      <div ref="captureElement" v-bind="overlayHost ? overlayAttrs : drawableAttrs">
+        <slot></slot>
+      </div>
+    </Teleport>
+    <slot v-else></slot>
   </span>
-  <Teleport v-if="overlayHost" :to="overlayHost">
-    <div :style="OVERLAY_WRAPPER_STYLE">
-      <slot></slot>
-    </div>
-  </Teleport>
 </template>

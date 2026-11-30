@@ -338,13 +338,17 @@ const awMix = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32, d.f32], d.vec3f)((a, b, w
  * Hue (radians) for one alpha-weighted mix step: interpolates along the SHORTEST arc (the
  * difference is wrapped into [-π, π)), and an achromatic endpoint (chroma/saturation below
  * `achromatic`) borrows the other endpoint's hue so grey/white/black never drag in a junk hue.
- * Same weight fraction as awMix (wB / sw). Exported for CPU golden tests (DualFn).
+ * Only an endpoint that contributes lends its hue: at a weight of 0 (t at an end, a transparent
+ * stop or overlay) the result is the other endpoint's own hue. Same weight fraction as awMix
+ * (wB / sw), with `sw` = max(wA + wB, ε), so wA is `sw - wB`. Exported for CPU golden tests
+ * (DualFn).
  */
 export const mixHueShortest = tgpu.fn([d.f32, d.f32, d.f32, d.f32, d.f32, d.f32, d.f32], d.f32)(
     (hA, cA, hB, cB, wB, sw, achromatic) => {
         'use gpu'
-        const hueA = std.select(hA, hB, cA < achromatic)
-        const hueB = std.select(hB, hueA, cB < achromatic)
+        const wA = sw - wB
+        const hueA = std.select(hA, hB, cA < achromatic && wB > d.f32(0))
+        const hueB = std.select(hB, hueA, cB < achromatic && wA > d.f32(0))
         const diff = hueB - hueA
         const wrapped = diff - std.floor((diff + PI_F) * INV_TWO_PI) * TWO_PI
         return hueA + wrapped * (wB / sw)

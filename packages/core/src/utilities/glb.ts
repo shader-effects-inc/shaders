@@ -189,6 +189,32 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
         return {bytes: buf.subarray(start, start + bv.byteLength), stride: bv.byteStride ?? 0}
     }
 
+    /**
+     * Apply an accessor's sparse substitutions: `set(target, values, offset)` for each, where the
+     * replacement element starts at `offset` in `values` (`elemBytes` long, the accessor's type).
+     */
+    const forEachSparse = (acc: GltfAccessor, elemBytes: number, set: (target: number, values: DataView, offset: number) => void) => {
+        const s = acc.sparse
+        if (!s || !(s.count > 0)) return
+        const idxType = s.indices.componentType
+        if (idxType !== 5121 && idxType !== 5123 && idxType !== 5125) throw new MeshParseError('Unsupported sparse index type.', 'MALFORMED')
+        const idx = viewBytes(s.indices.bufferView)
+        const val = viewBytes(s.values.bufferView)
+        const idxBytes = COMPONENT_BYTES[idxType]
+        const idxBase = s.indices.byteOffset ?? 0
+        const valBase = s.values.byteOffset ?? 0
+        if (idxBase + s.count * idxBytes > idx.bytes.byteLength || valBase + s.count * elemBytes > val.bytes.byteLength) {
+            throw new MeshParseError('A sparse accessor runs past its buffer view.', 'MALFORMED')
+        }
+        const idxView = new DataView(idx.bytes.buffer, idx.bytes.byteOffset, idx.bytes.byteLength)
+        const valView = new DataView(val.bytes.buffer, val.bytes.byteOffset, val.bytes.byteLength)
+        for (let i = 0; i < s.count; i++) {
+            const target = readComponent(idxView, idxBase + i * idxBytes, idxType, false)
+            if (target >= acc.count) throw new MeshParseError('A sparse accessor points past its elements.', 'MALFORMED')
+            set(target, valView, valBase + i * elemBytes)
+        }
+    }
+
     /** Read an accessor as floats (normalized ints → 0–1 / −1–1), `size` components per element. */
     const readFloats = (index: number): {data: Float32Array; size: number} => {
         const acc = gltf.accessors?.[index]
@@ -217,59 +243,66 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
                 }
             }
         }
-        if (acc.sparse && acc.sparse.count > 0) {
-            const s = acc.sparse
-            const idx = viewBytes(s.indices.bufferView)
-            const val = viewBytes(s.values.bufferView)
-            const idxView = new DataView(idx.bytes.buffer, idx.bytes.byteOffset, idx.bytes.byteLength)
-            const valView = new DataView(val.bytes.buffer, val.bytes.byteOffset, val.bytes.byteLength)
-            const idxBytes = COMPONENT_BYTES[s.indices.componentType] ?? 4
-            for (let i = 0; i < s.count; i++) {
-                const target = readComponent(idxView, (s.indices.byteOffset ?? 0) + i * idxBytes, s.indices.componentType, false)
-                for (let c = 0; c < size; c++) {
-                    data[target * size + c] = readComponent(valView, (s.values.byteOffset ?? 0) + (i * size + c) * compBytes, acc.componentType, normalized)
-                }
-            }
-        }
+        forEachSparse(acc, size * compBytes, (target, values, offset) => {
+            for (let c = 0; c < size; c++) data[target * size + c] = readComponent(values, offset + c * compBytes, acc.componentType, normalized)
+        })
         return {data, size}
     }
 
+    /** Read an index accessor: a dense base (zeros when it has no buffer view), then its sparse substitutions. */
     const readIndices = (index: number): Uint32Array => {
         const acc = gltf.accessors?.[index]
-        if (!acc || acc.bufferView === undefined) throw new MeshParseError(`Missing index accessor ${index}.`, 'MALFORMED')
+        if (!acc || (acc.bufferView === undefined && !(acc.sparse && acc.sparse.count > 0))) {
+            throw new MeshParseError(`Missing index accessor ${index}.`, 'MALFORMED')
+        }
         const compBytes = COMPONENT_BYTES[acc.componentType]
         if (acc.componentType !== 5121 && acc.componentType !== 5123 && acc.componentType !== 5125) {
             throw new MeshParseError('Unsupported index type.', 'MALFORMED')
         }
-        const {bytes, stride} = viewBytes(acc.bufferView)
-        const step = stride || compBytes
-        const base = acc.byteOffset ?? 0
-        if (acc.count > 0 && base + step * (acc.count - 1) + compBytes > bytes.byteLength) {
-            throw new MeshParseError('An index accessor runs past its buffer view.', 'MALFORMED')
-        }
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
         const out = new Uint32Array(acc.count)
-        for (let i = 0; i < acc.count; i++) out[i] = readComponent(view, base + i * step, acc.componentType, false)
+        if (acc.bufferView !== undefined) {
+            const {bytes, stride} = viewBytes(acc.bufferView)
+            const step = stride || compBytes
+            const base = acc.byteOffset ?? 0
+            if (acc.count > 0 && base + step * (acc.count - 1) + compBytes > bytes.byteLength) {
+                throw new MeshParseError('An index accessor runs past its buffer view.', 'MALFORMED')
+            }
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+            for (let i = 0; i < acc.count; i++) out[i] = readComponent(view, base + i * step, acc.componentType, false)
+        }
+        forEachSparse(acc, compBytes, (target, values, offset) => {
+            out[target] = readComponent(values, offset, acc.componentType, false)
+        })
         return out
     }
 
     // ── Gather (mesh, world matrix) instances from the scene graph ──────────────────────────
     const nodes = gltf.nodes ?? []
     const instances: {mesh: number; matrix: Float64Array}[] = []
-    const visit = (nodeIndex: number, parent: Float64Array, depth: number) => {
-        const node = nodes[nodeIndex]
-        if (!node || depth > 64) return
-        const world = mat4Multiply(parent, nodeMatrix(node))
-        if (node.mesh !== undefined) instances.push({mesh: node.mesh, matrix: world})
-        for (const child of node.children ?? []) visit(child, world, depth + 1)
+    // glTF nodes form a strict tree: each node is reached at most once. A repeated reference (a
+    // node listed twice, its own child, two parents) would expand exponentially, so it's rejected.
+    const visited = new Set<number>()
+    const visit = (rootIndex: number) => {
+        const stack: {index: number; parent: Float64Array}[] = [{index: rootIndex, parent: mat4Identity()}]
+        while (stack.length) {
+            const {index, parent} = stack.pop()!
+            const node = nodes[index]
+            if (!node) continue
+            if (visited.has(index)) throw new MeshParseError('The model\'s node hierarchy isn\'t a tree (a node is used twice). Export it again.', 'MALFORMED')
+            visited.add(index)
+            const world = mat4Multiply(parent, nodeMatrix(node))
+            if (node.mesh !== undefined) instances.push({mesh: node.mesh, matrix: world})
+            const children = node.children ?? []
+            for (let k = children.length - 1; k >= 0; k--) stack.push({index: children[k], parent: world}) // depth-first, in file order
+        }
     }
     const scene = gltf.scenes?.[gltf.scene ?? 0]
     if (scene?.nodes?.length) {
-        for (const root of scene.nodes) visit(root, mat4Identity(), 0)
+        for (const root of scene.nodes) visit(root)
     } else if (nodes.length) {
         // No scene: treat every node nobody parents as a root.
         const childSet = new Set(nodes.flatMap((n) => n.children ?? []))
-        nodes.forEach((_, i) => { if (!childSet.has(i)) visit(i, mat4Identity(), 0) })
+        nodes.forEach((_, i) => { if (!childSet.has(i)) visit(i) })
     } else {
         // No nodes at all: every mesh, untransformed.
         (gltf.meshes ?? []).forEach((_, i) => instances.push({mesh: i, matrix: mat4Identity()}))

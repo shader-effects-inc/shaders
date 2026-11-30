@@ -390,7 +390,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
                 })
                 const spot = sub(fract(add(spotJitter, mul(vec2(R2_STEP[0], R2_STEP[1]), band.index))), vec2(0.5, 0.5))
                 const lookup = add(add(ctx.uv, toUV(pass.landing)), add(mul(stepX, spot.member('x')), mul(stepY, spot.member('y'))))
-                const beyond = mix(studio.room(pass.exit, envBlur), childTexture.sampleLevel(lookup).member('rgb'), pass.square)
+                const beyond = mix(studio.room(pass.exit, envBlur), call(unpremultiplyAlpha, 'unpremultiplyAlpha', [childTexture.sampleLevel(lookup)]).member('rgb'), pass.square)
                 const body = local(beerLambert(pass.path, absorb), 'body')
                 const fire = mul(studio.light(pass.bounce, mul(envBlur, 0.5)), mul(sub(1, pass.escape), mul(mul(body, body), u.innerFire)))
                 return add(mul(mul(beyond, body), pass.escape), fire)

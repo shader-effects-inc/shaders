@@ -191,8 +191,19 @@ export default function ShaderComponent(props: ShaderComponentProps) {
             setCaptureElement(el);
         } else {
             el.style.cssText = OVERLAY_WRAPPER_STYLE;
+            setOverlayElement(el);
         }
     };
+
+    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
+    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
+    const [overlayElement, setOverlayElement] = createSignal<HTMLElement | undefined>(undefined);
+    createEffect(() => {
+        const el = overlayElement();
+        if (!el) return;
+        el.style.display = props.visible === false ? 'none' : 'block';
+        el.style.opacity = props.opacity !== undefined ? String(props.opacity) : '';
+    });
 
     // DOM marker ref for determining render order from template position
     let markerRef: HTMLSpanElement | undefined;

@@ -4,6 +4,7 @@ import {CATALOG, type InputSpec, type InputType} from '@coreroot/std/document/ca
 import type {GraphArg, GraphNode, GraphPropSpec, StdGraphEnvelope} from '@coreroot/std/document/types'
 import {CLOUDS_EXAMPLE, OCEAN_EXAMPLE, ORB_EXAMPLE} from './stdGraphExamples'
 import {composeNodeTree} from '@coreroot/gpu/composer'
+import {tgpu} from '@coreroot/gpu/kit'
 import {authorError, onAuthorError} from '@coreroot/gpu/support'
 import {defineShaderEnvelope, validateShaderEnvelope, validateWgslEnvelope} from '@coreroot/std/document/index'
 import * as harness from './_patternHarness'
@@ -59,7 +60,7 @@ describe('std/document examples', () => {
             {id: 'f', op: 'fieldOf', body: [{id: 'c', op: 'splat3', args: {x: 'p.x'}}], result: '$c'},
             {id: 'n', op: 'normalFrom', args: {field: '$f', at: 'uv', eps: 0.01, strength: 1}},
             {id: 'out', op: 'rgba', args: {rgb: '$n', a: 1}},
-        ], '$out')).ok).toBe(true) // normalFrom samples .x of a vec3? No: fdSlope subtracts vec3s — allowed by types; runtime resolve decides.
+        ], '$out')).error).toMatch(/height field/)
         expect(validateStdGraph(base([
             {id: 'm', op: 'march', args: {steps: 99, entry: 0, length: 1}, body: [{id: 'e', op: 'splat3', args: {x: 'z'}}], result: '$e', absorb: '$e'},
             {id: 'out', op: 'rgba', args: {rgb: '$m.color', a: 1}},
@@ -149,13 +150,13 @@ function argFor(op: string, name: string, spec: InputSpec): GraphArg {
 }
 
 /** Wrap a node's value into a vec4 so it can be the output. */
-function toOutput(op: string, out: string, outputType: string): GraphNode[] {
+function toOutput(op: string, out: string, outputType: string, fieldValue = 'f32'): GraphNode[] {
     switch (outputType) {
         case 'f32': return [{id: 'o3', op: 'splat3', args: {x: out}}, {id: 'out', op: 'rgba', args: {rgb: '$o3', a: 1}}]
         case 'vec2': return [{id: 'out', op: 'vec4', args: {x: `${out}.x`, y: `${out}.y`, z: 0, w: 1}}]
         case 'vec3': return [{id: 'out', op: 'rgba', args: {rgb: out, a: 1}}]
         case 'vec4': return [{id: 'out', op: 'add', args: {a: out, b: 0}}]
-        case 'field': return [{id: 's', op: 'sample', args: {field: out, at: op === 'noiseField' ? '$v3' : 'uv'}}, {id: 'o3', op: 'splat3', args: {x: '$s'}}, {id: 'out', op: 'rgba', args: {rgb: '$o3', a: 1}}]
+        case 'field': return [{id: 's', op: 'sample', args: {field: out, at: op === 'noiseField' ? '$v3' : 'uv'}}, ...toOutput(op, '$s', fieldValue)]
         case 'palette': return [{id: 'r', op: 'ramp', args: {field: '$fld', palette: out}}, {id: 'out', op: 'add', args: {a: '$r', b: 0}}]
         case 'schedule': return [{id: 'w', op: 'waves', args: {x: 'uv.x', y: 'uv.y', t: 'time', schedule: out}}, {id: 'o3', op: 'splat3', args: {x: '$w'}}, {id: 'out', op: 'rgba', args: {rgb: '$o3', a: 1}}]
         default: throw new Error(`no output wrapper for ${outputType}`)
@@ -174,21 +175,22 @@ describe('std/document catalog sweep — every op composes and resolves', () => 
             const env: StdGraphEnvelope = {kind: 'std-graph', name: `Sweep ${op}`, props: HARNESS_PROPS, nodes, output: '$x'}
             const check = validateStdGraph(env)
             // The op itself must type; the output wrapper depends on what it returns.
+            // Output was not a colour — read the op's static type via a probe.
+            const probed = typeof def.output === 'function' ? def.output({}) : def.output
             let outputType = check.ok ? check.outputType! : ''
             if (!check.ok) {
-                // Output was not a colour — read the op's static type via a probe.
-                const rule = def.output
-                outputType = typeof rule === 'string' ? (rule === 'broadcast' ? 'f32' : rule) : typeof rule === 'function' ? String(rule({})) : 'record'
+                outputType = typeof probed === 'string' ? (probed === 'broadcast' ? 'f32' : probed) : 'field' in probed ? 'field' : 'record'
             }
+            const fieldValue = typeof probed === 'object' && 'field' in probed ? probed.field : 'f32'
             let finalNodes = nodes
             let output = '$x'
             if (outputType === 'record') {
-                const rule = def.output as {record: Record<string, string>}
+                const rule = probed as {record: Record<string, string>}
                 const [field, ftype] = Object.entries(rule.record).find(([, t]) => t === 'f32') ?? Object.entries(rule.record)[0]!
                 finalNodes = [...nodes, ...toOutput(op, `$x.${field}`, ftype)]
                 output = '$out'
             } else if (outputType !== 'vec4' && outputType !== 'vec3') {
-                finalNodes = [...nodes, ...toOutput(op, '$x', outputType)]
+                finalNodes = [...nodes, ...toOutput(op, '$x', outputType, fieldValue)]
                 output = '$out'
             }
             const full: StdGraphEnvelope = {...env, nodes: finalNodes, output}
@@ -492,6 +494,103 @@ describe('wgsl envelopes', () => {
         expect(validateWgslEnvelope({kind: 'wgsl', name: 'X', props: {r: {kind: 'range', default: 0}}, body: 'return vec4f(1.0);'}).error).toMatch(/need min and max/)
         expect(validateWgslEnvelope({kind: 'wgsl', name: 'X', props: {b: {kind: 'boolean', default: true}}, body: 'return vec4f(1.0);'} as never).error).toMatch(/use "checkbox"/)
         expect(validateWgslEnvelope({kind: 'wgsl', name: 'X', props: {t: {kind: 'text', default: 'hi'}}, body: 'return vec4f(1.0);'} as never).error).toMatch(/Text layer/)
+    })
+})
+
+describe('std/document review regressions', () => {
+    const graph = (nodes: GraphNode[], output = '$out', props: StdGraphEnvelope['props'] = HARNESS_PROPS): StdGraphEnvelope =>
+        ({kind: 'std-graph', name: 'R', props, nodes, output})
+    const rgbaOf = (rgb: string): GraphNode => ({id: 'out', op: 'rgba', args: {rgb, a: 1}})
+
+    it('builds from its own snapshot: editing the envelope afterwards changes neither body nor revision', () => {
+        const env = graph([{id: 'c', op: 'rgb', args: {r: 1, g: 0, b: 0}}, rgbaOf('$c')])
+        const def = defineStdGraph(env)
+        const wgslOf = () => tgpu.resolve([composeNodeTree(harness.buildRegistry([
+            {id: 'root', def: harness.RootContainer, parentId: null},
+            {id: 'g', def, parentId: 'root'},
+        ]).registry).finalPass.entry], {names: 'strict'})
+        const before = wgslOf()
+        ;(env.nodes[0]!.args as Record<string, GraphArg>).b = 1
+        const after = wgslOf()
+        expect(after).toBe(before)
+        expect(defineStdGraph(env).revision).not.toBe(def.revision)
+    })
+
+    it('gives a graph whose only clock reader is a word (evolving) the speed prop and the clock', () => {
+        const env = graph([
+            {id: 'nf', op: 'noiseField', args: {basis: 'perlin'}},
+            {id: 'ev', op: 'evolving', args: {field: '$nf', rate: 0.3}},
+            {id: 'pl', op: 'seededPlane', args: {field: '$ev', scale: '@f1', seed: '@f2'}},
+            {id: 's', op: 'sample', args: {field: '$pl', at: 'uv'}},
+            {id: 'g', op: 'splat3', args: {x: '$s'}},
+            rgbaOf('$g'),
+        ])
+        expect(validateStdGraph(env).usesTime).toBe(true)
+        const def = defineStdGraph(env)
+        expect(def.animatedTime).toEqual({speed: 'speed'})
+        expect(def.props).toHaveProperty('speed')
+        const res = resolveStdGraphWgsl(env)
+        if (!res.ok) throw new Error(res.error)
+        expect(res.wgsl).toMatch(/_animTime/)
+    })
+
+    it('refuses a swizzle that mixes xyzw and rgba, and keeps .rgb / .xy', () => {
+        const nodes = (sw: string): GraphNode[] => [{id: 'c', op: 'rgba', args: {rgb: [1, 0, 0], a: 1}}, {id: 'x', op: 'splat3', args: {x: `$c.${sw}`}}, rgbaOf('$x')]
+        expect(validateStdGraph(graph([{id: 'c', op: 'rgba', args: {rgb: [1, 0, 0], a: 1}}, rgbaOf('$c.rgx')])).error).toMatch(/not a swizzle/)
+        expect(validateStdGraph(graph(nodes('r'))).ok).toBe(true)
+        expect(validateStdGraph(graph([{id: 'c', op: 'rgba', args: {rgb: [1, 0, 0], a: 1}}, rgbaOf('$c.xyz')])).ok).toBe(true)
+    })
+
+    it('does not read a wgsl node\'s metadata as graph references', () => {
+        const env = graph([
+            {id: 'h', op: 'wgsl', args: {inputs: {q: 'uv'}, type: 'vec3', code: 'return vec3f(q, 0.5);', name: 'p', why: 'time'}},
+            rgbaOf('$h'),
+        ])
+        expect(validateStdGraph(env).ok).toBe(true)
+        const res = resolveStdGraphWgsl(env)
+        if (!res.ok) throw new Error(res.error)
+        expect(res.wgsl).not.toMatch(/_animTime/)
+    })
+
+    it('resolves layer items against the body scope they are written in', () => {
+        const env = graph([
+            {id: 'r', op: 'repeat', args: {count: 2}, body: [
+                {id: 'paint', op: 'splat3', args: {x: 'i'}},
+                {id: 'lay', op: 'layers', args: {items: [{paint: '$paint'}]}},
+                {id: 'l', op: 'luminance', args: {rgb: '$lay'}},
+            ], result: '$l'},
+            {id: 'g', op: 'splat3', args: {x: '$r'}},
+            rgbaOf('$g'),
+        ])
+        const res = resolveStdGraphWgsl(env)
+        if (!res.ok) throw new Error(res.error)
+    })
+
+    it('keeps cellDistances a vec2 field through sample', () => {
+        const env = graph([
+            {id: 'cells', op: 'cellDistances', args: {scale: '@f1', seed: '@f2'}},
+            {id: 's', op: 'sample', args: {field: '$cells', at: 'uv'}},
+            {id: 'out', op: 'vec4', args: {x: '$s.x', y: '$s.y', z: 0, w: 1}},
+        ])
+        expect(validateStdGraph(env).ok).toBe(true)
+        const res = resolveStdGraphWgsl(env)
+        if (!res.ok) throw new Error(res.error)
+    })
+
+    it('types a broadcast builtin the same way in both passes, splatting scalars beside a vector', () => {
+        const env = graph([
+            {id: 'c', op: 'clamp', args: {x: 0.5, lo: [0, 0], hi: [1, 1]}},
+            {id: 'out', op: 'vec4', args: {x: '$c.x', y: '$c.y', z: 0, w: 1}},
+        ])
+        expect(validateStdGraph(env).ok).toBe(true)
+        const res = resolveStdGraphWgsl(env)
+        if (!res.ok) throw new Error(res.error)
+        expect(res.wgsl).toMatch(/clamp\(vec2f\(0\.5\)/)
+    })
+
+    it('refuses a props manifest that is not an object, and non-finite float bounds', () => {
+        expect(validateStdGraph({...graph([{id: 'c', op: 'rgb', args: {r: 1, g: 0, b: 0}}, rgbaOf('$c')]), props: 42} as never).error).toMatch(/props must be an object/)
+        expect(validateStdGraph(graph([{id: 'c', op: 'rgb', args: {r: 1, g: 0, b: 0}}, rgbaOf('$c')], '$out', {k: {kind: 'float', default: 0, min: NaN, max: 1}})).error).toMatch(/finite/)
     })
 })
 

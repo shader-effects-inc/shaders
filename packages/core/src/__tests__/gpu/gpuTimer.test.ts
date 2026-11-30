@@ -29,7 +29,7 @@ describe('createGpuFrameTimer', () => {
         expect([a.beginningOfPassWriteIndex, a.endOfPassWriteIndex]).toEqual([0, 1])
         expect([b.beginningOfPassWriteIndex, b.endOfPassWriteIndex]).toEqual([2, 3])
         // 2ms + 0.5ms of GPU work; the 0.5ms gap between the passes does not count.
-        expect(await timer.read()).toEqual({ms: 2.5, passes: 2, perPass: [{label: 'unnamed pass', ms: 2.5, count: 2}]})
+        expect(await timer.read()).toEqual({ms: 2.5, passes: 2, untimed: 0, perPass: [{label: 'unnamed pass', ms: 2.5, count: 2}]})
         expect(resolved).toHaveLength(1)
     })
 
@@ -44,6 +44,7 @@ describe('createGpuFrameTimer', () => {
         expect(await timer.read()).toEqual({
             ms: 3.5,
             passes: 3,
+            untimed: 0,
             perPass: [
                 {label: "Galaxy · pass 'clouds'", ms: 2, count: 1},
                 {label: 'Galaxy', ms: 1, count: 1},
@@ -70,6 +71,17 @@ describe('createGpuFrameTimer', () => {
         let given = 0
         while (timer.next()) given++
         expect(given).toBe(64)
+    })
+
+    it('counts the passes past its slots, so a profile can say it is partial', async () => {
+        const {root} = mockRoot(Array.from({length: 128}, (_, i) => BigInt(i)))
+        const timer = createGpuFrameTimer(root)
+        timer.begin()
+        for (let i = 0; i < 66; i++) timer.next()
+        expect(await timer.read()).toMatchObject({passes: 64, untimed: 2})
+        timer.begin()
+        timer.next()
+        expect(await timer.read()).toMatchObject({passes: 1, untimed: 0})
     })
 
     it('knows when the device cannot time passes', () => {

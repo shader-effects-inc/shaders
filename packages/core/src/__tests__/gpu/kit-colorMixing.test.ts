@@ -156,6 +156,12 @@ describe('colorMixing — hue interpolation (shortest arc + achromatic endpoints
         expect(cm.mixHueShortest(3, 0, 1, 1, 0.5, 1, 0.001)).toBeCloseTo(1, 6)
         expect(cm.mixHueShortest(1, 1, -2.5, 0, 0.5, 1, 0.001)).toBeCloseTo(1, 6)
     })
+    it('mixHueShortest: a zero-weight endpoint lends no hue', () => {
+        // t = 0: a near-grey A keeps its own hue, not B's
+        expect(cm.mixHueShortest(3, 0.0005, 1, 1, 0, 1, 0.001)).toBeCloseTo(3, 6)
+        // t = 1 (wA = sw - wB = 0): a near-grey B keeps its own hue, not A's
+        expect(wrapDeg(cm.mixHueShortest(1, 1, -2.5, 0.0005, 1, 1, 0.001) * DEG)).toBeCloseTo(wrapDeg(-2.5 * DEG), 3)
+    })
 
     // Green (OKLCh h≈142°) and cyan (h≈195°) straddle atan2's ±π seam: the naive average lands
     // near -10° (pink). The shortest arc keeps the midpoint between them.

@@ -39,17 +39,23 @@ fn gaussianBlurH(cx: u32, cy: u32) {
   else {
     if ((stride <= 2f)) {
       let centerX = f32(inputCxI);
+      let halfSpan = (stride * 0.5f);
+      let invStride = (1f / stride);
       for (var i = 0; (i < count); i++) {
         let off = (i - ah);
         let x = (centerX + (f32(off) * stride));
-        let x0 = floor(x);
-        let fx = (x - x0);
-        let xa = clamp(i32(x0), 0i, inputWm1);
-        let xb = clamp((i32(x0) + 1i), 0i, inputWm1);
-        let texA = textureLoad(input, vec2u(u32(xa), u32(inputCyI)), 0);
-        let texB = textureLoad(input, vec2u(u32(xb), u32(inputCyI)), 0);
-        let w = weights[(off + 24i)];
-        sum = ((sum + (texA * (w * (1f - fx)))) + (texB * (w * fx)));
+        let lo = (x - halfSpan);
+        let hi = (x + halfSpan);
+        let first = i32(floor((lo + 0.5f)));
+        var run = vec4f();
+        for (var j = 0; (j < 3i); j++) {
+          let k = (first + j);
+          let kf = f32(k);
+          let cover = max((min(hi, (kf + 0.5f)) - max(lo, (kf - 0.5f))), 0f);
+          let sx = clamp(k, 0i, inputWm1);
+          run = (run + (textureLoad(input, vec2u(u32(sx), u32(inputCyI)), 0) * cover));
+        }
+        sum = (sum + (run * (weights[(off + 24i)] * invStride)));
       }
     }
     else {
@@ -104,17 +110,23 @@ fn gaussianBlurV(cx: u32, cy: u32) {
   else {
     if ((stride <= 2f)) {
       let centerY = f32(cyi);
+      let halfSpan = (stride * 0.5f);
+      let invStride = (1f / stride);
       for (var i = 0; (i < count); i++) {
         let off = (i - av);
         let y = (centerY + (f32(off) * stride));
-        let y0 = floor(y);
-        let fy = (y - y0);
-        let ya = clamp(i32(y0), 0i, 639i);
-        let yb = clamp((i32(y0) + 1i), 0i, 639i);
-        let texA = textureLoad(src, vec2u(cx, u32(ya)));
-        let texB = textureLoad(src, vec2u(cx, u32(yb)));
-        let w = weights[(off + 24i)];
-        sum = ((sum + (texA * (w * (1f - fy)))) + (texB * (w * fy)));
+        let lo = (y - halfSpan);
+        let hi = (y + halfSpan);
+        let first = i32(floor((lo + 0.5f)));
+        var run = vec4f();
+        for (var j = 0; (j < 3i); j++) {
+          let k = (first + j);
+          let kf = f32(k);
+          let cover = max((min(hi, (kf + 0.5f)) - max(lo, (kf - 0.5f))), 0f);
+          let sy = clamp(k, 0i, 639i);
+          run = (run + (textureLoad(src, vec2u(cx, u32(sy))) * cover));
+        }
+        sum = (sum + (run * (weights[(off + 24i)] * invStride)));
       }
     }
     else {

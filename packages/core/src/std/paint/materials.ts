@@ -50,7 +50,7 @@ import {effects, lighting, materialParts, noise, tonemap} from '../../gpu/kit/in
 import {sdfSpaceUV} from '../../gpu/kit/effects/glass'
 import {
     abs as absE, add, clamp as clampE, cos as cosE, cross as crossE, div, dot as dotE, exp as expE, exp2, float, fract as fractE,
-    length as lengthE, local, lt, max as maxE, min as minE, mix as mixE, mul, neg, normalize as normalizeE, pow as powE,
+    gt, length as lengthE, local, lt, max as maxE, min as minE, mix as mixE, mul, neg, normalize as normalizeE, pow as powE,
     reflect as reflectE, refract as refractE, select as selectE, sin as sinE, smoothstep as smoothstepE, splat3, sqrt as sqrtE,
     step as stepE, sub, vec2 as vec2E, vec3 as vec3E,
 } from '../math'
@@ -1127,19 +1127,20 @@ export function continuedField(
     // The continuation is a sphere-trace-safe LOWER bound — `max(beyond, border − beyond)`, the
     // shape being inside the square — not `border + beyond`, which is an upper bound a march
     // overshoots through. `at` uses the fast neighbour-quality taps (the sampler for ray marches
-    // and shadow rays). Analytic fields need nothing.
+    // and shadow rays). Analytic fields need nothing. Inside the square (`dist` 0) the field is
+    // returned as is, so interior distances keep their negative sign.
     const flatSvg = !frame.volumetric && isSvgShape(params.propValues.shapeSdfUrl, params.propValues.shape ?? params.getCpuValue?.('shape'))
     if (!flatSvg) return {sdf: field.sdf, outward: vec2E(0, 0), at: (uv) => frame.gradSampler(uv).member('x')}
     const uv = frame.sdfUV!
     const beyond = (p: Expr): Expr => sub(p, clampE(p, vec2E(0, 0), vec2E(1, 1)))
     const outward = local(beyond(uv), 'outward')
-    const continued = (border: Expr, dist: Expr): Expr => maxE(border, maxE(dist, sub(border, dist)))
+    const continued = (border: Expr, dist: Expr): Expr => selectE(gt(dist, 0), maxE(border, maxE(dist, sub(border, dist))), border)
     return {
-        sdf: local(continued(field.sdf, lengthE(outward)), 'sdfFar'),
+        sdf: local(continued(field.sdf, local(lengthE(outward), 'outwardDist')), 'sdfFar'),
         outward,
         at: (p) => {
-            const dist = lengthE(beyond(p))
-            return continued(frame.gradSampler(p).member('x'), dist)
+            const dist = local(lengthE(beyond(p)), 'beyondDist')
+            return continued(local(frame.gradSampler(p).member('x'), 'borderDist'), dist)
         },
     }
 }
@@ -1357,9 +1358,9 @@ export interface SpectralBand {
  * water, a diamond) traces each slice separately and lets this word mix them back into colour.
  * `body(band)` returns the rgb light seen at that slice; give it a slice-dependent index of
  * refraction and white edges fan into spectra. `samples` is how many slices (8 is smooth, 4 is
- * cheap; fixed when the shader compiles). `jitter` is a 0–1 per-pixel offset (`interleavedNoise`)
- * that turns banding between slices into fine grain; pass a constant 0.5 where neighbours must
- * agree. Anything the body reads from outside goes in `deps`. One real GPU loop.
+ * cheap, 2 the fewest that reach every colour; fixed when the shader compiles). `jitter` is a
+ * 0–1 per-pixel offset (`interleavedNoise`) that turns banding between slices into fine grain;
+ * pass a constant 0.5 where neighbours must agree. Anything the body reads from outside goes in `deps`. One real GPU loop.
  *
  * @example
  * ```ts
@@ -1375,6 +1376,11 @@ export function spectralSum(
     opts: {samples: number; jitter: Expr; deps?: Expr[]; hint?: string},
     body: (band: SpectralBand) => Expr,
 ): Expr {
+    // One slice can't reach all three colour bands (a lone slice at t = 0 has no green or blue),
+    // so white would come out red. Two evenly spaced slices cover every band at any jitter.
+    if (!Number.isInteger(opts.samples) || opts.samples < 2) {
+        throw new Error(`spectralSum: samples must be a whole number of at least 2 (got ${opts.samples})`)
+    }
     const sums = sampleSum(
         {count: opts.samples, sums: {light: 'vec3f', weight: 'vec3f'}, deps: [...(opts.deps ?? []), opts.jitter], hint: opts.hint ?? 'spectrum'},
         (index) => {
@@ -1535,10 +1541,14 @@ export interface AreaLightStudio {
  */
 export function areaLightStudio(opts: {panels: StudioPanel[]; room: StudioRoom; behind: Expr; hint?: string}): AreaLightStudio {
     const h = opts.hint ?? 'studio'
-    // Each panel's plane: a horizontal tangent and its up vector, built once.
+    // Each panel's plane: a horizontal tangent and its up vector, built once. A panel straight
+    // above or below has no horizontal tangent, so it takes the x axis made perpendicular to it.
     const frames = opts.panels.map((panel, i) => {
         const P = local(panel.toward, `${h}P${i}`)
-        const T = local(normalizeE(add(vec3E(P.member('z'), 0, neg(P.member('x'))), vec3E(1e-5, 0, 0))), `${h}T${i}`)
+        const level = local(vec3E(P.member('z'), 0, neg(P.member('x'))), `${h}Level${i}`)
+        const PP = local(dotE(P, P), `${h}PP${i}`)
+        const xAxis = sub(vec3E(1, 0, 0), mul(P, div(P.member('x'), PP)))
+        const T = local(normalizeE(selectE(gt(dotE(level, level), mul(PP, 1e-8)), level, xAxis)), `${h}T${i}`)
         const B = local(crossE(P, T), `${h}B${i}`)
         return {panel, P, T, B}
     })
@@ -1559,9 +1569,11 @@ export function areaLightStudio(opts: {panels: StudioPanel[]; room: StudioRoom; 
         const facing = local(dotE(dir, P), `${h}Facing`)
         const q = local(div(vec2E(dotE(dir, T), dotE(dir, B)), maxE(facing, 0.05)), `${h}Q`)
         const d = local(sub(absE(q), vec2E(panel.size[0], panel.size[1])), `${h}D`)
-        const edge = sub(add(lengthE(maxE(d, vec2E(0, 0))), minE(maxE(d.member('x'), d.member('y')), 0)), panel.rounding ?? 0)
-        const feather = add(panel.softness ?? 0.02, blur)
-        const lit = mul(sub(1, smoothstepE(neg(feather), feather, edge)), stepE(0, facing))
+        const edge = local(sub(add(lengthE(maxE(d, vec2E(0, 0))), minE(maxE(d.member('x'), d.member('y')), 0)), panel.rounding ?? 0), `${h}Edge`)
+        const feather = local(add(panel.softness ?? 0.02, blur), `${h}Feather`)
+        // smoothstep with equal edges is undefined in WGSL: a zero feather is a hard edge.
+        const inside = selectE(gt(feather, 0), sub(1, smoothstepE(neg(feather), feather, edge)), stepE(edge, 0))
+        const lit = mul(inside, stepE(0, facing))
         const core = panel.hotspot ? add(1, mul(expE(mul(dotE(q, q), -6)), panel.hotspot)) : float(1)
         return add(acc, mul(panel.color, mul(mul(lit, core), panel.gain)))
     }, room(dir, blur))
@@ -1618,8 +1630,11 @@ export function causticCast(sampleAt: (p: Expr) => Expr, opts: {
 }): {shadow: Expr; light: Expr} {
     const h = opts.hint ?? 'cast'
     const centre = vec2E(0.5, 0.5)
-    const along = local(normalizeE(add(opts.offset, vec2E(1e-5, 0))), `${h}Dir`)
-    const rel = local(sub(sub(opts.at, opts.offset), centre), `${h}Rel`)
+    // A zero offset has no direction (normalize is undefined there): fall back to +x.
+    const offset = local(opts.offset, `${h}Offset`)
+    const reach = local(lengthE(offset), `${h}Reach`)
+    const along = local(selectE(gt(reach, 0), div(offset, reach), vec2E(1, 0)), `${h}Dir`)
+    const rel = local(sub(sub(opts.at, offset), centre), `${h}Rel`)
     const q = local(sub(rel, mul(along, mul(dotE(rel, along), sub(1, opts.slant)))), `${h}Q`)
     const inside = local(neg(sampleAt(add(centre, q))), `${h}In`)
     const shadow = mul(smoothstepE(-0.04, 0.04, inside), add(0.28, mul(sub(1, smoothstepE(0, 0.17, inside)), 0.42)))

@@ -13,7 +13,7 @@
 import type {WgslBody} from '../wgsl'
 import type {ComputeStep} from '../../gpu/compute'
 import {createComputeModule, rewriteForModule, type ModuleResource} from './module'
-import {bodyText, canvasTexture, moduleFor, siblingReads} from './common'
+import {bindableBytes, bodyText, canvasTexture, finiteOption, floatLiteral, moduleFor, siblingReads} from './common'
 import {isPropRef, scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 import type {PropRef} from '../values'
 
@@ -79,8 +79,21 @@ const DRAW_PRELUDE = 'let targetSize = vec2f(f32(_a.y), f32(_a.z));'
 
 /** Fixed-point scale for the additive splat (colour units per 1.0). */
 // 4096: 1/4096 steps in linear light keep faint stars and soft edges from banding near black
-// (256 left ~13 sRGB levels there). Headroom: 2^32 / (64 × 4096) = 16k maximal splats per pixel.
+// (256 left ~13 sRGB levels there). Headroom: 2^32 / (64 × 4096) = 16k maximal splats per pixel;
+// past that a channel saturates (`_accAdd`) rather than wrapping to black.
 const FIX = 4096
+/** Bytes of accumulator per target pixel (four u32 channels). */
+const ACCUM_BYTES_PER_PIXEL = 16
+
+/**
+ * Add into an accumulator channel, saturating instead of wrapping. One add is at most 2^18, so
+ * a wrap leaves a small value that `atomicMax` lifts back to the ceiling; any later add that
+ * wraps from the ceiling does the same, so the channel ends the frame pinned there.
+ */
+const ACCUM_ADD = `fn _accAdd(k: u32, v: u32) {
+  let old = atomicAdd(&_acc[k], v);
+  if (old + v < old) { atomicMax(&_acc[k], 0xffffffffu); }
+}`
 
 function isMobile(): boolean {
     return typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)
@@ -134,7 +147,7 @@ export function particlesInput(opts: {
     resolution?: number
     neighbors?: {radius: number}
 }): ParticlesInput {
-    const max = Math.max(1, Math.min(1 << 20, Math.floor(opts.max ?? (typeof opts.count === 'number' ? opts.count : 65536))))
+    const max = Math.max(1, Math.min(1 << 20, Math.floor(finiteOption(opts.max ?? (typeof opts.count === 'number' ? opts.count : undefined), 65536, 'simulate.particles: max'))))
     const spawnArg = opts.spawn
     const spawn: ParticleSpawn | string =
         spawnArg === undefined ? 'scatter'
@@ -145,15 +158,17 @@ export function particlesInput(opts: {
         kind: 'simulate.particles' as const,
         count: opts.count,
         max,
-        mobileMax: Math.min(max, opts.mobile?.max ?? max),
+        mobileMax: Math.max(1, Math.min(max, Math.floor(finiteOption(opts.mobile?.max, max, 'simulate.particles: mobile.max')))),
         spawn,
         step: opts.step ? bodyText(opts.step) : null,
         forces: opts.forces ?? [],
-        lifetime: opts.lifetime ? {seconds: opts.lifetime.seconds, jitter: opts.lifetime.jitter ?? 0} : null,
+        lifetime: opts.lifetime
+            ? {seconds: finiteOption(opts.lifetime.seconds, 1, 'simulate.particles: lifetime.seconds'), jitter: finiteOption(opts.lifetime.jitter, 0, 'simulate.particles: lifetime.jitter')}
+            : null,
         draw: opts.draw ? bodyText(opts.draw) : null,
         splat: opts.splat ?? 'soft',
         normalize: opts.normalize ?? false,
-        resolution: Math.min(1, Math.max(0.25, opts.resolution ?? 1)),
+        resolution: Math.min(1, Math.max(0.25, finiteOption(opts.resolution, 1, 'simulate.particles: resolution'))),
         neighbors: opts.neighbors ?? null,
         // A cursor force or pointer spawn is data, invisible to the code scan: declare it.
         readsPointer: (opts.forces ?? []).some((f) => 'cursor' in f) || spawn === 'atPointer',
@@ -162,7 +177,9 @@ export function particlesInput(opts: {
         const stateless = opts.spawn === undefined && !node.step && node.forces.length === 0 && !node.lifetime && !!node.draw
         const cap = isMobile() ? node.mobileMax : node.max
         const live = () => Math.max(0, Math.min(cap, Math.floor(scalarValue(node.count, ctx.params, cap))))
-        const target = canvasTexture(ctx, {scale: node.resolution, label: `${ctx.name} (particles)`})
+        // The accumulator holds 16 bytes per target pixel in one binding, so the target's area is
+        // capped to what the device can bind (8.4 million pixels at the 128 MiB default).
+        const target = canvasTexture(ctx, {scale: node.resolution, maxPixels: Math.floor(bindableBytes(ctx.device) / ACCUM_BYTES_PER_PIXEL), label: `${ctx.name} (particles)`})
         const mod = moduleFor(ctx)
         const allCode = [typeof spawn === 'string' ? spawn : '', node.step ?? '', node.draw ?? ''].join('\n')
         const reads = siblingReads(ctx, allCode)
@@ -172,13 +189,13 @@ export function particlesInput(opts: {
 
         // Accumulation: 4 u32 per pixel, fixed point. Sized to the target; reallocated on resize.
         let accumPixels = target.width() * target.height()
-        let accum = ctx.device.createBuffer({size: accumPixels * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.name}:accum`})
+        let accum = ctx.device.createBuffer({size: accumPixels * ACCUM_BYTES_PER_PIXEL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.name}:accum`})
         ctx.onResize(() => {
             const px = target.width() * target.height()
             if (px === accumPixels) return
             accum.destroy()
             accumPixels = px
-            accum = ctx.device.createBuffer({size: px * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.name}:accum`})
+            accum = ctx.device.createBuffer({size: px * ACCUM_BYTES_PER_PIXEL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.name}:accum`})
         })
         ctx.onCleanup(() => accum.destroy())
         const state = stateless ? null : ctx.device.createBuffer({size: Math.max(16, cap * PARTICLE_STRIDE), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, label: `${ctx.name}:particles`})
@@ -209,19 +226,25 @@ fn crowdSlope(q: vec2f) -> vec2f {
   return vec2f(crowd(q + vec2f(e, 0.0)) - crowd(q - vec2f(e, 0.0)), crowd(q + vec2f(0.0, e)) - crowd(q - vec2f(0.0, e))) * 0.5;
 }` : ''
 
+        // A custom spawn's Particle may leave `alive` at 0, so the update marks it alive. A built-in
+        // spawn sets it itself: 0 when a shape spawn missed, so the slot retries next frame.
+        const customSpawn = typeof spawn === 'string' && !['scatter', 'ring', 'edge', 'atPointer'].includes(spawn)
         const spawnFn = (() => {
-            if (typeof spawn === 'string' && !['scatter', 'ring', 'edge', 'atPointer'].includes(spawn)) {
+            if (customSpawn) {
                 // The update module always calls _rehome; a custom spawn places its own homes.
                 return `fn _spawn(index: u32, rand: vec4f) -> Particle {\n${spawn}\n}\nfn _rehome(index: u32, p: Particle) -> Particle { return p; }`
             }
+            // From a shape, a slot whose 16 tries all miss stays dead and tries again next frame
+            // (with new random numbers), so no particle appears off the shape.
             const place = typeof spawn === 'object' && shapeSource
                 ? `var q = rand.xy;
+  var hit = false;
   for (var t = 0u; t < 16u; t++) {
-    let c = _shape(q);
-    if (c.a > 0.5) { break; }
-    q = _rand4(index, 97u + t).xy;
+    if (_shape(q).a > 0.5) { hit = true; break; }
+    q = _rand4(index, u32(rand.w * 65536.0) + 97u + t).xy;
   }
-  let pos = q;`
+  let pos = q;
+  let alive = select(0.0, 1.0, hit);`
                 : spawn === 'ring' ? `let a = rand.x * 6.2831853; let pos = vec2f(0.5) + vec2f(cos(a), sin(a)) * (0.3 + rand.y * 0.02);`
                     : spawn === 'edge' ? `let side = u32(rand.x * 4.0); let t = rand.y;
   let pos = select(select(select(vec2f(t, 0.0), vec2f(1.0, t), side == 1u), vec2f(t, 1.0), side == 2u), vec2f(0.0, t), side == 3u);`
@@ -244,7 +267,7 @@ fn crowdSlope(q: vec2f) -> vec2f {
                 : `fn _rehome(index: u32, p: Particle) -> Particle { return p; }`
             return `fn _spawn(index: u32, rand: vec4f) -> Particle {
   ${place}
-  return Particle(pos, vec2f(0.0), pos, 0.0, 0.0, rand.w, 1.0, vec2f(0.0), vec4f(1.0));
+  return Particle(pos, vec2f(0.0), pos, 0.0, 0.0, rand.w, ${typeof spawn === 'object' && shapeSource ? 'alive' : '1.0'}, vec2f(0.0), vec4f(1.0));
 }
 ${rehome}`
         })()
@@ -256,9 +279,7 @@ ${rehome}`
                 if (!ctx.props[v.name]) throw new Error(`simulate.particles: ${what}: p('${v.name}') is not a prop of this component`)
                 return `f32(${v.name})`
             }
-            const n = Number(v)
-            if (!Number.isFinite(n)) throw new Error(`simulate.particles: ${what} must be a number or p('prop')`)
-            return Number.isInteger(n) ? `${n}.0` : String(n)
+            return floatLiteral(Number(v), `simulate.particles: ${what} (a number or p('prop'))`)
         }
         const forceCode = node.forces.map((f) => {
             const [name, raw] = Object.entries(f)[0] as [string, unknown]
@@ -274,11 +295,11 @@ ${rehome}`
                 }
                 case 'vortex': {
                     const c = (f as {center?: readonly number[]}).center ?? [0.5, 0.5]
-                    return `{ let d = p.pos - vec2f(${c[0]}, ${c[1]}); p.vel += vec2f(-d.y, d.x) * ${k} * dt; }`
+                    return `{ let d = p.pos - vec2f(${floatLiteral(c[0], 'vortex center')}, ${floatLiteral(c[1], 'vortex center')}); p.vel += vec2f(-d.y, d.x) * ${k} * dt; }`
                 }
                 case 'orbit': {
                     const c = (f as {center?: readonly number[]}).center ?? [0.5, 0.5]
-                    return `{ let d = vec2f(${c[0]}, ${c[1]}) - p.pos; p.vel += normalize(d) * ${k} * dt / max(length(d), 0.05); }`
+                    return `{ let d = vec2f(${floatLiteral(c[0], 'orbit center')}, ${floatLiteral(c[1], 'orbit center')}) - p.pos; p.vel += normalize(d) * ${k} * dt / max(length(d), 0.05); }`
                 }
                 case 'wind': {
                     const s = arg((f as {scale?: unknown}).scale ?? 3, 'wind scale')
@@ -297,7 +318,9 @@ ${rehome}`
         const lifeCode = node.lifetime
             ? `let expired = p.age > p.life;`
             : `let expired = false;`
-        const lifeInit = node.lifetime ? `p.life = ${node.lifetime.seconds} * (1.0 + (rand.z - 0.5) * 2.0 * ${node.lifetime.jitter});` : `p.life = 1e9;`
+        const lifeInit = node.lifetime
+            ? `p.life = ${floatLiteral(node.lifetime.seconds, 'lifetime.seconds')} * (1.0 + (rand.z - 0.5) * 2.0 * ${floatLiteral(node.lifetime.jitter, 'lifetime.jitter')});`
+            : `p.life = 1e9;`
 
         const drawFn = node.draw
             ? (stateless
@@ -321,7 +344,11 @@ ${rehome}`
         const build = (label: string, entry: string, segments: {label: string; text: string; offset?: number}[], resources: ModuleResource[], wg: [number, number]) =>
             createComputeModule(mod, {
                 label: `${ctx.name}: ${label}`,
-                decls: decls + '\n' + (resources.some((r) => r.name === '_crowdTex') ? crowdFns : ''),
+                decls: [
+                    decls,
+                    resources.some((r) => r.name === '_crowdTex') ? crowdFns : '',
+                    resources.includes(accumRes) ? ACCUM_ADD : '',
+                ].filter(Boolean).join('\n'),
                 segments,
                 entry,
                 resources: [...common, ...resources],
@@ -344,7 +371,7 @@ ${rehome}`
     p = _spawn(index, r0);
     ${lifeInit.replace('rand.z', 'r0.z')}
     p.age = select(0.0, r0.z * p.life, _a.w == 1u && p.life < 1e8);
-    p.alive = 1.0;
+    ${customSpawn ? 'p.alive = 1.0;' : ''}
   }
   p = _rehome(index, p);
   _ps[index] = _step(index, rand, p);`, [...userSegments.slice(0, 1), {label: `${ctx.name} step`, text: rewriteForModule(stepFn, mod, reads), offset: node.step ? stepFn.slice(0, stepFn.indexOf(node.step)).split('\n').length - 1 : 0}], [...stateRes, ...crowdRead], [64, 1])
@@ -363,7 +390,7 @@ ${rehome}`
   if (px.x < 0 || px.y < 0 || px.x >= i32(_a.y) || px.y >= i32(_a.z)) { return; }
   let k = (u32(px.y) * _a.y + u32(px.x)) * 4u;
   let c = vec4u(clamp(pt.color, vec4f(0.0), vec4f(64.0)) * ${FIX}.0);
-  atomicAdd(&_acc[k], c.x); atomicAdd(&_acc[k + 1u], c.y); atomicAdd(&_acc[k + 2u], c.z); atomicAdd(&_acc[k + 3u], c.w);`
+  _accAdd(k, c.x); _accAdd(k + 1u, c.y); _accAdd(k + 2u, c.z); _accAdd(k + 3u, c.w);`
             : `  let size = vec2f(f32(_a.y), f32(_a.z));
   let center = pt.pos * size;
   let r = clamp(pt.size * 0.5, 0.5, 8.0);
@@ -376,7 +403,7 @@ ${rehome}`
     let w = (1.0 - d * d) * (1.0 - d * d)${node.normalize ? ' / max(1.0472 * r * r, 1.0)' : ''};
     let k = (u32(px.y) * _a.y + u32(px.x)) * 4u;
     let c = vec4u(clamp(pt.color * w, vec4f(0.0), vec4f(64.0)) * ${FIX}.0);
-    atomicAdd(&_acc[k], c.x); atomicAdd(&_acc[k + 1u], c.y); atomicAdd(&_acc[k + 2u], c.z); atomicAdd(&_acc[k + 3u], c.w);
+    _accAdd(k, c.x); _accAdd(k + 1u, c.y); _accAdd(k + 2u, c.z); _accAdd(k + 3u, c.w);
   } }`
         const crowdSplat = crowdCount ? `
   let cq = vec2i(clamp(pt.pos, vec2f(0.0), vec2f(0.999)) * ${CROWD}.0);
@@ -390,7 +417,8 @@ ${splatBody}${crowdSplat}`, userSegments.slice(1), [...stateRes, accumRes, ...cr
   if (gid.x >= size.x || gid.y >= size.y) { return; }
   let k = (gid.y * size.x + gid.x) * 4u;
   let c = vec4f(f32(atomicLoad(&_acc[k])), f32(atomicLoad(&_acc[k + 1u])), f32(atomicLoad(&_acc[k + 2u])), f32(atomicLoad(&_acc[k + 3u]))) / ${FIX}.0;
-  textureStore(_out, gid.xy, vec4f(c.rgb, min(c.a, 1.0)));`, [], [accumRes, {kind: 'storageTexture', name: '_out', format: 'rgba16float', texture: target.current}], [8, 8])
+  // A saturated channel is past what rgba16float holds: keep it at the format's largest value.
+  textureStore(_out, gid.xy, vec4f(min(c.rgb, vec3f(65504.0)), min(c.a, 1.0)));`, [], [accumRes, {kind: 'storageTexture', name: '_out', format: 'rgba16float', texture: target.current}], [8, 8])
         steps.push(resolve.step(() => [target.width(), target.height()]))
         if (crowd && crowdCount) {
             const crowdResolve = build('crowd', `  if (gid.x >= ${CROWD}u || gid.y >= ${CROWD}u) { return; }

@@ -153,7 +153,15 @@ function describeAuthorArg(arg: unknown): string {
 export function authorError(...args: unknown[]): void {
     if (authorErrorListeners.size) {
         const message = args.map(describeAuthorArg).join(' ')
-        for (const listener of authorErrorListeners) listener(message)
+        // A listener that throws must not silence the others, or break the caller's recovery
+        // (a compute fallback, the uncaptured-error handler's out-of-memory checks)
+        for (const listener of authorErrorListeners) {
+            try {
+                listener(message)
+            } catch (e) {
+                debugError('[gpu] onAuthorError listener threw:', e)
+            }
+        }
     }
     if (isShadersDebug() || customWgslUsed) console.error(...args)
 }

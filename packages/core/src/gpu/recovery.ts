@@ -63,6 +63,11 @@ export type DeviceLossVerdict =
 export interface CrashGuard {
     /** Record a (re-)registration. A new definition for a disabled id switches it back on. */
     noteLayer(id: string, definition: unknown): void
+    /**
+     * The layer was removed for good (unmounted, not a recovery reset): drop what was kept for
+     * it. A disabled layer stays disabled, so re-adding the same bad definition is still cut.
+     */
+    forgetLayer(id: string): void
     isDisabled(id: string): boolean
     disabledLayers(): GuardedLayer[]
     /** The device was lost while drawing a composition carrying `suspectIds` (user-WGSL layers). */
@@ -85,22 +90,22 @@ export function createCrashGuard(options: CrashGuardOptions = {}): CrashGuard {
     const now = options.now ?? Date.now
     const warn = options.warn ?? ((message: string) => console.warn(message))
 
-    /** Last definition seen per id, so a re-registration can tell "same layer" from "fixed layer". */
+    /** Definition of each registered layer, so a disable can record what it was disabled under. */
     const definitions = new Map<string, unknown>()
-    /** Disabled id → the definition it was disabled under. */
-    const disabled = new Map<string, unknown>()
+    /** Disabled id → the definition it was disabled under, and its name for the warning. */
+    const disabled = new Map<string, {definition: unknown; name: string}>()
     /** Composition key → timestamps of its device losses (pruned to the window). */
     const losses = new Map<string, number[]>()
 
-    const layerOf = (id: string): GuardedLayer => ({id, name: definitionName(definitions.get(id)) ?? id})
+    const layerOf = (id: string): GuardedLayer => ({id, name: disabled.get(id)?.name ?? definitionName(definitions.get(id)) ?? id})
 
     const describe = (layers: GuardedLayer[]): string =>
         layers.map((l) => (l.name === l.id ? `"${l.id}"` : `"${l.name}" (id ${l.id})`)).join(', ')
 
     const disable = (ids: readonly string[], why: string): GuardedLayer[] => {
         const fresh = ids.filter((id) => !disabled.has(id))
-        for (const id of fresh) disabled.set(id, definitions.get(id))
         const layers = fresh.map(layerOf)
+        for (const layer of layers) disabled.set(layer.id, {definition: definitions.get(layer.id), name: layer.name})
         if (layers.length) {
             const noun = layers.length === 1 ? 'layer' : 'layers'
             warn(`[shaders] Disabled ${noun} ${describe(layers)}: ${why}. Rendering the rest without it.`)
@@ -111,7 +116,11 @@ export function createCrashGuard(options: CrashGuardOptions = {}): CrashGuard {
     return {
         noteLayer(id, definition) {
             definitions.set(id, definition)
-            if (disabled.has(id) && disabled.get(id) !== definition) disabled.delete(id)
+            if (disabled.has(id) && disabled.get(id)!.definition !== definition) disabled.delete(id)
+        },
+
+        forgetLayer(id) {
+            definitions.delete(id)
         },
 
         isDisabled: (id) => disabled.has(id),
@@ -151,6 +160,7 @@ export interface RecoverableRenderer {
     setOnDeviceLost(callback: ((reason: string) => void) | null): void
     setOnCompositionBroken?(callback: ((nodeIds: string[], message: string) => void) | null): void
     getCustomWgslNodeIds?(): string[]
+    removeNode?(id: string): void
 }
 
 export interface GpuRecoveryOptions {
@@ -210,6 +220,9 @@ export function withGpuRecovery<R extends RecoverableRenderer>(renderer: R, opti
         } catch (e) {
             debugError('[gpu] onDeviceLost callback threw:', e)
         }
+        // The callback may have unmounted the host (disposeRecovery): rebuilding now would
+        // bring a renderer back for nothing
+        if (disposed) return
         const verdict = guard.deviceLost(suspects)
         try {
             renderer.cleanup()
@@ -273,9 +286,20 @@ export function withGpuRecovery<R extends RecoverableRenderer>(renderer: R, opti
                 const definition = rest[1]
                 if (definition !== undefined) guard.noteLayer(id, definition)
                 if (guard.isDisabled(id)) metadata = {...((metadata as object | null) ?? {}), visible: false}
+            } else {
+                // A null fragment is a host unmounting the layer
+                guard.forgetLayer(id)
             }
             renderer.registerNode(id, fragment, parentId, metadata, ...rest)
         },
+        ...(renderer.removeNode
+            ? {
+                removeNode: (id: string): void => {
+                    guard.forgetLayer(id)
+                    renderer.removeNode!(id)
+                },
+            }
+            : {}),
         updateNodeMetadata: (id: string, metadata: never): void => {
             const md = metadata as Record<string, unknown> | null
             if (md && 'visible' in md && guard.isDisabled(id)) {

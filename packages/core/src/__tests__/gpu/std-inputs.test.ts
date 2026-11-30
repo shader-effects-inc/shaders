@@ -3,7 +3,12 @@ import {tgpu} from '@coreroot/gpu/kit'
 import {composeNodeTree} from '@coreroot/gpu/composer'
 import {defineShader, wgsl, p} from '@coreroot/std'
 import {child, blur, bloom, previousFrame, pass, downsample, directionalBlur, text} from '@coreroot/std/inputs'
-import {planInputs} from '@coreroot/std/inputs/graph'
+import {buildOrder, planInputs} from '@coreroot/std/inputs/graph'
+import {buffer, events, kernel, struct} from '@coreroot/std/inputs'
+import {canvasTextureSize, floatLiteral} from '@coreroot/std/inputs/common'
+import {structDecls, type BufferHandle} from '@coreroot/std/inputs/compute'
+import {helperReach, rewriteForModule, type ModuleTextureRead} from '@coreroot/std/inputs/module'
+import type {InputTexture} from '@coreroot/std/inputs/types'
 import {libFn} from '@coreroot/std/wgslLibrary'
 import {transformColor} from '@coreroot/utilities/transformations'
 import {buildRegistry, RootContainer} from './_patternHarness'
@@ -202,5 +207,81 @@ describe('text shape outputs (distance, nearest, letters)', () => {
         const node = JSON.parse(JSON.stringify(text('A', {distance: true, letters: 300})))
         expect(node.distance).toBe(true)
         expect(node.letters).toBe(256)
+    })
+})
+
+describe('input kit edge cases', () => {
+    const tex = (format: GPUTextureFormat = 'rgba16float'): InputTexture => ({current: () => null, premultiplied: false, format, size: () => ({width: 1, height: 1})})
+
+    it('never gives a nested input the name of a listed one', () => {
+        const plan = planInputs({
+            _in0: pass(wgsl`return vec4f(uv, 0.0, 1.0);`),
+            streak: directionalBlur(downsample(child, {scale: 0.5}), {angle: 0, length: 10}),
+        })
+        const names = plan.inputs.map((i) => i.name)
+        expect(new Set(names).size).toBe(names.length)
+        expect(names).toContain('_in0')
+    })
+
+    it('builds an input read through a helper before the input whose code calls the helper', () => {
+        const plan = planInputs({
+            user: pass(wgsl`return lookup(uv);`),
+            producer: pass(wgsl`return vec4f(uv, 0.0, 1.0);`),
+        })
+        const helpers = 'fn lookup(p: vec2f) -> vec4f { return producer(p); }'
+        expect(buildOrder(plan.inputs, helpers).map((i) => i.name)).toEqual(['producer', 'user'])
+        expect(buildOrder(plan.inputs, null)).toBe(plan.inputs)
+    })
+
+    it('finds input reads inside the helpers a body reaches, and only those', () => {
+        const helpers = 'fn latest() -> vec4f { return clicks(0); }\nfn unused() -> vec4f { return other(0); }'
+        const {ids, fns} = helperReach(helpers, 'let e = latest();')
+        expect(ids.has('clicks')).toBe(true)
+        expect(ids.has('other')).toBe(false)
+        expect([...fns]).toEqual(['latest'])
+    })
+
+    it('gives reads whose names sanitize alike distinct helpers', () => {
+        const reads: ModuleTextureRead[] = [{call: 'field.slope', texture: tex()}, {call: 'field_slope', texture: tex()}]
+        const out = rewriteForModule('let a = field.slope(uv); let b = field_slope(uv);', {propSlots: []}, reads)
+        expect(out).toContain('_read_field_slope(uv)')
+        expect(out).toContain('_read_field_slope_1(uv)')
+    })
+
+    it('marks an r32float pass unfilterable and ignores child in comments', () => {
+        const plan = planInputs({h: pass(wgsl`// no child needed\nreturn vec4f(1.0);`, {format: 'r32float'})})
+        expect(plan.readsChild).toBe(false)
+        expect(plan.reads[0].unfilterable).toBe(true)
+        expect(planInputs({h: pass(wgsl`return child;`)}).readsChild).toBe(true)
+    })
+
+    it('keeps a positive maxAge below 100 ms and rejects bad numbers', () => {
+        expect(events('click', {maxAge: 0.01}).maxAge).toBe(0.01)
+        expect(() => events('click', {maxAge: 0})).toThrow(/maxAge/)
+        expect(() => previousFrame({frames: Number.NaN})).toThrow(/frames/)
+        expect(() => kernel('', {over: [0, 4]})).toThrow(/over/)
+    })
+
+    it('refuses two different structs under one name, and a buffer past the binding limit', () => {
+        const handle = (name: string, type: ReturnType<typeof struct>): BufferHandle => ({name, type, buffer: () => null as never, count: () => 1})
+        const a = struct('Item', {mass: 'f32'})
+        expect(structDecls([handle('x', a), handle('y', struct('Item', {mass: 'f32'}))])).toContain('struct Item')
+        expect(() => structDecls([handle('x', a), handle('y', struct('Item', {color: 'vec4f'}))])).toThrow(/'x' and 'y'/)
+        expect(() => buffer(struct('Big', {a: 'vec4f', b: 'vec4f', c: 'vec4f'}), 1 << 22)).toThrow(/bind/)
+    })
+
+    it('caps a canvas texture evenly, by side and by area', () => {
+        expect(canvasTextureSize({width: 3840, height: 2160}, {scale: 0.5, max: 1024})).toEqual({width: 1024, height: 576})
+        const big = canvasTextureSize({width: 5120, height: 2880}, {maxPixels: 8_388_608})
+        expect(big.width * big.height).toBeLessThanOrEqual(8_388_608)
+        expect(big.width / big.height).toBeCloseTo(16 / 9, 2)
+        expect(canvasTextureSize({width: 800, height: 600}, {scale: 0.5})).toEqual({width: 400, height: 300})
+    })
+
+    it('writes only valid WGSL float literals', () => {
+        expect(floatLiteral(2, 'x')).toBe('2.0')
+        expect(floatLiteral(-0.5, 'x')).toBe('(-0.5)')
+        expect(floatLiteral(1e21, 'x')).toBe('1e+21')
+        expect(() => floatLiteral(Infinity, 'halfLife')).toThrow(/halfLife/)
     })
 })

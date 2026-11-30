@@ -881,6 +881,12 @@ export interface RenderCallbackParams {
   elapsed?: number;
 
   /**
+   * Counts the renderer's frames, one up per frame drawn. Lets a callback reached twice in one
+   * frame tell it from the next frame even when `elapsed` didn't move (a zero-step capture).
+   */
+  frameId?: number;
+
+  /**
    * Current dimensions of the canvas
    */
   dimensions: {

@@ -134,6 +134,9 @@ let sampleCounter = 0
 /** The WGSL zero for a `sampleSum` accumulator type. */
 const ZERO_OF = {f32: '0.0', vec2f: 'vec2f(0.0)', vec3f: 'vec3f(0.0)', vec4f: 'vec4f(0.0)'} as const
 
+/** The largest `u32`: a `sampleSum` count is emitted as a `u32` literal loop bound. */
+const MAX_U32 = 0xffffffff
+
 /**
  * Add up several values over a fixed number of samples, in one real GPU loop.
  *
@@ -165,6 +168,11 @@ export function sampleSum<K extends string>(
     const id = sampleCounter++
     const keys = Object.keys(opts.sums) as K[]
     const hint = opts.hint ?? 'samples'
+    // The count becomes a `u32` literal loop bound: NaN, infinities and counts past the u32 range
+    // would emit WGSL that fails to compile far from this call.
+    if (!Number.isFinite(opts.count) || Math.round(opts.count) > MAX_U32) {
+        throw new Error(`sampleSum: count must be a finite number of samples up to ${MAX_U32} (got ${opts.count})`)
+    }
     const count = Math.max(1, Math.round(opts.count))
     const emitLoop = (ctx: EmitContext): string[] =>
         ctx.memo(`sampleSum:${id}`, () => {

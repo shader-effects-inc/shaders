@@ -9,7 +9,7 @@
  * the field pipeline (composition-time `Field` objects sampled via `sample`/`ramp`), light,
  * colour, compose. The algebra (`add`, `mul`, …) is seasoning — the manifest says so.
  */
-import type {Expr, GpuFragmentParams} from '../../gpu/contract'
+import {Expr, type GpuFragmentParams} from '../../gpu/contract'
 import {call, floatE} from '../../gpu/composer'
 import {animatedTime} from '../../gpu/porters'
 import {colorMixing} from '../../gpu/kit/index'
@@ -86,6 +86,7 @@ export type OutputRule =
     | GraphValueType
     | 'broadcast' // the widest numeric input type (all vectors must agree)
     | {record: Record<string, GraphValueType>}
+    | {field: NumericType} // a field whose samples are not f32 (what `sample` yields)
     | ((inputs: Record<string, StaticType | undefined>) => GraphValueType | {record: Record<string, GraphValueType>})
 
 export interface BuildCtx {
@@ -110,6 +111,11 @@ export interface OpDef {
     build: (args: Record<string, Val | undefined>, ctx: BuildCtx) => Val
     /** Control ops carry a body; handled by the interpreter, documented here. */
     control?: 'repeat' | 'fieldOf' | 'march' | 'wgsl'
+    /**
+     * The word reads the node clock itself (`animatedTime`), not through a `time` input: a graph
+     * using it gains the `speed` prop and the clock, exactly as one reading `time` does.
+     */
+    readsClock?: true
 }
 
 // ── Coercion helpers ────────────────────────────────────────────────────────────────────
@@ -209,6 +215,38 @@ function broadcastType(vals: (Val | undefined)[]): NumericType {
 const same = (v: Val | undefined, expr: Expr): Val => ({type: typeOf(v), expr})
 const bcast = (vals: (Val | undefined)[], expr: Expr): Val => ({type: broadcastType(vals), expr})
 
+const VEC_CONSTRUCTOR: Record<Exclude<NumericType, 'f32'>, string> = {vec2: 'vec2f', vec3: 'vec3f', vec4: 'vec4f'}
+
+/**
+ * A broadcast op's operand at the op's width (`broadcastType` of all its numeric inputs, the
+ * width the validator's `broadcast` rule gives): a scalar splatted (`vec3f(x)`), a vector as is.
+ * For the WGSL builtins (`clamp`, `smoothstep`, `mix`, `min`, `select`…) that take one type
+ * throughout, where a bare scalar beside a vector does not compile.
+ */
+function widened(v: Val | undefined, type: NumericType, name: string): Expr {
+    const e = num(v, name)
+    if (type === 'f32' || typeOf(v) !== 'f32') return e
+    const ctor = VEC_CONSTRUCTOR[type]
+    return new Expr((ctx) => `${ctor}(${e._emit(ctx)})`)
+}
+
+/** A constant at a numeric width: `0.5`, or `vec3f(0.5)` beside a vec3. */
+function constAt(n: number, type: NumericType): Expr {
+    return widened({type: 'literal', value: n}, type, 'constant')
+}
+
+/** A builtin over broadcast operands: every operand at the shared width, the result typed by it. */
+function builtin(vals: Record<string, Val | undefined>, fn: (...operands: Expr[]) => Expr): Val {
+    const type = broadcastType(Object.values(vals))
+    return {type, expr: fn(...Object.entries(vals).map(([name, v]) => widened(v, type, name)))}
+}
+
+/** Slopes and normals are of a height field: refuse a field whose samples are vectors. */
+function heightFieldOnly(op: string, field: StaticType | undefined): void {
+    const v = field?.valueType
+    if (v && v !== 'f32') throw new StdGraphError(`${op} needs a height field (a fieldOf result that is f32), got a ${v} field`)
+}
+
 // ── Input shorthands ────────────────────────────────────────────────────────────────────
 
 const N = (doc: string, optional = false): InputSpec => ({type: 'num', doc, optional})
@@ -224,13 +262,19 @@ const PPOS = (doc: string, optional = false): InputSpec => ({type: 'prop:positio
 const PFLOAT = (doc: string, optional = false): InputSpec => ({type: 'prop:float', doc, optional})
 const ENUM = (values: string[], doc: string, optional = false): InputSpec => ({type: 'enum', values, doc, optional})
 
-const unary = (section: string, doc: string, fn: (x: Expr) => Expr): OpDef => ({
+/** `fn` gets x and `k`, which writes a constant at x's width (for builtins such as `max(x, k(0))`). */
+const unary = (section: string, doc: string, fn: (x: Expr, k: (n: number) => Expr) => Expr): OpDef => ({
     section, doc, inputs: {x: N('')}, output: 'broadcast',
-    build: (a) => same(a.x, fn(num(a.x, 'x'))),
+    build: (a) => same(a.x, fn(num(a.x, 'x'), (n) => constAt(n, typeOf(a.x)))),
 })
 const binary = (section: string, doc: string, fn: (a: Expr, b: Expr) => Expr): OpDef => ({
     section, doc, inputs: {a: N(''), b: N('')}, output: 'broadcast',
     build: (a) => bcast([a.a, a.b], fn(num(a.a, 'a'), num(a.b, 'b'))),
+})
+/** A binary WGSL builtin (`min`, `pow`…): unlike an operator, it wants both operands one type. */
+const binaryBuiltin = (section: string, doc: string, fn: (a: Expr, b: Expr) => Expr): OpDef => ({
+    section, doc, inputs: {a: N(''), b: N('')}, output: 'broadcast',
+    build: (a) => builtin({a: a.a, b: a.b}, fn),
 })
 
 // ── The catalog ─────────────────────────────────────────────────────────────────────────
@@ -241,10 +285,16 @@ export const CATALOG: Record<string, OpDef> = {
     sub: binary('algebra', 'a − b', m.sub),
     mul: binary('algebra', 'a × b (scalar × vector broadcasts)', m.mul),
     div: binary('algebra', 'a ÷ b', m.div),
-    min: binary('algebra', 'min(a, b)', m.min),
-    max: binary('algebra', 'max(a, b)', m.max),
-    pow: binary('algebra', 'a ^ b (a should be ≥ 0)', (a, b) => m.pow(m.max(a, 0), b)),
-    step: binary('algebra', '0 below edge a, 1 at/above: step(a, b) = b ≥ a ? 1 : 0', m.step),
+    min: binaryBuiltin('algebra', 'min(a, b)', m.min),
+    max: binaryBuiltin('algebra', 'max(a, b)', m.max),
+    pow: {
+        section: 'algebra', doc: 'a ^ b (a should be ≥ 0)', inputs: {a: N(''), b: N('')}, output: 'broadcast',
+        build: (a) => {
+            const type = broadcastType([a.a, a.b])
+            return {type, expr: m.pow(m.max(widened(a.a, type, 'a'), constAt(0, type)), widened(a.b, type, 'b'))}
+        },
+    },
+    step: binaryBuiltin('algebra', '0 below edge a, 1 at/above: step(a, b) = b ≥ a ? 1 : 0', m.step),
     distance: {
         section: 'algebra', doc: 'Euclidean distance between two points/vectors',
         inputs: {a: VEC(''), b: VEC('')}, output: 'f32',
@@ -260,26 +310,26 @@ export const CATALOG: Record<string, OpDef> = {
     abs: unary('algebra', '|x|', m.abs),
     floor: unary('algebra', 'floor(x)', m.floor),
     fract: unary('algebra', 'fract(x) — the repeating 0..1 sawtooth', m.fract),
-    sqrt: unary('algebra', '√x (x clamped ≥ 0)', (x) => m.sqrt(m.max(x, 0))),
+    sqrt: unary('algebra', '√x (x clamped ≥ 0)', (x, k) => m.sqrt(m.max(x, k(0)))),
     exp: unary('algebra', 'e^x', m.exp),
     sin: unary('algebra', 'sin(x) (radians)', m.sin),
     cos: unary('algebra', 'cos(x) (radians)', m.cos),
-    saturate: unary('algebra', 'clamp(x, 0, 1)', (x) => m.clamp(x, 0, 1)),
+    saturate: unary('algebra', 'clamp(x, 0, 1)', (x, k) => m.clamp(x, k(0), k(1))),
     oneMinus: unary('algebra', '1 − x', (x) => m.sub(1, x)),
     atan2: {section: 'algebra', doc: 'atan2(y, x) in radians (−π..π)', inputs: {y: F(''), x: F('')}, output: 'f32', build: (a) => f32(m.atan2(num(a.y, 'y'), num(a.x, 'x')))},
     clamp: {
         section: 'algebra', doc: 'clamp(x, lo, hi)', inputs: {x: N(''), lo: N(''), hi: N('')}, output: 'broadcast',
-        build: (a) => same(a.x, m.clamp(num(a.x, 'x'), num(a.lo, 'lo'), num(a.hi, 'hi'))),
+        build: (a) => builtin({x: a.x, lo: a.lo, hi: a.hi}, m.clamp),
     },
     mix: {
         section: 'algebra', doc: 'linear blend a→b by t (t may be a scalar or a matching vector)',
         inputs: {a: N(''), b: N(''), t: N('0 = a, 1 = b')}, output: 'broadcast',
-        build: (a) => bcast([a.a, a.b], m.mix(num(a.a, 'a'), num(a.b, 'b'), num(a.t, 't'))),
+        build: (a) => builtin({a: a.a, b: a.b, t: a.t}, m.mix),
     },
     smoothstep: {
         section: 'algebra', doc: 'smooth 0→1 ramp as x rises from e0 to e1 — THE soft threshold',
         inputs: {e0: N(''), e1: N(''), x: N('')}, output: 'broadcast',
-        build: (a) => same(a.x, m.smoothstep(num(a.e0, 'e0'), num(a.e1, 'e1'), num(a.x, 'x'))),
+        build: (a) => builtin({e0: a.e0, e1: a.e1, x: a.x}, m.smoothstep),
     },
     remap: {
         section: 'algebra', doc: 'map x from [from0, from1] onto [to0, to1] (unclamped)',
@@ -293,12 +343,15 @@ export const CATALOG: Record<string, OpDef> = {
     ifLess: {
         section: 'algebra', doc: 'a < b ? then : else',
         inputs: {a: F(''), b: F(''), then: N(''), else: N('')}, output: 'broadcast',
-        build: (a) => bcast([a.then, a.else], m.select(m.lt(num(a.a, 'a'), num(a.b, 'b')), num(a.then, 'then'), num(a.else, 'else'))),
+        build: (a) => {
+            const type = broadcastType([a.then, a.else])
+            return {type, expr: m.select(m.lt(num(a.a, 'a'), num(a.b, 'b')), widened(a.then, type, 'then'), widened(a.else, type, 'else'))}
+        },
     },
     gaussian: {
         section: 'algebra', doc: 'exp(−(d/width)²) — a soft bell over a distance (glow cores, falloffs)',
         inputs: {d: N('distance'), width: N('where the bell has fallen to 1/e')}, output: 'broadcast',
-        build: (a) => same(a.d, m.gaussBell(m.div(num(a.d, 'd'), num(a.width, 'width')), 1)),
+        build: (a) => bcast([a.d, a.width], m.gaussBell(m.div(num(a.d, 'd'), num(a.width, 'width')), 1)),
     },
 
     // ── Vectors ──
@@ -548,23 +601,23 @@ export const CATALOG: Record<string, OpDef> = {
     diamondField: {section: 'fields', doc: 'diamond→square distance from a centre prop (roundness 0 = diamond, 1 = square)', inputs: {center: PPOS(''), size: N(''), rotation: N('', true), roundness: N('', true)}, output: 'field', build: (a) => fieldV(dist.diamond({center: propRef(a.center, 'center'), size: asSpec(a.size), rotation: asSpec(a.rotation, 0), roundness: asSpec(a.roundness, 0)}))},
     noiseField: {section: 'fields', doc: 'a 3D noise basis as a field (0..1; mx3signed is −1..1) — lift it onto the screen with `volume`', inputs: {basis: ENUM(['mx3', 'perlin', 'value', 'mx3signed'], 'noise basis')}, output: 'field', build: (a) => fieldV(noiseField(enumOf(a.basis) as 'mx3'))},
     volume: {section: 'fields', doc: 'lift a 3D-coordinate field onto the screen (aspect-corrected slab), zoomed exponentially by scale', inputs: {field: FIELD(''), scale: N('')}, output: 'field', build: (a) => fieldV(scaledVolume(fieldOf(a.field), {scale: asSpec(a.scale)}))},
-    warpedField: {section: 'fields', doc: 'domain-warp a field over time — smooth noise becomes flowing plasma', inputs: {field: FIELD(''), amount: N(''), timeScale: C('', true)}, output: 'field', build: (a) => fieldV(warped(fieldOf(a.field), {amount: asSpec(a.amount), timeScale: a.timeScale ? konst(a.timeScale) : undefined}))},
-    evolving: {section: 'fields', doc: 'walk a 2D field\'s third axis with time so it morphs in place (rate scales the evolution)', inputs: {field: FIELD(''), rate: C('')}, output: 'field', build: (a) => fieldV(evolving(fieldOf(a.field), {rate: konst(a.rate, 'rate')}))},
+    warpedField: {section: 'fields', readsClock: true, doc: 'domain-warp a field over time — smooth noise becomes flowing plasma', inputs: {field: FIELD(''), amount: N(''), timeScale: C('', true)}, output: 'field', build: (a) => fieldV(warped(fieldOf(a.field), {amount: asSpec(a.amount), timeScale: a.timeScale ? konst(a.timeScale) : undefined}))},
+    evolving: {section: 'fields', readsClock: true, doc: 'walk a 2D field\'s third axis with time so it morphs in place (rate scales the evolution)', inputs: {field: FIELD(''), rate: C('')}, output: 'field', build: (a) => fieldV(evolving(fieldOf(a.field), {rate: konst(a.rate, 'rate')}))},
     seededPlane: {section: 'fields', doc: 'exponential-scale noise framing: aspect-correct, scale by exp(scale prop), offset by seed prop', inputs: {field: FIELD(''), scale: PFLOAT(''), seed: PFLOAT('')}, output: 'field', build: (a) => fieldV(seededPlane(fieldOf(a.field), {scale: propRef(a.scale, 'scale'), seed: propRef(a.seed, 'seed')}))},
     scaledPlane: {section: 'fields', doc: 'linear-scale framing: aspect-correct and multiply by a scale prop', inputs: {field: FIELD(''), scale: PFLOAT('')}, output: 'field', build: (a) => fieldV(scaledPlane(fieldOf(a.field), {scale: propRef(a.scale, 'scale')}))},
     rings: {section: 'fields', doc: 'concentric repetition of a field (count rings)', inputs: {field: FIELD(''), count: N('')}, output: 'field', build: (a) => fieldV(rings(fieldOf(a.field), asSpec(a.count)))},
     tiles: {section: 'fields', doc: 'wrapped repetition of a field (count cycles)', inputs: {field: FIELD(''), count: N('')}, output: 'field', build: (a) => fieldV(tiles(fieldOf(a.field), asSpec(a.count)))},
     tone: {section: 'fields', doc: 'tone-shape a unit field: glow spreads, contrast about mid-grey, balance 0..100 shifts', inputs: {field: FIELD(''), glow: N(''), contrast: N(''), balance: N('')}, output: 'field', build: (a) => fieldV(tone(fieldOf(a.field), {glow: asSpec(a.glow), contrast: asSpec(a.contrast), balance: asSpec(a.balance), invert: true}))},
     thresholdField: {section: 'fields', doc: 'soft threshold of a signed field: to 0..1 then smoothstep low→high', inputs: {field: FIELD(''), low: C(''), high: C(''), bias: N('', true)}, output: 'field', build: (a) => fieldV(threshold(fieldOf(a.field), {low: konst(a.low, 'low'), high: konst(a.high, 'high'), bias: a.bias ? asSpec(a.bias) as FieldScalar : undefined}))},
-    flowField: {section: 'fields', doc: 'the layered trig flow pattern (nested sin/cos domain warps), signed, animated', inputs: {detail: N('')}, output: 'field', build: (a) => fieldV(flowField({detail: asSpec(a.detail)}))},
-    pulseField: {section: 'fields', doc: 'brightness pulse from a field: sin(t·speed + field·span)·depth + 1', inputs: {field: FIELD(''), speed: C(''), span: C(''), depth: C('')}, output: 'field', build: (a) => fieldV(pulse(fieldOf(a.field), {speed: konst(a.speed), span: konst(a.span), depth: konst(a.depth)}))},
+    flowField: {section: 'fields', readsClock: true, doc: 'the layered trig flow pattern (nested sin/cos domain warps), signed, animated', inputs: {detail: N('')}, output: 'field', build: (a) => fieldV(flowField({detail: asSpec(a.detail)}))},
+    pulseField: {section: 'fields', readsClock: true, doc: 'brightness pulse from a field: sin(t·speed + field·span)·depth + 1', inputs: {field: FIELD(''), speed: C(''), span: C(''), depth: C('')}, output: 'field', build: (a) => fieldV(pulse(fieldOf(a.field), {speed: konst(a.speed), span: konst(a.span), depth: konst(a.depth)}))},
     unitized: {section: 'fields', doc: 'signed −1..1 field → 0..1', inputs: {field: FIELD('')}, output: 'field', build: (a) => fieldV(unitized(fieldOf(a.field)))},
     noiseTone: {section: 'fields', doc: 'the standard noise tone tail: contrast + balance props, inverted so colorA reads low', inputs: {field: FIELD(''), contrast: PFLOAT('', true), balance: PFLOAT('', true)}, output: 'field', build: (a) => fieldV(noiseTone(fieldOf(a.field), {contrast: a.contrast ? propRef(a.contrast, 'contrast') : undefined, balance: a.balance ? propRef(a.balance, 'balance') : undefined}))},
-    gaborGrains: {section: 'fields', doc: 'oriented sine grains (frequency prop), phase-animated, signed — over a scaledPlane/seededPlane coordinate', inputs: {frequency: PFLOAT('')}, output: 'field', build: (a) => fieldV(gaborGrains({frequency: propRef(a.frequency, 'frequency')}))},
-    waveletBands: {section: 'fields', doc: 'rotating banded wavelets (detail prop = octave ratio), animated, signed', inputs: {detail: PFLOAT('')}, output: 'field', build: (a) => fieldV(waveletBands({detail: propRef(a.detail, 'detail')}))},
+    gaborGrains: {section: 'fields', readsClock: true, doc: 'oriented sine grains (frequency prop), phase-animated, signed — over a scaledPlane/seededPlane coordinate', inputs: {frequency: PFLOAT('')}, output: 'field', build: (a) => fieldV(gaborGrains({frequency: propRef(a.frequency, 'frequency')}))},
+    waveletBands: {section: 'fields', readsClock: true, doc: 'rotating banded wavelets (detail prop = octave ratio), animated, signed', inputs: {detail: PFLOAT('')}, output: 'field', build: (a) => fieldV(waveletBands({detail: propRef(a.detail, 'detail')}))},
     erosionRidges: {section: 'fields', doc: 'branching hydraulic-erosion ridge height, static, signed (sample over a plane coordinate)', inputs: {}, output: 'field', build: () => fieldV(erosionRidges())},
-    curlSpeed: {section: 'fields', doc: 'swirling curl-flow speed 0..1, morphing at rate × clock', inputs: {rate: C('')}, output: 'field', build: (a) => fieldV(curlSpeed({rate: konst(a.rate, 'rate')}))},
-    cellDistances: {section: 'fields', doc: 'nearest-two voronoi distances vec2(d1, d2) over the aspect plane at a scale prop, drifting on the clock', inputs: {scale: PFLOAT(''), seed: PFLOAT('')}, output: 'field', build: (a) => fieldV(cellDistances({scale: propRef(a.scale, 'scale'), seed: propRef(a.seed, 'seed')}))},
+    curlSpeed: {section: 'fields', readsClock: true, doc: 'swirling curl-flow speed 0..1, morphing at rate × clock', inputs: {rate: C('')}, output: 'field', build: (a) => fieldV(curlSpeed({rate: konst(a.rate, 'rate')}))},
+    cellDistances: {section: 'fields', readsClock: true, doc: 'nearest-two voronoi distances vec2(d1, d2) over the aspect plane at a scale prop, drifting on the clock', inputs: {scale: PFLOAT(''), seed: PFLOAT('')}, output: {field: 'vec2'}, build: (a) => ({type: 'field', field: cellDistances({scale: propRef(a.scale, 'scale'), seed: propRef(a.seed, 'seed')}), valueType: 'vec2'})},
     cellFill: {section: 'fields', doc: 'F1/F2 fill gradient of cellDistances; edgeIntensity prop = how far the edge colour reaches in', inputs: {cells: FIELD(''), edgeIntensity: PFLOAT('')}, output: 'field', build: (a) => fieldV(cellFill(fieldOf(a.cells, 'cells'), {edgeIntensity: propRef(a.edgeIntensity, 'edgeIntensity')}))},
     cellBorders: {section: 'fields', doc: 'cell boundary mask of cellDistances (0 on borders, 1 inside)', inputs: {cells: FIELD(''), softness: PFLOAT(''), scale: PFLOAT('')}, output: 'field', build: (a) => fieldV(cellBorders(fieldOf(a.cells, 'cells'), {softness: propRef(a.softness, 'softness'), scale: propRef(a.scale, 'scale')}))},
     sample: {
@@ -575,7 +628,11 @@ export const CATALOG: Record<string, OpDef> = {
     },
     slope: {
         section: 'fields', doc: 'finite-difference slope of a field at a 2D point: `value`, `dx`, `dy` — true derivatives (change per unit of `at`, already divided by eps), so a field with fine detail gives large values: scale them down before building a normal. The relief-to-normal bridge (use with a `fieldOf` height field)',
-        inputs: {field: FIELD(''), at: V2(''), eps: C('step, ~0.01')}, output: {record: {value: 'f32', dx: 'f32', dy: 'f32'}},
+        inputs: {field: FIELD(''), at: V2(''), eps: C('step, ~0.01')},
+        output: (i) => {
+            heightFieldOnly('slope', i.field)
+            return {record: {value: 'f32', dx: 'f32', dy: 'f32'}}
+        },
         build: (a, ctx) => {
             const field = fieldOf(a.field)
             const r = fdSlope((q) => field(ctx.params, q), num(a.at, 'at'), konst(a.eps, 'eps'))
@@ -584,7 +641,11 @@ export const CATALOG: Record<string, OpDef> = {
     },
     normalFrom: {
         section: 'fields', doc: 'surface normal (vec3, +z toward the viewer) of a height field at a 2D point; strength scales the relief. Light it with `shine`/`lambert`',
-        inputs: {field: FIELD('a fieldOf height field'), at: V2(''), eps: C('~0.01'), strength: N('')}, output: 'vec3',
+        inputs: {field: FIELD('a fieldOf height field'), at: V2(''), eps: C('~0.01'), strength: N('')},
+        output: (i) => {
+            heightFieldOnly('normalFrom', i.field)
+            return 'vec3'
+        },
         build: (a, ctx) => {
             const field = fieldOf(a.field)
             const r = fdSlope((q) => field(ctx.params, q), num(a.at, 'at'), konst(a.eps, 'eps'), 'hn')
@@ -672,7 +733,7 @@ export const CATALOG: Record<string, OpDef> = {
         },
     },
     emissiveAlpha: {section: 'compose', doc: 'light → straight-alpha rgba: alpha = the peak channel, colour = light ÷ alpha. THE output step for glows/flares drawn over transparency', inputs: {rgb: V3('')}, output: 'vec4', build: (a) => vec4v(emissiveAlpha(num(a.rgb, 'rgb')))},
-    dithered: {section: 'compose', doc: 'the always-on ±0.002 output dither on a final rgba (hides banding on long soft ramps). Apply to the COLOUR last', inputs: {color: V4('')}, output: 'vec4', build: (a, ctx) => vec4v(dithered(num(a.color, 'color'), ctx.params))},
+    dithered: {section: 'compose', readsClock: true, doc: 'the always-on ±0.002 output dither on a final rgba (hides banding on long soft ramps). Apply to the COLOUR last', inputs: {color: V4('')}, output: 'vec4', build: (a, ctx) => vec4v(dithered(num(a.color, 'color'), ctx.params))},
     over: {
         section: 'compose', doc: 'alpha-composite `top` over `bottom` (both straight-alpha vec4)',
         inputs: {top: V4(''), bottom: V4('')}, output: 'vec4',
@@ -687,7 +748,7 @@ export const CATALOG: Record<string, OpDef> = {
 
     // ── Figures (complete drawn paints) ──
     strokedSegment: {section: 'figures', doc: 'a stroked line between two position props: width (canvas-height units), style 0 solid/1 dashed/2 dotted, caps 0 square/1 round → vec4 in the colour prop', inputs: {from: PPOS(''), to: PPOS(''), color: PCOLOR(''), width: N(''), style: N('', true), dashLength: N('', true), gapLength: N('', true), capStart: N('', true), capEnd: N('', true)}, output: 'vec4', build: (a, ctx) => vec4v(strokedSegment({from: propRef(a.from, 'from'), to: propRef(a.to, 'to'), color: propRef(a.color, 'color'), width: asSpec(a.width), style: asSpec(a.style, 0), dashLength: asSpec(a.dashLength, 0.05), gapLength: asSpec(a.gapLength, 0.03), capStart: asSpec(a.capStart, 1), capEnd: asSpec(a.capEnd, 1)})(ctx.params))},
-    sineStroke: {section: 'figures', doc: 'a traveling sine-wave stroke centred on a position prop: angle (degrees), frequency (cycles across), amplitude, thickness, softness → vec4 in the colour prop. Animated', inputs: {position: PPOS(''), color: PCOLOR(''), angle: N(''), frequency: N(''), amplitude: N(''), thickness: N(''), softness: N('')}, output: 'vec4', build: (a, ctx) => vec4v(sineStroke({position: propRef(a.position, 'position'), color: propRef(a.color, 'color'), angle: asSpec(a.angle), frequency: asSpec(a.frequency), amplitude: asSpec(a.amplitude), thickness: asSpec(a.thickness), softness: asSpec(a.softness)})(ctx.params))},
+    sineStroke: {section: 'figures', readsClock: true, doc: 'a traveling sine-wave stroke centred on a position prop: angle (degrees), frequency (cycles across), amplitude, thickness, softness → vec4 in the colour prop. Animated', inputs: {position: PPOS(''), color: PCOLOR(''), angle: N(''), frequency: N(''), amplitude: N(''), thickness: N(''), softness: N('')}, output: 'vec4', build: (a, ctx) => vec4v(sineStroke({position: propRef(a.position, 'position'), color: propRef(a.color, 'color'), angle: asSpec(a.angle), frequency: asSpec(a.frequency), amplitude: asSpec(a.amplitude), thickness: asSpec(a.thickness), softness: asSpec(a.softness)})(ctx.params))},
 
     // ── Control (bodies; handled by the interpreter) ──
     repeat: {

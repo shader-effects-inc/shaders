@@ -4,6 +4,7 @@
  * bursts, rain on a puddle) need a queue, which a boolean prop cannot be.
  */
 import {createStorageTexture, destroyTexture} from './module'
+import {finiteOption} from './common'
 import {withBuilder, type InputNode} from './types'
 
 export interface EventsInput extends InputNode {
@@ -52,8 +53,9 @@ function toHalf(v: number): number {
  * ```
  */
 export function events(source: 'click', opts: {max?: number; maxAge?: number} = {}): EventsInput {
-    const max = Math.max(1, Math.min(32, Math.round(opts.max ?? 8)))
-    const maxAge = Math.max(0.1, opts.maxAge ?? 4)
+    const max = Math.max(1, Math.min(32, Math.round(finiteOption(opts.max, 8, 'events: max'))))
+    const maxAge = finiteOption(opts.maxAge, 4, 'events: maxAge')
+    if (maxAge <= 0) throw new Error(`events: maxAge must be more than 0 seconds (got ${maxAge})`)
     const node = {kind: 'events' as const, source, max, maxAge, readBy: 'index' as const}
     return withBuilder(node, (ctx) => {
         const tex = createStorageTexture(ctx.params, {width: max, height: 1}, 'rgba16float', `${ctx.name} (events)`)

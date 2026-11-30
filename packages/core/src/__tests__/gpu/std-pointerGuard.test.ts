@@ -41,3 +41,24 @@ describe("pointer({teleportGuard: 'off'})", () => {
         expect(Math.abs(move.velX)).toBeGreaterThan(0)
     })
 })
+
+describe('displaceBy survives an object spread', () => {
+    it('a spread copy still lowers by its kind', () => {
+        const waves = simulate.grid({
+            resolution: 64,
+            history: 2,
+            step: [op.wave({damping: p('decay')}), op.splat({at: pointer(), amount: pointerSpeed({max: 2}), radius: p('radius')})],
+            derive: {displacement: op.gradient()},
+        })
+        const effect = displaceBy(waves.output('displacement'), {strength: p('strength'), chromatic: p('chromatic'), edges: p('edges')})
+        expect(Object.keys(effect)).toEqual(['kind', 'field', 'strength', 'chromatic', 'edges'])
+        const copy = {...effect, strength: p('other')}
+        expect(() => defineShader({
+            name: 'SpreadRipples',
+            role: 'filter',
+            species: 'gather',
+            props: {decay: {default: 10}, radius: {default: 0.5}, strength: {default: 1}, other: {default: 2}, chromatic: {default: 0}, edges: {default: 'stretch', compileTime: true}},
+            effect: copy,
+        })).not.toThrow()
+    })
+})

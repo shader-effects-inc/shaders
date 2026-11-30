@@ -7,7 +7,8 @@
 // (deltaTime, pointer, pointerDown, clicks, elapsed). The tracker is keyed on the component's
 // fragment params object, which the composer passes to both the compute hook and the fragment
 // builder, so both halves see one tracker. `update` is idempotent per frame (keyed on the
-// renderer's elapsed clock), so a second caller in the same frame is a no-op.
+// renderer's frame counter, else its elapsed clock), so a second caller in the same frame is a
+// no-op, and two zero-step capture frames still each update.
 import type {GpuFragmentParams} from '../../gpu/contract'
 import type {RenderCallbackParams} from '../../types'
 
@@ -79,7 +80,7 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
         viewport: [params.dimensions.width, params.dimensions.height],
         pointer: [0.5, 0.5], pointerVelocity: [0, 0], pointerDown: 0, idle: 0, pointerOver: 0,
     }
-    let lastElapsed = Number.NaN
+    let lastFrameKey = Number.NaN
     let prevLayerTime = 0
     let havePrevLayerTime = false
     const target = {width: Math.max(1, params.dimensions.width), height: Math.max(1, params.dimensions.height)}
@@ -112,8 +113,11 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
         },
         update(frame) {
             const now = frame.elapsed ?? Number.NaN
-            if (Number.isFinite(now) && now === lastElapsed) return
-            lastElapsed = now
+            // Hosts without a frame counter fall back to the clock (a frame that didn't move it
+            // then reads as the same frame)
+            const frameKey = frame.frameId ?? now
+            if (Number.isFinite(frameKey) && frameKey === lastFrameKey) return
+            lastFrameKey = frameKey
             const dt = Math.min(Math.max(frame.deltaTime ?? 0, 0), MAX_DT)
             values.dt = dt
             values.frame += 1

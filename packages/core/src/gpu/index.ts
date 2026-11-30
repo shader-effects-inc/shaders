@@ -141,6 +141,13 @@ export interface ScriptedInput {
     end(): void
 }
 
+/** An open `beginScriptedInput` session: the pointer it restores at the end, and its presses. */
+interface ScriptSession {
+    open: boolean
+    saved: {pointerX: number; pointerY: number; pointerActive: boolean; pointerSeen: boolean; down: boolean}
+    presses: Set<object>
+}
+
 /** What a shader costs the GPU (see `profileGpu`). Times are milliseconds of GPU work per frame. */
 export interface GpuProfile {
     /** Median GPU time per frame. */
@@ -152,6 +159,11 @@ export interface GpuProfile {
     frames: number
     /** Passes (compute dispatches + render passes) in one frame. */
     passes: number
+    /**
+     * Passes in a frame past the timer's slots (64). When above 0 the profile is PARTIAL:
+     * `msPerFrame`, `p90`, `max` and `passTimes` cover only the first `passes - untimedPasses`.
+     */
+    untimedPasses: number
     /** Each pass's median GPU time, slowest first. Labels name the component and the pass
      *  (`Galaxy · starfield: splat`, `Glass · render to texture`, `final composite`); passes
      *  sharing a label are summed within a frame. */
@@ -523,6 +535,8 @@ export function shaderRendererGPU() {
     let pointerSeen = false
     /** True while a capture drives the pointer from a script: the real mouse is ignored. */
     let scriptedInput = false
+    /** The open `beginScriptedInput` session, the only one whose calls still act. */
+    let activeScript: ScriptSession | null = null
     /** True while renderSyntheticFrame renders (the clock follows the synthetic delta). */
     let syntheticFrame = false
     let cachedCanvasRect: DOMRect | null = null
@@ -595,6 +609,8 @@ export function shaderRendererGPU() {
         clicks: [] as {x: number; y: number; time: number}[],
         /** The renderer's elapsed clock in seconds, the one `clicks[].time` is measured on. */
         elapsed: 0,
+        /** One up per frame drawn (see RenderCallbackParams.frameId). */
+        frameId: 0,
         dimensions: {width: 0, height: 0},
     }
     /** How many presses `frameParams.clicks` keeps. Inputs that queue events cap themselves lower. */
@@ -1720,13 +1736,9 @@ export function shaderRendererGPU() {
             // synchronously; only the pipeline compile itself runs in the background
             compileInBackground(bc, computePipelines)
         } catch (e) {
-            if (bc.shared) releaseShared(root, bc.shared)
-            try {
-                pm.dispose()
-                store.destroy()
-            } catch {
-                /* already gone */
-            }
+            // Never added to liveCompositions: tear it down here, layer onCleanup first (the
+            // textures and buffers layers allocated while composing), and drop its shared entry
+            disposeComposition(bc)
             throw e
         } finally {
             // Pop in `finally`: a synchronous throw above must not leave the scope open (it would
@@ -1769,10 +1781,12 @@ export function shaderRendererGPU() {
         }
         const done = (): void => {
             if (bc.unshared) {
-                // Never bound: drop it, and the next frame builds this structure on its own
                 bc.compiling = undefined
-                if (pipelineCache.has(bc.hash)) pipelineCache.release(bc.hash)
-                else disposeComposition(bc)
+                // Evicted while it compiled: already disposed, and the hash may now hold a rebuild
+                if (!liveCompositions.has(bc)) return
+                // Never bound: drop it, and the next frame builds this structure on its own. A
+                // live composition is its hash's cache entry, so this releases `bc` itself
+                pipelineCache.release(bc.hash)
                 requestRender()
                 return
             }
@@ -1823,9 +1837,12 @@ export function shaderRendererGPU() {
             '[gpu] a shader in this composition failed GPU validation — it will not draw until it changes. ' +
             'If you are writing a wgsl`…` body, the message below points at the line:\n' + message,
         )
-        // Only for the composition on screen: a late verdict on one the structure already moved
-        // past (the author fixed the body) must not switch off the layer's fixed revision.
-        if (onCompositionBrokenCallback && (bc === boundComposition || bc === pipelineCache.renderValue)) {
+        // Only for the composition the current structure asks for, drawn yet or not (a broken
+        // replacement never binds, so waiting for that would never tell recovery). A late
+        // verdict on one the structure already moved past (the author fixed the body, a new
+        // revision under the same layer id) must not switch off the fixed layer.
+        const currentHash = structuralDirty ? computeStructuralHash() : desiredHash
+        if (onCompositionBrokenCallback && liveCompositions.has(bc) && bc.hash === currentHash) {
             try {
                 onCompositionBrokenCallback([...bc.ir.customWgslNodeIds], message)
             } catch (e) {
@@ -2727,24 +2744,8 @@ export function shaderRendererGPU() {
         }
     }
 
-    const renderFrameInternal = (overrideDeltaTime?: number, frameTime?: number): void => {
-        if (failureReason || !canRender()) return
-
-        const cpuStart = performance.now()
-        // The RAF timestamp when there is one: frameGate's 60 FPS cap relies on it (see there).
-        const now = frameTime ?? cpuStart
-        let delta: number
-        if (overrideDeltaTime !== undefined) {
-            delta = overrideDeltaTime // synthetic: bypass throttle + clamp
-        } else {
-            const gate = frameGate(now, {lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap})
-            if (!gate.render) return
-            delta = gate.deltaTime
-        }
-        lastRenderTime = now
-
-        if (enablePerformanceTracking) performance.mark('shader-cpu-start')
-
+    /** Per-frame params for a frame stepping `delta` seconds, read synchronously by drivers and callbacks. */
+    const prepareFrame = (delta: number): void => {
         // Per-frame params — read synchronously by driver + shader callbacks below.
         // Shader CPU callbacks (PixelThrow, ChromaFlow, Shatter, ...) do raw
         // distance/velocity math on frameParams.pointer without checking
@@ -2764,9 +2765,45 @@ export function shaderRendererGPU() {
         frameParams.pointer.y = hasRealPointer ? pointerY : 0.5
         frameParams.pointer.seen = pointerSeen
         frameParams.pointerActive = pointerActive
-        frameParams.elapsed = globalElapsedTime
+        frameParams.frameId++
         frameParams.dimensions.width = currentWidth
         frameParams.dimensions.height = currentHeight
+    }
+
+    /** One frame's driver step: the clock, mouse/auto drivers, animated time, child bounds, layout. */
+    const stepDrivers = (): void => {
+        updateMouseDrivers()
+        // Published once this frame's step has advanced the clock, so callbacks see the same
+        // `time` the shader's uniforms carry
+        frameParams.elapsed = globalElapsedTime
+        updateAnimatedTime()
+        updateChildBounds() // Repeater child-shape bounds refresh
+        runLayoutPassIfDirty() // group layout re-arrange (deferred from prop/metadata edits)
+    }
+
+    /**
+     * Draw one frame. `driversStepped`: the caller already ran prepareFrame + stepDrivers for it
+     * (renderSyntheticFrame, which waits for the structure that step selected before drawing).
+     */
+    const renderFrameInternal = (overrideDeltaTime?: number, frameTime?: number, driversStepped = false): void => {
+        if (failureReason || !canRender()) return
+
+        const cpuStart = performance.now()
+        // The RAF timestamp when there is one: frameGate's 60 FPS cap relies on it (see there).
+        const now = frameTime ?? cpuStart
+        let delta: number
+        if (overrideDeltaTime !== undefined) {
+            delta = overrideDeltaTime // synthetic: bypass throttle + clamp
+        } else {
+            const gate = frameGate(now, {lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap})
+            if (!gate.render) return
+            delta = gate.deltaTime
+        }
+        lastRenderTime = now
+
+        if (enablePerformanceTracking) performance.mark('shader-cpu-start')
+
+        if (!driversStepped) prepareFrame(delta)
 
         let built: BuiltComposition | null = null
         let renderComp: BuiltComposition | null = null
@@ -2781,10 +2818,7 @@ export function shaderRendererGPU() {
         try {
             runFrameSequence({
                 updateDrivers: () => {
-                    updateMouseDrivers()
-                    updateAnimatedTime()
-                    updateChildBounds() // Repeater child-shape bounds refresh
-                    runLayoutPassIfDirty() // group layout re-arrange (deferred from prop/metadata edits)
+                    if (!driversStepped) stepDrivers()
                 },
                 ensureComposition: () => {
                     // Recompute the structural hash only when a structural change is pending.
@@ -2807,7 +2841,10 @@ export function shaderRendererGPU() {
                         const authored = e instanceof LayerBuildError && !!nodes.get(e.nodeId)?.definition?.revision
                         if (!authored) throw e
                         const message = e.message
-                        if (buildFailures.size > 16) buildFailures.delete(buildFailures.keys().next().value!)
+                        // Remembered under this structure, so later frames skip it and
+                        // getCompositionError() reports it; a fixed body has a new hash
+                        buildFailures.set(desiredHash, message)
+                        while (buildFailures.size > 16) buildFailures.delete(buildFailures.keys().next().value!)
                         authorError(`[gpu] a layer failed to build — it draws nothing until it changes:\n${message}`)
                         return false
                     }
@@ -2965,14 +3002,18 @@ export function shaderRendererGPU() {
     }
 
     const beginScriptedInput = (): ScriptedInput => {
-        const saved = {pointerX, pointerY, pointerActive, pointerSeen, down: frameParams.pointerDown}
+        // One script drives the pointer at a time. A new one takes over from a session still
+        // open: the old handle goes inert, and the new one inherits the pointer as it was
+        // before ANY script and the presses still to drop, so ending it restores the mouse.
+        const previous = activeScript
+        if (previous) previous.open = false
+        const session: ScriptSession = previous
+            ? {open: true, saved: previous.saved, presses: previous.presses}
+            : {open: true, saved: {pointerX, pointerY, pointerActive, pointerSeen, down: frameParams.pointerDown}, presses: new Set()}
+        activeScript = session
         scriptedInput = true
-        // Presses the script makes are dropped again at the end: the capture stepped the clock
-        // ahead, so once the live clock resumes they would sit in its future and replay.
-        const scriptedPresses = new Set<object>()
-        let open = true
         const move = (x: number, y: number): void => {
-            if (!open) return
+            if (!session.open) return
             pointerX = x
             pointerY = y
             pointerSeen = true
@@ -2981,28 +3022,30 @@ export function shaderRendererGPU() {
         return {
             move,
             press(x: number, y: number) {
-                if (!open) return
+                if (!session.open) return
                 move(x, y)
                 recordPress()
                 const last = frameParams.clicks[frameParams.clicks.length - 1]
-                if (last) scriptedPresses.add(last)
+                if (last) session.presses.add(last)
             },
             release() {
-                if (open) frameParams.pointerDown = false
+                if (session.open) frameParams.pointerDown = false
             },
             leave() {
-                if (!open) return
+                if (!session.open) return
                 pointerActive = false
                 frameParams.pointerDown = false
             },
             end() {
-                if (!open) return
-                open = false
+                if (!session.open) return
+                session.open = false
+                activeScript = null
                 scriptedInput = false
-                if (scriptedPresses.size) {
+                if (session.presses.size) {
                     // A new array, so trackers that compare by identity see the change
-                    frameParams.clicks = frameParams.clicks.filter((c) => !scriptedPresses.has(c))
+                    frameParams.clicks = frameParams.clicks.filter((c) => !session.presses.has(c))
                 }
+                const {saved} = session
                 pointerX = saved.pointerX
                 pointerY = saved.pointerY
                 pointerActive = saved.pointerActive
@@ -3020,9 +3063,23 @@ export function shaderRendererGPU() {
         }
         // An export frame must show the current structure, not the one it replaces
         await awaitCompile()
+        if (failureReason || !canRender()) return
+        // Step the drivers first: an auto-animated prop crossing a compileTimeWhen threshold
+        // selects a new structure, which this frame must draw (not the one it replaces)
         syntheticFrame = true
         try {
-            renderFrameInternal(deltaSeconds)
+            prepareFrame(deltaSeconds)
+            stepDrivers()
+        } catch (error) {
+            noteRenderFailure(error)
+            return
+        } finally {
+            syntheticFrame = false
+        }
+        await awaitCompile()
+        syntheticFrame = true
+        try {
+            renderFrameInternal(deltaSeconds, undefined, true)
         } finally {
             syntheticFrame = false
         }
@@ -3046,6 +3103,7 @@ export function shaderRendererGPU() {
         const perLabel = new Map<string, number[]>()
         const perLabelCount = new Map<string, number>()
         let passes = 0
+        let untimedPasses = 0
         const wasAnimating = frameLoop.running
         if (wasAnimating) stopAnimation()
         profiling = true
@@ -3060,6 +3118,7 @@ export function shaderRendererGPU() {
                 if (!frame) continue
                 samples.push(frame.ms)
                 passes = frame.passes
+                untimedPasses = frame.untimed
                 for (const {label, ms, count} of frame.perPass) {
                     perLabelCount.set(label, count)
                     const list = perLabel.get(label)
@@ -3080,7 +3139,8 @@ export function shaderRendererGPU() {
             p90: round(at(0.9)),
             max: round(sorted[sorted.length - 1]),
             frames: samples.length,
-            passes,
+            passes: passes + untimedPasses,
+            untimedPasses,
             passTimes: [...perLabel].map(([label, list]) => {
                 const s = [...list].sort((a, b) => a - b)
                 return {label, ms: Math.round(s[Math.floor(s.length / 2)] * 1000) / 1000, count: perLabelCount.get(label) ?? 1}
@@ -3635,6 +3695,8 @@ export function shaderRendererGPU() {
 
         // Dispose every built composition (RTT textures + uniform buffers).
         pipelineCache.clear()
+        // A new session (fresh device) builds every structure again, failed ones included
+        buildFailures.clear()
         for (const c of [...liveCompositions]) disposeComposition(c)
         boundComposition = null
 
@@ -3693,6 +3755,13 @@ export function shaderRendererGPU() {
         pointerY = -10
         pointerActive = false
         pointerSeen = false
+        // The listeners are gone, so a held button never sees its release: start the next
+        // session unpressed, with no presses to replay, and no script driving the pointer
+        frameParams.pointerDown = false
+        frameParams.clicks = []
+        if (activeScript) activeScript.open = false
+        activeScript = null
+        scriptedInput = false
         mouseListenersNeeded = false // listeners were just unregistered — re-init must re-attach
         onReadyCallback = null
         hasEmittedReady = false

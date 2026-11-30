@@ -88,8 +88,10 @@ export function displaceBy(
     // validates the sim's op set ([op.wave, op.splat], history 2, derive = op.gradient), wires
     // the kit wave-field runtime as the compute hook, and samples R/G/B at
     // `displace.chromaticDisplaceUVs` with per-tap edge handling.
-    const effect: DisplaceByEffect = {kind: 'displaceBy', field, strength: opts.strength, chromatic: opts.chromatic, edges: opts.edges}
-    Object.defineProperty(effect, LOWER_DISPLACE, {value: lowerDisplaceBy, enumerable: false})
+    // The lowering rides on an enumerable symbol key: an object spread (`{...effect, strength}`)
+    // keeps it, while JSON, `Object.keys` and `for…in` never see it, so the effect's visible shape
+    // is just the five fields above.
+    const effect = {kind: 'displaceBy' as const, field, strength: opts.strength, chromatic: opts.chromatic, edges: opts.edges, [LOWER_DISPLACE]: lowerDisplaceBy}
     return effect
 }
 
