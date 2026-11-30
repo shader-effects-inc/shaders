@@ -129,14 +129,16 @@ export async function readLockFile(dir: string): Promise<LockFile> {
   for (const [id, entry] of Object.entries(lock.shaders)) {
     if (!isLockEntry(entry)) throw new Error(`${LOCK_FILENAME} has an invalid entry for "${id}" — fix or delete it and re-run`)
   }
-  const components = lock.version === 2 ? lock.components ?? {} : {}
+  // Read whenever present, whatever the version: a version-1 file with components (hand-edited,
+  // or a merge of a version-2 file) keeps them, and the next write marks it version 2
+  const components = lock.components ?? {}
   if (typeof components !== 'object' || Array.isArray(components)) {
     throw new Error(`${LOCK_FILENAME} is malformed ("components" is not an object) — fix or delete it and re-run`)
   }
   for (const [type, entry] of Object.entries(components)) {
     if (!isComponentLockEntry(entry)) throw new Error(`${LOCK_FILENAME} has an invalid component entry for "${type}" — fix or delete it and re-run`)
   }
-  return { version: lock.version, shaders: lock.shaders, components }
+  return { version: Object.keys(components).length ? 2 : lock.version, shaders: lock.shaders, components }
 }
 
 /** Where the lock file of the project in `dir` lives. */

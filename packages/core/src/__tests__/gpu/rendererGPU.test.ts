@@ -404,6 +404,30 @@ describe('driver state re-seed (cache-hit rebind path)', () => {
         expect(r.getLiveDriverValue('g1', 'center')).not.toBeNull()
     })
 
+    it('a composition built after a driver step seeds _smoothed_ fields from the live values', () => {
+        // A structure the driver step itself selected (compileTimeWhen) binds a fresh composition
+        // after that step: its first frame must draw the driven value, not outputMin.
+        const r = driven()
+        r.__testing.ensureDriverState('g1')
+        r.__testing.stepMouseDrivers(1.3)
+        const node = r.__testing.getNodeRegistry().nodes.get('g1')!
+        const initial = (name: string) => r.__testing.buildFieldInits('g1')!.find((f) => f.name === name)?.initial
+        const auto = node.autoAnimateState.scale.liveScalar
+        expect(auto).toBeGreaterThan(1)
+        expect(initial('_smoothed_scale')).toBe(auto)
+        expect(initial('_smoothed_speed')).toBe(node.mouseDriverState.speed.liveScalar)
+        const s = node.mouseDriverState.center
+        expect(initial('_smoothed_center')).toEqual([s.liveX, 1 - s.liveY!])
+    })
+
+    it('before any driver step the _smoothed_ fields start at outputMin', () => {
+        const r = driven()
+        r.__testing.ensureDriverState('g1')
+        const initial = (name: string) => r.__testing.buildFieldInits('g1')!.find((f) => f.name === name)?.initial
+        expect(initial('_smoothed_scale')).toBe(1)
+        expect(initial('_smoothed_speed')).toBe(0)
+    })
+
     it('a maps-less node is a no-op', () => {
         const r = shaderRendererGPU()
         r.__testing.setTestReady({width: 100, height: 100})

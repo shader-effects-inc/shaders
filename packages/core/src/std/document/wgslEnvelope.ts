@@ -246,13 +246,13 @@ export function validateWgslEnvelope(envelope: unknown): WgslEnvelopeValidation 
         if (errors.length) throw new StdGraphError(summarize(errors))
         const hasShape = Object.values(props).some((spec) => spec.kind === 'shape')
         // What the body reads from outside: a local it declares itself (`let shapeDistance = …`) is
-        // its own, and needs no shape.
+        // its own: it needs no shape, and a local `child` reads no layer.
         const free = freeIdentifiersIn(env.body)
         const shapeNames = ['shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt']
         if (!hasShape && shapeNames.some((name) => free.has(name))) {
             throw new StdGraphError(`the body reads the shape (${shapeNames.join(' / ')}) but there is no shape: add a prop "shape" of kind "shape"`)
         }
-        const role = hasShape ? 'surface' : identifiers.has('child') || identifiers.has('childTexture') ? 'filter' : 'generator'
+        const role = hasShape ? 'surface' : free.has('child') || free.has('childTexture') ? 'filter' : 'generator'
         return {ok: true, role, usesTime: free.has('time')}
     } catch (err) {
         return {ok: false, error: err instanceof Error ? err.message : String(err)}

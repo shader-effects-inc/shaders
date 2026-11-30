@@ -259,6 +259,12 @@ interface MouseDriverState {
     liveScalar?: number
 }
 
+/** CPU state for an `auto-animate` driver. */
+interface AutoAnimateState {
+    /** The value the last driver step wrote to `_smoothed_<prop>`. */
+    liveScalar?: number
+}
+
 /** Resolved map/mouse remap bounds (plain numbers), refreshed on metadata + resize. */
 interface MapValues {
     inputMin: number
@@ -291,7 +297,7 @@ interface GpuNodeInfo {
 
     // Persistent CPU driver state (survives recompose).
     mouseDriverState: Record<string, MouseDriverState>
-    autoAnimateState: Record<string, {}>
+    autoAnimateState: Record<string, AutoAnimateState>
     mapValues: Record<string, MapValues>
 
     /** Live per-field handles from the CURRENTLY BOUND composition's store (props + synthetic). */
@@ -544,6 +550,10 @@ export function shaderRendererGPU() {
     let activeScript: ScriptSession | null = null
     /** True while renderSyntheticFrame renders (the clock follows the synthetic delta). */
     let syntheticFrame = false
+    /** True from a synthetic frame's driver step to its draw: other draws wait (see renderFrameInternal). */
+    let syntheticFramePending = false
+    /** A draw that arrived while a synthetic frame was pending, to request once it has drawn. */
+    let deferredDraw = false
     let cachedCanvasRect: DOMRect | null = null
     let mouseListenersNeeded = false
     let globalEventUnregister: (() => void) | null = null
@@ -1213,14 +1223,14 @@ export function shaderRendererGPU() {
                     inits.push({name: `_map_${prop}_outputMax`, schema: d.f32, initial: mv.outputMax})
                     inits.push({name: `_map_${prop}_curve`, schema: d.f32, initial: mv.curve})
                 } else if (driver.type === 'mouse-position') {
+                    // The driver's last output, so a composition built mid-animation (a structure
+                    // the same driver step selected) draws its first frame where the old one was
                     const s = node.mouseDriverState[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.vec2f, initial: [s.currentX, 1 - s.currentY]})
-                } else if (driver.type === 'mouse') {
+                    const live = liveSmoothedPoint(node, prop)
+                    inits.push({name: `_smoothed_${prop}`, schema: d.vec2f, initial: live ?? [s.currentX, 1 - s.currentY]})
+                } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
                     const mv = node.mapValues[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: mv.outputMin})
-                } else if (driver.type === 'auto-animate') {
-                    const mv = node.mapValues[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: mv.outputMin})
+                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: liveSmoothedScalar(node, prop) ?? mv.outputMin})
                 }
             }
         }
@@ -1344,6 +1354,25 @@ export function shaderRendererGPU() {
     const listsUseMouse = (node: GpuNodeInfo): boolean =>
         Object.values(node.uniforms).some((u) => u._listSpec && listHasDrivers(u._rawList, u._listSpec))
 
+    /**
+     * The `_smoothed_<prop>` value the last driver step wrote for a mouse / auto-animate scalar,
+     * or undefined before the driver's first step. Seeds a composition bound after that step
+     * (a fresh build or a cache hit), whose own field would otherwise hold a stale value until
+     * the next step.
+     */
+    const liveSmoothedScalar = (node: GpuNodeInfo, prop: string): number | undefined => {
+        const driver = node.metadata.maps?.[prop]
+        if (driver?.type === 'mouse') return node.mouseDriverState[prop]?.liveScalar
+        if (driver?.type === 'auto-animate') return node.autoAnimateState[prop]?.liveScalar
+        return undefined
+    }
+
+    /** {@link liveSmoothedScalar} for a mouse-position driver, as the field's post-flip vec2. */
+    const liveSmoothedPoint = (node: GpuNodeInfo, prop: string): [number, number] | undefined => {
+        const s = node.mouseDriverState[prop]
+        return s?.liveX === undefined || s.liveY === undefined ? undefined : [s.liveX, 1 - s.liveY]
+    }
+
     /** Re-drive a node's synthetic fields from current metadata/state (used on bind + resize). */
     const writeNodeSynthetic = (node: GpuNodeInfo): void => {
         writeSyntheticScalar(node, '_opacity', node.metadata.opacity ?? 1)
@@ -1375,6 +1404,13 @@ export function shaderRendererGPU() {
                     writeSyntheticScalar(node, `_map_${prop}_outputMin`, mv.outputMin)
                     writeSyntheticScalar(node, `_map_${prop}_outputMax`, mv.outputMax)
                     writeSyntheticScalar(node, `_map_${prop}_curve`, mv.curve)
+                } else if (driver.type === 'mouse-position') {
+                    const live = liveSmoothedPoint(node, prop)
+                    const h = node._liveHandles?.[`_smoothed_${prop}`]
+                    if (live && h instanceof FieldHandle) h.setComponents(live[0], live[1])
+                } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
+                    const live = liveSmoothedScalar(node, prop)
+                    if (live !== undefined) writeSyntheticScalar(node, `_smoothed_${prop}`, live)
                 }
             }
         }
@@ -2538,6 +2574,7 @@ export function shaderRendererGPU() {
                         markStructuralDirty()
                     }
                 }
+                node.autoAnimateState[propName].liveScalar = newValue
                 writeSyntheticScalar(node, `_smoothed_${propName}`, newValue)
             }
         }
@@ -2805,6 +2842,13 @@ export function shaderRendererGPU() {
      */
     const renderFrameInternal = (overrideDeltaTime?: number, frameTime?: number, driversStepped = false): void => {
         if (failureReason || !canRender()) return
+        // A synthetic frame has prepared the shared frame state (delta, frameId, clock, pointer)
+        // and is waiting for its compile: drawing now would step over it, so this draw runs once
+        // that frame has drawn
+        if (syntheticFramePending && !driversStepped) {
+            deferredDraw = true
+            return
+        }
 
         const cpuStart = performance.now()
         // The RAF timestamp when there is one: frameGate's 60 FPS cap relies on it (see there).
@@ -2954,6 +2998,20 @@ export function shaderRendererGPU() {
 
     const renderFrame = (frameTime?: number): void => renderFrameInternal(undefined, frameTime)
 
+    /** The awaited draw in progress (or queued last): the next one starts after it. */
+    let drawQueue: Promise<unknown> = Promise.resolve()
+
+    /**
+     * Run an awaited draw (a synthetic frame, a capture, a profile) after the ones already asked
+     * for. Each waits for compiles between preparing the shared frame state and drawing, so two
+     * running at once would draw with each other's timing; one at a time, in call order.
+     */
+    const inDrawOrder = <T>(draw: () => Promise<T>): Promise<T> => {
+        const run = drawQueue.then(draw)
+        drawQueue = run.catch(() => undefined)
+        return run
+    }
+
     /**
      * Force one frame now and wait for it, bypassing the frame-rate throttle. Used by the
      * capture paths (screenshot, thumbnail, recording setup) that must read pixels straight
@@ -2969,6 +3027,10 @@ export function shaderRendererGPU() {
         // and usually log — an exception on every browser that can't run WebGPU.
         if (failureReason) return
         if (!canRender()) throw new Error('Renderer is not ready')
+        return inDrawOrder(() => renderAndWaitNow(options))
+    }
+
+    const renderAndWaitNow = async (options?: {waitForGpu?: boolean}): Promise<void> => {
         // A capture must show the current structure, not the one it replaces
         await awaitCompile()
         if (failureReason || !canRender()) return
@@ -3072,21 +3134,13 @@ export function shaderRendererGPU() {
         }
     }
 
-    /** The synthetic frame in progress (or queued last): the next call starts after it. */
-    let syntheticQueue: Promise<void> = Promise.resolve()
-
     const renderSyntheticFrame = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
         // A NaN/Infinity delta would poison every clock (global time + per-node accumulators)
         // for the life of the renderer. Reject before touching any state.
         if (!Number.isFinite(deltaSeconds)) {
             throw new TypeError(`[gpu] renderSyntheticFrame: deltaSeconds must be a finite number, got ${deltaSeconds}`)
         }
-        // One at a time: a frame prepares the shared frameParams (delta, frameId, clock) and then
-        // waits for compiles before drawing, so a second call running in that gap would draw
-        // the first frame with its own timing. Calls queue and run in order.
-        const run = syntheticQueue.then(() => renderSyntheticFrameNow(deltaSeconds, options))
-        syntheticQueue = run.catch(() => undefined)
-        return run
+        return inDrawOrder(() => renderSyntheticFrameNow(deltaSeconds, options))
     }
 
     const renderSyntheticFrameNow = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
@@ -3094,23 +3148,35 @@ export function shaderRendererGPU() {
         await awaitCompile()
         if (failureReason || !canRender()) return
         // Step the drivers first: an auto-animated prop crossing a compileTimeWhen threshold
-        // selects a new structure, which this frame must draw (not the one it replaces)
-        syntheticFrame = true
+        // selects a new structure, which this frame must draw (not the one it replaces).
+        // From the step to the draw this frame owns the shared frame state, so other draws wait.
+        syntheticFramePending = true
         try {
-            prepareFrame(deltaSeconds)
-            stepDrivers()
-        } catch (error) {
-            noteRenderFailure(error)
-            return
+            syntheticFrame = true
+            try {
+                prepareFrame(deltaSeconds)
+                stepDrivers()
+            } catch (error) {
+                noteRenderFailure(error)
+                return
+            } finally {
+                syntheticFrame = false
+            }
+            await awaitCompile()
+            syntheticFrame = true
+            try {
+                renderFrameInternal(deltaSeconds, undefined, true)
+            } finally {
+                syntheticFrame = false
+            }
         } finally {
-            syntheticFrame = false
-        }
-        await awaitCompile()
-        syntheticFrame = true
-        try {
-            renderFrameInternal(deltaSeconds, undefined, true)
-        } finally {
-            syntheticFrame = false
+            syntheticFramePending = false
+            // A draw turned away meanwhile (a repaint request, a resize) runs now; the animation
+            // loop, when running, just draws its next frame
+            if (deferredDraw) {
+                deferredDraw = false
+                requestRender()
+            }
         }
         if (root && options?.waitForGpu !== false) await awaitGpuIdle(root)
     }
@@ -3124,6 +3190,10 @@ export function shaderRendererGPU() {
      */
     const profileGpu = async (options?: {frames?: number}): Promise<GpuProfile | null> => {
         if (failureReason || !root || !canRender() || !canTimeGpu(root) || profiling) return null
+        return inDrawOrder(() => profileGpuNow(options))
+    }
+
+    const profileGpuNow = async (options?: {frames?: number}): Promise<GpuProfile | null> => {
         await awaitCompile()
         if (failureReason || !root || !canRender() || profiling) return null
         const frames = Math.max(1, Math.min(240, Math.round(options?.frames ?? 30)))

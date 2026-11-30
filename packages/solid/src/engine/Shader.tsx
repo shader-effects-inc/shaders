@@ -73,6 +73,10 @@ export default function Shader(allProps: ShaderProps) {
     const rendererInstance = withGpuRecovery(shaderRendererGPU(), {
         rebuild: async () => {
             if (disposed) return;
+            // A loss during start-up aborted the initialization in flight: let it settle first, or
+            // this rebuild would be swallowed by its in-progress guard and leave the canvas blank
+            if (initialization) await initialization;
+            if (disposed) return;
             isInitialized = false;
             await initializeRenderer();
             // Off-screen while the rebuild ran: the visibility observer won't fire again until
@@ -98,6 +102,8 @@ export default function Shader(allProps: ShaderProps) {
     // Initialization tracking
     let isInitialized = false;
     let isInitializing = false;
+    /** The start in progress, for a device-loss rebuild to wait on. */
+    let initialization: Promise<void> | null = null;
 
     // Bumped after every renderer (re-)initialization so mounted child components can
     // re-register: cleanup() clears the node registry and initializeRenderer() only
@@ -190,12 +196,19 @@ export default function Shader(allProps: ShaderProps) {
     // Never rejects. `initialize()` resolves even when WebGPU is unavailable (it reports via
     // setOnUnavailable and leaves the canvas transparent), and the remaining steps are guarded
     // so a failure here can never surface as an unhandled promise rejection.
-    const initializeRenderer = async () => {
+    const initializeRenderer = (): Promise<void> => {
         const canvas = canvasRef;
         if (!canvas || isInitialized || isInitializing || gpuUnavailable) {
-            return;
+            return Promise.resolve();
         }
+        const run = runInitialization(canvas).finally(() => {
+            if (initialization === run) initialization = null;
+        });
+        initialization = run;
+        return run;
+    };
 
+    const runInitialization = async (canvas: HTMLCanvasElement) => {
         isInitializing = true;
 
         try {

@@ -13,8 +13,8 @@
         type BoundingBoxConfig,
         type BoundingBoxInput,
         type LayoutConfig,
+        type CaptureHost,
         watchCaptureHost,
-        supportsHtmlInCanvas,
         DRAWABLE_WRAPPER_STYLE,
         OVERLAY_WRAPPER_STYLE,
         CAPTURE_CONTENT_STYLE
@@ -212,10 +212,13 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
     // core marks `content="drawable"`). The wrapper is handed to the renderer as the node's
     // `domElement`. Fallback (no html-in-canvas / no WebGPU, or a renderer that reports itself
     // unavailable later): the wrapper goes into the `.shader` container instead, laid over the
-    // canvas as plain HTML — visible and interactive, just not shaded. The action decides and decorates; registration only needs the (synchronous) support
-    // check, so it doesn't depend on whether the action or onMount runs first.
+    // canvas as plain HTML — visible and interactive, just not shaded. The action decides and
+    // decorates, and the renderer gets the wrapper only while it sits in a drawable host: a host
+    // change after registration (whichever of the action and onMount runs first, or the move to the
+    // overlay) registers again.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
-    let captureElement: HTMLDivElement | undefined;
+    let captureElement = $state.raw<HTMLDivElement | undefined>(undefined);
+    let captureHost = $state.raw<CaptureHost | null>(null);
 
     function mountCaptureWrapper(node: HTMLElement) {
         const stopWatchingHost = watchCaptureHost(node, (host) => {
@@ -227,9 +230,19 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
                 node.style.cssText = OVERLAY_WRAPPER_STYLE;
             }
             host?.element.appendChild(node);
+            captureHost = host;
+            if (untrack(() => isRegistered)) registerWithRenderer();
         });
         return { destroy() { stopWatchingHost(); node.remove(); } };
     }
+
+    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
+    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
+    $effect(() => {
+        if (!captureElement || !captureHost || captureHost.drawable) return;
+        captureElement.style.display = visible === false ? 'none' : 'block';
+        captureElement.style.opacity = opacity !== undefined ? String(opacity) : '';
+    });
 
     // DOM marker ref for determining render order from template position
     let orderMarker: HTMLSpanElement;
@@ -319,7 +332,7 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
                 },
                 uniforms,
                 componentDefinition,
-                isCapturesDOM && supportsHtmlInCanvas() ? captureElement : undefined
+                isCapturesDOM && captureHost?.drawable ? captureElement : undefined
             );
 
             // Set flag to enable effects after successful registration

@@ -24,11 +24,18 @@ export interface MeshGeometry {
 export const MAX_MESH_TRIANGLES = 2_000_000
 
 /**
- * The most elements an accessor with no buffer view (zeros plus sparse substitutions) may declare.
- * Nothing in the file bounds its count, so it's capped at what a mesh within the triangle budget
- * could index.
+ * The most vertices a model may have in all, across every instance of every mesh: what a mesh
+ * within the triangle budget could use (each triangle its own three). The triangle budget alone
+ * doesn't bound them, since a primitive can index three of a million vertices and be placed many
+ * times.
  */
-const MAX_UNBACKED_ELEMENTS = MAX_MESH_TRIANGLES * 3
+const MAX_MESH_VERTICES = MAX_MESH_TRIANGLES * 3
+
+/**
+ * The most elements an accessor with no buffer view (zeros plus sparse substitutions) may declare.
+ * Nothing in the file bounds its count, so it's capped at the vertex budget.
+ */
+const MAX_UNBACKED_ELEMENTS = MAX_MESH_VERTICES
 
 /** Triangles a primitive of `mode` (4 list, 5 strip, 6 fan) makes from `indexCount` indices. */
 function trianglesIn(indexCount: number, mode: number): number {
@@ -42,6 +49,7 @@ export type MeshParseErrorCode =
     | 'EXTERNAL_BUFFER'
     | 'NO_TRIANGLES'
     | 'TOO_MANY_TRIANGLES'
+    | 'TOO_MANY_VERTICES'
     | 'MALFORMED'
 
 export class MeshParseError extends Error {
@@ -52,6 +60,7 @@ export class MeshParseError extends Error {
 }
 
 const tooManyTriangles = () => new MeshParseError(`This model has more than ${MAX_MESH_TRIANGLES.toLocaleString('en-US')} triangles. Simplify it and try again.`, 'TOO_MANY_TRIANGLES')
+const tooManyVertices = () => new MeshParseError(`This model has more than ${MAX_MESH_VERTICES.toLocaleString('en-US')} vertices. Simplify it and try again.`, 'TOO_MANY_VERTICES')
 
 const GLB_MAGIC = 0x46546c67 // 'glTF'
 const CHUNK_JSON = 0x4e4f534a // 'JSON'
@@ -147,7 +156,7 @@ function readComponent(view: DataView, offset: number, componentType: number, no
 
 /**
  * Parse a GLB into merged triangle geometry. Throws `MeshParseError` for anything it can't read
- * (not a GLB, compressed geometry, external buffers, no triangles, over `MAX_MESH_TRIANGLES`).
+ * (not a GLB, compressed geometry, external buffers, no triangles, over `MAX_MESH_TRIANGLES` or the vertex budget).
  */
 export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
     if (!isGlb(buffer)) throw new MeshParseError('Not a GLB file. Export the model as binary glTF (.glb).', 'NOT_GLB')
@@ -351,10 +360,18 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
             }
             const posAcc = prim.attributes?.POSITION
             if (posAcc === undefined) continue
+            // Check the type and the vertex budget on the declaration, before anything is allocated:
+            // a mesh placed many times reads and keeps its vertices once per placement.
+            const posDecl = gltf.accessors?.[posAcc]
+            if (posDecl && posDecl.type !== 'VEC3') continue
+            if (vertexCount + (posDecl?.count ?? 0) > MAX_MESH_VERTICES) throw tooManyVertices()
             const pos = readFloats(posAcc)
-            if (pos.size !== 3) continue
             const count = pos.data.length / 3
-            const nrm = prim.attributes.NORMAL !== undefined ? readFloats(prim.attributes.NORMAL) : null
+            // Normals count only as VEC3 with one per vertex (glTF requires it); anything else is
+            // ignored rather than read, like a primitive with none.
+            const nrmAcc = prim.attributes.NORMAL
+            const nrmDecl = nrmAcc !== undefined ? gltf.accessors?.[nrmAcc] : undefined
+            const nrm = nrmDecl && nrmDecl.type === 'VEC3' && nrmDecl.count === count ? readFloats(nrmAcc!) : null
 
             const outPos = new Float32Array(count * 3)
             const outNrm = new Float32Array(count * 3)
@@ -363,7 +380,7 @@ export function parseGlb(buffer: ArrayBuffer): MeshGeometry {
                 outPos[i * 3] = m[0] * x + m[4] * y + m[8] * z + m[12]
                 outPos[i * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13]
                 outPos[i * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14]
-                if (nrm && nrm.size === 3) {
+                if (nrm) {
                     const nx = nrm.data[i * 3], ny = nrm.data[i * 3 + 1], nz = nrm.data[i * 3 + 2]
                     const tx = nm[0] * nx + nm[3] * ny + nm[6] * nz
                     const ty = nm[1] * nx + nm[4] * ny + nm[7] * nz

@@ -331,7 +331,8 @@ interface CustomFilesPlan {
  *   components are shared.
  * - A new revision of a component this shader used takes over the old file
  *   when no other shader still imports the old one, so git shows an edit.
- * - When the suggested name is taken by a different component, the file gets
+ * - When the suggested name is taken by a different component or by a
+ *   shader's own files (its component, its `.animations.ts`), the file gets
  *   a suffix (`Halo-2.ts`) and the shader's import follows it.
  * - Files this shader no longer imports are removed once nothing uses them,
  *   unless they have local edits.
@@ -343,7 +344,12 @@ async function planCustomFiles(ctx: ProjectContext, shaderKey: string, shaderFil
   const next: LockFile['components'] = { ...lock.components }
   const wanted = new Set(files.map(file => file.type))
   const previous = Object.entries(lock.components).filter(([, entry]) => entry.usedBy.includes(shaderKey))
-  const claimed = new Set(Object.values(lock.components).map(entry => entry.file))
+  // Every path the CLI writes is taken: other components' files, and each shader's component and
+  // animations file (this one's too, which may not be on disk or in the lock yet)
+  const claimed = new Set([
+    ...Object.values(lock.components).map(entry => entry.file),
+    ...[shaderFile, ...Object.values(lock.shaders).map(entry => entry.file)].flatMap(file => [file, animationsFileFor(file)])
+  ])
   const renamed = new Map<string, string>()
 
   for (const file of files) {
@@ -430,7 +436,8 @@ interface AnimationsPlan {
  * edits are kept unless `force`, as for every other file the CLI writes. Writes nothing.
  *
  * `keepModule` is for a component that is being left as it is (it has local edits): it may
- * import the file, so when the animations are gone the file stays, exporting an empty list.
+ * import the file, so when the animations are gone the file stays, exporting an empty list, and
+ * an edited animations file is kept (never an error) unless `force`.
  */
 async function planAnimationsFile(ctx: ProjectContext, shaderFile: string, title: string, animations: unknown[] | undefined, existing: LockEntry | null, force: boolean, keepModule = false): Promise<AnimationsPlan> {
   const relFile = animationsFileFor(shaderFile)
@@ -460,13 +467,13 @@ async function planAnimationsFile(ctx: ProjectContext, shaderFile: string, title
   const contents = animationsSource(title, animations ?? [])
   const hash = hashContent(contents)
   if (current !== null && hashContent(current) === hash) return { ...plan, hash }
-  if (!pristine) {
-    if (!force && animations?.length) throw new Error(`${relFile} has local edits — re-run with --force to overwrite them`)
-    if (!force) {
-      // keepModule with nothing to play: an edited file is left as it is
-      plan.components.push({ file: relFile, status: 'kept' })
-      return { ...plan, hash: existing!.animationsHash }
-    }
+  if (!pristine && !force) {
+    // Installing or updating the component refuses, as for any other edited file. Beside a
+    // component left as it is (keepModule), the edited file is left too: the shader is being
+    // skipped for its local edits already, and this is one more, not a failure
+    if (!keepModule) throw new Error(`${relFile} has local edits — re-run with --force to overwrite them`)
+    plan.components.push({ file: relFile, status: 'kept' })
+    return { ...plan, hash: existing?.animationsHash }
   }
   plan.ops.push({ absFile, previous: current, next: contents })
   plan.components.push({ file: relFile, status: current === null ? 'installed' : 'updated' })

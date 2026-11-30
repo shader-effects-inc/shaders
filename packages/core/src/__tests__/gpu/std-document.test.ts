@@ -268,6 +268,8 @@ describe('stored components and envelopes', () => {
         expect(validateWgslEnvelope({...ok, body: 'return vec4f(shapeDistance);'}).error).toMatch(/no shape/)
         expect(validateWgslEnvelope({...ok, body: 'let shapeDistance = 0.5; return vec4f(shapeDistance);'}).ok).toBe(true)
         expect(validateWgslEnvelope({...ok, body: 'let time = 0.5; return vec4f(time);'}).usesTime).toBe(false)
+        expect(validateWgslEnvelope({...ok, body: 'return child * 0.5;'}).role).toBe('filter')
+        expect(validateWgslEnvelope({...ok, body: 'let child = vec4f(1.0); return child;'}).role).toBe('generator')
     })
 
     it('writes a source file that survives CRLF and refuses an identifier the file imports', () => {

@@ -180,6 +180,27 @@ describe('GLB reader', () => {
         expect(() => parseGlb(glb(json([hugePositions, {bufferView: 0, componentType: 5125, count: 3, type: 'SCALAR'}]), bin))).toThrow(MeshParseError)
     })
 
+    it('bounds the vertices a mesh placed many times keeps, and never reads a position that is not VEC3', () => {
+        const idx = new Uint32Array([0, 1, 2])
+        const bin = new Uint8Array(idx.buffer)
+        const json = (position: object) => ({
+            asset: {version: '2.0'},
+            buffers: [{byteLength: bin.byteLength}],
+            bufferViews: [{buffer: 0, byteLength: bin.byteLength}],
+            accessors: [position, {bufferView: 0, componentType: 5125, count: 3, type: 'SCALAR'}],
+            meshes: [{primitives: [{attributes: {POSITION: 0}, indices: 1}]}],
+            nodes: [{mesh: 0}, {mesh: 0}],
+            scenes: [{nodes: [0, 1]}],
+        })
+        // One triangle per placement, but each placement keeps every vertex: the second is over.
+        const code = (position: object) => {
+            try { parseGlb(glb(json(position), bin)) } catch (e) { return (e as MeshParseError).code }
+        }
+        expect(code({componentType: 5126, count: 3_000_001, type: 'VEC3'})).toBe('TOO_MANY_VERTICES')
+        // A MAT4 "position" is skipped on its declaration, before 16 floats per element are allocated.
+        expect(code({componentType: 5126, count: 6_000_000, type: 'MAT4'})).toBe('NO_TRIANGLES')
+    })
+
     it('rejects a node graph that reuses a node instead of expanding it', () => {
         const pos = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])
         const bin = new Uint8Array(pos.buffer)

@@ -234,6 +234,11 @@ const overlayAttrs = computed(() => ({
 }))
 if (isCapturesDOM) {
   let stopWatchingHost: (() => void) | null = null
+  // Registered before the registration hooks below, so the first registration already knows the
+  // host. A later move to the overlay doesn't register again: it only follows the <Shader>
+  // reporting its renderer unavailable, which is terminal (the canvas mark is never cleared, the
+  // <Shader> never initializes again and a failed renderer ignores registrations), so the
+  // wrapper the renderer last saw is never captured again.
   onMounted(() => {
     stopWatchingHost = watchCaptureHost(orderMarker.value, (host) => {
       if (host && !host.drawable) overlayHost.value = host.element

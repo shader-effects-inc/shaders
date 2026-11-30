@@ -61,4 +61,15 @@ describe('sanitiseSvg', () => {
         expect(kept.getAttribute('fill')).toMatch(/^url\(["']?#grad["']?\)$/)
         expect(dropped.hasAttribute('fill')).toBe(false)
     })
+
+    it('drops foreign-namespace elements, which would load their own resources once mounted', () => {
+        const svg = parse(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml">
+            <h:img src="https://evil.test/i.png"/>
+            <g><h:iframe src="https://evil.test/f.html"/><path d="M0 0L1 0L1 1Z"/></g>
+        </svg>`)
+        expect(sanitiseSvg(svg)).toBe(true)
+        const text = new XMLSerializer().serializeToString(svg)
+        expect(text).not.toContain('evil.test')
+        expect(svg.querySelectorAll('path')).toHaveLength(1)
+    })
 })

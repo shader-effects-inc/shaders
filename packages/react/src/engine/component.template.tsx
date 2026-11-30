@@ -15,8 +15,8 @@ import {
     type LayoutConfig,
     type CaptureHost,
     watchCaptureHost,
-    DRAWABLE_WRAPPER_STYLE_OBJECT,
-    OVERLAY_WRAPPER_STYLE_OBJECT,
+    DRAWABLE_WRAPPER_STYLE,
+    OVERLAY_WRAPPER_STYLE,
     CAPTURE_CONTENT_STYLE_OBJECT
 } from 'shaders-core';
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
@@ -160,21 +160,51 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
     // DOM marker ref for determining render order from template position
     const markerRef = useRef<HTMLSpanElement | null>(null);
 
-    // capturesDOM (HTMLInCanvas): children render in a `<div drawable>` wrapper portaled INTO the
+    // capturesDOM (HTMLInCanvas): children render in a `<div drawable>` wrapper moved INTO the
     // <Shader>'s own canvas (html-in-canvas draws an element into its nearest ancestor canvas, which
     // core marks `content="drawable"`). The canvas is found from the in-place marker once mounted;
     // the wrapper is handed to the renderer as the node's `domElement`. Fallback (no html-in-canvas /
     // no WebGPU, or a renderer that reports itself unavailable later): the wrapper goes into the
     // `.shader` container instead, laid over the canvas as plain HTML — visible and interactive,
-    // just not shaded.
+    // just not shaded. The wrapper is one element for the component's life, the portal's only
+    // target, and moving it between hosts is a DOM move: a portal whose target changes remounts its
+    // children (losing input values and state), this never does.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
-    const captureElementRef = useRef<HTMLDivElement | null>(null);
+    const [captureElement] = useState<HTMLDivElement | null>(
+        () => isCapturesDOM && typeof document !== 'undefined' ? document.createElement('div') : null
+    );
     const [captureHost, setCaptureHost] = useState<CaptureHost | null>(null);
+    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
+    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
+    const overlayStyle = OVERLAY_WRAPPER_STYLE
+        + (props.visible === false ? 'display:none;' : '')
+        + (props.opacity !== undefined ? `opacity:${props.opacity};` : '');
+    // Read by the host watcher, so a wrapper moved to the overlay is styled before it paints
+    const overlayStyleRef = useRef(overlayStyle);
+    overlayStyleRef.current = overlayStyle;
 
     useEffect(() => {
-        if (!isCapturesDOM) return;
-        return watchCaptureHost(markerRef.current, setCaptureHost);
-    }, [isCapturesDOM]);
+        if (!captureElement) return;
+        const stopWatchingHost = watchCaptureHost(markerRef.current, (host) => {
+            if (host?.drawable) {
+                captureElement.setAttribute('drawable', '');
+                captureElement.style.cssText = DRAWABLE_WRAPPER_STYLE;
+            } else {
+                captureElement.removeAttribute('drawable');
+                captureElement.style.cssText = overlayStyleRef.current;
+            }
+            host?.element.appendChild(captureElement);
+            setCaptureHost(host);
+        });
+        return () => {
+            stopWatchingHost();
+            captureElement.remove();
+        };
+    }, [captureElement]);
+
+    useEffect(() => {
+        if (captureElement && captureHost && !captureHost.drawable) captureElement.style.cssText = overlayStyle;
+    }, [captureElement, captureHost, overlayStyle]);
 
     // Stores the DOM-detected render order
     const detectedOrderRef = useRef<number | undefined>(undefined);
@@ -227,7 +257,7 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
                 metadata,
                 uniformsRef.current,
                 componentDefinition,
-                isCapturesDOM && captureHost?.drawable ? (captureElementRef.current ?? undefined) : undefined
+                captureHost?.drawable ? (captureElement ?? undefined) : undefined
             );
 
             // Cleanup on unmount - unregister node
@@ -238,7 +268,7 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
             console.error('Error registering shader node:', error);
             return () => {};
         }
-    }, [instanceId, parentId, parentRegister, captureHost, shaderRendererResetSignal]); // captureHost: re-register once the drawable wrapper is portaled in (capturesDOM)
+    }, [instanceId, parentId, parentRegister, captureHost, shaderRendererResetSignal]); // captureHost: re-register once the wrapper lands in (or leaves) a drawable host (capturesDOM)
 
     // On mount, detect this component's position among shader siblings in the DOM
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -337,26 +367,10 @@ export const ShaderComponent: React.FC<ShaderComponentProps> = (props) => {
         }
     }
 
-    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
-    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
-    const overlayStyle = useMemo(() => ({
-        ...OVERLAY_WRAPPER_STYLE_OBJECT,
-        ...(props.visible === false ? { display: 'none' } : {}),
-        ...(props.opacity !== undefined ? { opacity: props.opacity } : {})
-    }), [props.visible, props.opacity]);
-
     // Return provider with children
-    const capturePortal = isCapturesDOM && captureHost ? createPortal(
-        captureHost.drawable ? (
-            <div ref={captureElementRef} {...({drawable: ''} as any)} style={DRAWABLE_WRAPPER_STYLE_OBJECT}>
-                <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{props.children}</div>
-            </div>
-        ) : (
-            <div style={overlayStyle as React.CSSProperties}>
-                <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{props.children}</div>
-            </div>
-        ),
-        captureHost.element
+    const capturePortal = captureElement && captureHost ? createPortal(
+        <div style={CAPTURE_CONTENT_STYLE_OBJECT}>{props.children}</div>,
+        captureElement
     ) : null;
 
     return (

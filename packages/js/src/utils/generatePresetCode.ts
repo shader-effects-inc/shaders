@@ -70,7 +70,9 @@ export interface CustomComponentExport {
   from: string
   /** The definition's name (what preset JSON calls it), e.g. Halo_1a2b3c4d. */
   name: string
-  /** Prop defaults, so props still at their default are left out like library props are. */
+  /** Prop defaults, so props still at their default are left out like library props are. They
+   *  replace (not merge with) any library defaults for the type, and a prop not listed here is
+   *  always written out, even when it holds the definition's default. */
   defaults?: Record<string, any>
 }
 
@@ -88,8 +90,8 @@ let customExports: Record<string, CustomComponentExport> = {}
 /** A custom export as the generated file binds it: `identifier` is the local name, `imported` the module's export. */
 type BoundCustomExport = CustomComponentExport & { imported: string }
 
-/** Names a custom import may not take: the library imports and the bindings the generated code declares itself. */
-const RESERVED_BINDINGS = ['Shader', 'CustomShader', 'createShader', 'shader', 'ShaderEffect']
+/** Names a custom import may not take: the library imports, the bindings the generated code declares itself and the globals it reads (document). */
+const RESERVED_BINDINGS = ['Shader', 'CustomShader', 'createShader', 'shader', 'ShaderEffect', 'document']
 
 // The bindings for the current customExports, resolved by setCustomExports.
 let boundExports = new Map<string, BoundCustomExport>()

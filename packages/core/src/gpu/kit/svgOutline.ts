@@ -58,6 +58,7 @@ const PROBE_TEXELS = [1.5, 0.75]
 /** How far (texels) a raster boundary texel may sit from the nearest kept piece. */
 const COVER_TEXELS = 2
 const MAX_POINTS = 400_000
+const SVG_NS = 'http://www.w3.org/2000/svg'
 const UNSUPPORTED = 'text, use, image, mask, clipPath, filter, pattern, foreignObject, switch, animate, set, animateTransform, animateMotion'
 
 /**
@@ -124,7 +125,12 @@ function safePropertyValue(property: string, text: string): string {
  */
 export function sanitiseSvg(svg: SVGSVGElement): boolean {
     if (typeof CSSStyleSheet === 'undefined' || typeof CSSStyleSheet.prototype.replaceSync !== 'function') return false
-    svg.querySelectorAll('script').forEach((el) => el.remove())
+    // Only SVG elements are measured. A foreign-namespace one (an XHTML `<img src>`, `<iframe>`,
+    // `<object>`) would load its resource once mounted, and the attribute pass doesn't know its
+    // attributes, so it goes whole along with every script.
+    for (const el of Array.from(svg.querySelectorAll('*'))) {
+        if (el.namespaceURI !== SVG_NS || el.localName === 'script') el.remove()
+    }
     svg.querySelectorAll('style').forEach((el) => {
         el.textContent = Array.from(parseSheet(el.textContent ?? ''))
             .flatMap((rule) => rule instanceof CSSStyleRule ? [`${rule.selectorText}{${safeDeclarations(rule.style)}}`] : [])
