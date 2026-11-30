@@ -48,8 +48,15 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
         // without touching the hand-edited component (which usually holds their wiring)
         let refreshed = ''
         if (!existing.source || existing.source.kind !== 'preview') {
-          const response = await fetchCode(credentials, id, existing.framework)
-          refreshed = componentLines(await refreshAnimationsFile(ctx, response, id, lock, false))
+          try {
+            const response = await fetchCode(credentials, id, existing.framework)
+            refreshed = componentLines(await refreshAnimationsFile(ctx, response, id, lock, false))
+          } catch (error) {
+            // A shader deleted in Shaders still reports as gone. Anything else only cost the
+            // optional animations refresh: the entry is still the skip the user's edits asked for
+            if (error instanceof GoneError) throw error
+            refreshed = `\n  (its animations were not refreshed: ${error instanceof Error ? error.message : String(error)})`
+          }
         }
         counts.skipped++
         consola.warn(`Skipped "${existing.title}" — ${existing.file} has local edits (use --force to overwrite)${refreshed}`)

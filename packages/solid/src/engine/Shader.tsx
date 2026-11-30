@@ -221,6 +221,14 @@ export default function Shader(allProps: ShaderProps) {
                 });
             }
 
+            // Unmounted while it started (often a device-loss rebuild): onCleanup couldn't clean
+            // up a renderer that wasn't initialized yet, so release what this start just built
+            if (disposed) {
+                isInitializing = false;
+                if (rendererInstance.isInitialized()) rendererInstance.cleanup();
+                return;
+            }
+
             // The renderer reports unavailability asynchronously (via a microtask), so
             // re-check synchronously here too — nothing below is worth doing against a
             // renderer that has already given up.
@@ -345,13 +353,12 @@ export default function Shader(allProps: ShaderProps) {
         disposed = true;
         rendererInstance.disposeRecovery();
 
-        // Only cleanup if renderer was initialized
-        if (rendererInstance && isInitialized) {
-            try {
-                rendererInstance.cleanup();
-            } catch (err) {
-                console.warn('[Shader] Error during cleanup:', err);
-            }
+        // Always clean up, as Vue does: cleanup() also aborts a start still in flight (a
+        // device-loss rebuild, say), and runInitialization releases anything it finished anyway
+        try {
+            rendererInstance.cleanup();
+        } catch (err) {
+            console.warn('[Shader] Error during cleanup:', err);
         }
     });
 

@@ -3000,14 +3000,21 @@ export function shaderRendererGPU() {
 
     /** The awaited draw in progress (or queued last): the next one starts after it. */
     let drawQueue: Promise<unknown> = Promise.resolve()
+    /** Bumped by cleanup(): a draw asked for in an earlier session never touches a later one. */
+    let drawSession = 0
 
     /**
      * Run an awaited draw (a synthetic frame, a capture, a profile) after the ones already asked
      * for. Each waits for compiles between preparing the shared frame state and drawing, so two
      * running at once would draw with each other's timing; one at a time, in call order.
      */
-    const inDrawOrder = <T>(draw: () => Promise<T>): Promise<T> => {
-        const run = drawQueue.then(draw)
+    const inDrawOrder = <T>(draw: (live: () => boolean) => Promise<T>, stale: T): Promise<T> => {
+        // A draw asked for before cleanup() is dropped (resolving with `stale`), even if the
+        // host has initialized again by the time its turn comes: it must not step the new
+        // session's clocks or draw into it. `live` lets it re-check after its own awaits.
+        const session = drawSession
+        const live = (): boolean => session === drawSession
+        const run = drawQueue.then(() => (live() ? draw(live) : stale))
         drawQueue = run.catch(() => undefined)
         return run
     }
@@ -3027,13 +3034,13 @@ export function shaderRendererGPU() {
         // and usually log — an exception on every browser that can't run WebGPU.
         if (failureReason) return
         if (!canRender()) throw new Error('Renderer is not ready')
-        return inDrawOrder(() => renderAndWaitNow(options))
+        return inDrawOrder((live) => renderAndWaitNow(live, options), undefined)
     }
 
-    const renderAndWaitNow = async (options?: {waitForGpu?: boolean}): Promise<void> => {
+    const renderAndWaitNow = async (live: () => boolean, options?: {waitForGpu?: boolean}): Promise<void> => {
         // A capture must show the current structure, not the one it replaces
         await awaitCompile()
-        if (failureReason || !canRender()) return
+        if (!live() || failureReason || !canRender()) return
         const wasAnimating = frameLoop.running
         if (wasAnimating) stopAnimation()
         lastRenderTime = 0
@@ -3140,13 +3147,13 @@ export function shaderRendererGPU() {
         if (!Number.isFinite(deltaSeconds)) {
             throw new TypeError(`[gpu] renderSyntheticFrame: deltaSeconds must be a finite number, got ${deltaSeconds}`)
         }
-        return inDrawOrder(() => renderSyntheticFrameNow(deltaSeconds, options))
+        return inDrawOrder((live) => renderSyntheticFrameNow(live, deltaSeconds, options), undefined)
     }
 
-    const renderSyntheticFrameNow = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
+    const renderSyntheticFrameNow = async (live: () => boolean, deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
         // An export frame must show the current structure, not the one it replaces
         await awaitCompile()
-        if (failureReason || !canRender()) return
+        if (!live() || failureReason || !canRender()) return
         // Step the drivers first: an auto-animated prop crossing a compileTimeWhen threshold
         // selects a new structure, which this frame must draw (not the one it replaces).
         // From the step to the draw this frame owns the shared frame state, so other draws wait.
@@ -3190,12 +3197,12 @@ export function shaderRendererGPU() {
      */
     const profileGpu = async (options?: {frames?: number}): Promise<GpuProfile | null> => {
         if (failureReason || !root || !canRender() || !canTimeGpu(root) || profiling) return null
-        return inDrawOrder(() => profileGpuNow(options))
+        return inDrawOrder((live) => profileGpuNow(live, options), null)
     }
 
-    const profileGpuNow = async (options?: {frames?: number}): Promise<GpuProfile | null> => {
+    const profileGpuNow = async (live: () => boolean, options?: {frames?: number}): Promise<GpuProfile | null> => {
         await awaitCompile()
-        if (failureReason || !root || !canRender() || profiling) return null
+        if (!live() || failureReason || !root || !canRender() || profiling) return null
         const frames = Math.max(1, Math.min(240, Math.round(options?.frames ?? 30)))
         const timer = (gpuTimer ??= createGpuFrameTimer(root))
         const samples: number[] = []
@@ -3758,6 +3765,8 @@ export function shaderRendererGPU() {
     }
 
     const cleanup = (): void => {
+        // Draws still queued from this session resolve without drawing (inDrawOrder)
+        drawSession++
         gpuTimer?.destroy()
         gpuTimer = null
         if (initializationAbortController) initializationAbortController.abort()
@@ -3875,14 +3884,15 @@ export function shaderRendererGPU() {
         activeScript = null
         scriptedInput = false
         mouseListenersNeeded = false // listeners were just unregistered — re-init must re-attach
-        onReadyCallback = null
-        hasEmittedReady = false
+        // `onReadyCallback` and `hasEmittedReady` survive too: hosts register the callback once,
+        // so a device-loss rebuild before the first frame still reports ready when it draws,
+        // and a renderer that already did never reports it twice
         firstRenderPending = false
         onDeviceLostCallback = null
         deviceLostFired = false
         uncapturedValidationErrors = 0
         consecutiveRenderErrors = 0
-        // NOTE: `failureReason` / `onUnavailableCallback` deliberately survive cleanup — see
+        // NOTE: `failureReason` / `onUnavailableCallback` deliberately survive cleanup as well — see
         // their declarations. A renderer that failed for environmental reasons must stay
         // failed, and the host must still hear about a failure raised during teardown.
     }

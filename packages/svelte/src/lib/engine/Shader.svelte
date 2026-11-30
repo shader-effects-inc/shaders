@@ -144,6 +144,12 @@
         });
       }
 
+      // Destroyed while it started: release what this start built, if it finished
+      if (destroyed) {
+        if (rendererInstance.isInitialized()) rendererInstance.cleanup();
+        return;
+      }
+
       // The renderer reports unavailability asynchronously (via a microtask), so re-check
       // synchronously here too — nothing below is worth doing against a renderer that has
       // already given up.
@@ -291,8 +297,9 @@
     destroyed = true;
     rendererInstance?.disposeRecovery();
 
-    // Only cleanup if renderer was initialized
-    if (rendererInstance?.isInitialized()) {
+    // Always clean up, as Vue does: cleanup() also aborts a start still in flight (a
+    // device-loss rebuild, say), and initializeRenderer releases anything it finished anyway
+    if (rendererInstance) {
       try {
         rendererInstance.cleanup();
       } catch (err) {
