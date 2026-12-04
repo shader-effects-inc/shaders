@@ -146,6 +146,23 @@ describe('compile errors name the author\'s line', () => {
         expect(describeCompileErrors(source, code, errorAt(code, 'BAD_AFTER_COMMENT'))).toContain('(fn tap): unresolved value')
     })
 
+    it('a helper named like another with a suffix (tap_1) does not take its place', () => {
+        const Suffixed = defineShader({
+            name: 'Suffixed',
+            props: {},
+            helpers: wgsl`
+                fn tap_1() -> f32 { return 1.0; }
+                fn tap() -> f32 {
+                    return tap_1() + BAD_IN_TAP;
+                }`,
+            effect: wgsl`return child * tap();`,
+        })
+        const [source] = sourcesOf(Suffixed)
+        const code = probeCode(source)!
+        expect(code.indexOf('fn tap_1(')).toBeLessThan(code.indexOf('fn tap('))
+        expect(describeCompileErrors(source, code, errorAt(code, 'BAD_IN_TAP'))).toContain('(fn tap): unresolved value')
+    })
+
     it('generated-code errors do not push the author\'s error past the limit', () => {
         const Late = defineShader({
             name: 'Late',

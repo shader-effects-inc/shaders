@@ -69,8 +69,12 @@ export function placeRegions(code: string, regions: readonly CustomWgslRegion[])
     const out: PlacedRegion[] = []
     for (const region of regions) {
         if ('fn' in region.locate) {
-            const header = new RegExp(`^fn ${region.locate.fn}(?:_\\d+)?\\s*\\(`)
-            const at = codeLines.findIndex((l) => header.test(l))
+            // The exact name first: a helper `tap_1` must not stand in for `tap`. The `_N` form is
+            // for a helper whose name had to be made unique.
+            const exact = new RegExp(`^fn ${region.locate.fn}\\s*\\(`)
+            const renamed = new RegExp(`^fn ${region.locate.fn}_\\d+\\s*\\(`)
+            const exactAt = codeLines.findIndex((l) => exact.test(l))
+            const at = exactAt >= 0 ? exactAt : codeLines.findIndex((l) => renamed.test(l))
             if (at < 0) continue
             out.push({region, start: at + 1, lines: fnLines(braceLines, at)})
         } else {
