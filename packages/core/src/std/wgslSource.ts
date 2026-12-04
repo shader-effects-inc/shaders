@@ -28,6 +28,8 @@ export interface WgslFnDecl {
     /** The body including its outer braces. */
     readonly body: string
     readonly text: string
+    /** The 1-based line of the block it was read from where the body's `{` sits (compile errors map through it). */
+    readonly bodyLine?: number
 }
 
 /** One module-scope `const NAME[: type] = value;` declaration. */
@@ -202,7 +204,7 @@ export function parseWgslDecls(source: string): WgslDecls {
             }
             const close = matchBrace(text, open)
             if (close < 0) throw new WgslSourceError(`fn ${fn[1]} has no closing brace`, lineAt(text, open))
-            fns.push({name: fn[1], params, ret, body: source.slice(open, close + 1), text: source.slice(i, close + 1)})
+            fns.push({name: fn[1], params, ret, body: source.slice(open, close + 1), text: source.slice(i, close + 1), bodyLine: lineAt(text, open)})
             i = close + 1
             continue
         }

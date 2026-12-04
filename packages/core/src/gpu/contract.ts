@@ -255,6 +255,37 @@ export interface GpuMediaTexture {
 // Fragment / compute / uvRemap builder params (KitExpr currency)
 // ═══════════════════════════════════════════════════════════════════════════════════════
 
+/**
+ * One stretch of author-written WGSL inside a lowered function: the slot body or one helper.
+ * A compile error on one of its lines is reported against the author's own text.
+ */
+export interface CustomWgslRegion {
+    /** What the author calls it: `effect`, `paint`, `helper tap`. */
+    readonly label: string
+    /**
+     * How to find it in the resolved function: `{fn}` a helper, emitted as `fn <name>(…) -> T {…}`
+     * with its body starting on the header line; `{body}` the slot body, emitted verbatim between
+     * `{\n` and `\n}`.
+     */
+    readonly locate: {readonly fn: string} | {readonly body: string}
+    /** Lines the lowering inserted after the region's first line (a helper's prelude). */
+    readonly insertedLines?: number
+    /** The block the author wrote it in (`effect`, `helpers`) and the 1-based line of that block the region starts on. */
+    readonly block: string
+    readonly blockLine: number
+    /** The 1-based line in the author's file where the block's line 1 sits, when the file is known. */
+    readonly fileLine?: number
+}
+
+/** Author-written WGSL a builder lowered: the function it calls and the regions in it. */
+export interface CustomWgslSource {
+    /** The component's name, for the message. */
+    readonly component: string
+    /** The lowered `tgpu.fn` (resolved on its own to ask the compiler about it). */
+    readonly fn: unknown
+    readonly regions: readonly CustomWgslRegion[]
+}
+
 /** System/context accessors a fragment builder reads (the `_sys` block + the uv varying). */
 export interface KitCtx {
     /** The fullscreen-pass UV varying (`in.uv`), Y-orientation resolved once by the composer. */
@@ -288,9 +319,10 @@ export interface GpuFragmentParams {
      * then builds and first-renders the composition inside a validation error scope, so a
      * body that fails to compile marks only that composition broken instead of tripping the
      * fatal uncaptured-error limit. Set by the std `wgsl` lowering; hosts without a renderer
-     * (tests, offline resolve) may omit it.
+     * (tests, offline resolve) may omit it. Passing the lowered function and where its code came
+     * from (`source`) lets the renderer name the author's line when it fails to compile.
      */
-    noteCustomWgsl?: () => void
+    noteCustomWgsl?: (source?: CustomWgslSource) => void
     /**
      * Per-prop KitExpr accessors (`props.<field>`), keyed by prop name. For builders that
      * reference individual fields (aspect math) rather than the whole struct. Driver-overridden

@@ -31,7 +31,8 @@ export interface PassInput extends InputNode {
  * `clouds(uv)`. The body is like a `paint:` body (it gets `uv`, `time`, props, other inputs,
  * library functions, and returns a `vec4f`), but it runs in a compute pass: no `dpdx`, `fwidth`
  * or `discard`, and `textureSample` becomes `textureSampleLevel` for you. Reading `child` gives
- * the layer inside at this `uv`.
+ * the layer inside at this `uv`. Only number, colour and position props are bound: feed an image
+ * or layer in as another input (`downsample(p('map'), {scale: 1})`) and read that by name.
  *
  * `scale` renders at a fraction of the canvas (0.5 is a quarter of the pixels). Use it for
  * expensive work that is smooth anyway: volumetric clouds, a soft height field. `targetSize`

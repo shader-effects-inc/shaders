@@ -31,7 +31,7 @@ export const componentDefinition = defineShader<ComponentProps>({
         angle: {
             default: 0,
             transform: transformAngle,
-            description: 'Direction of the blur gradient (in degrees)',
+            description: 'Direction the blur grows toward, in degrees: 0 right, 90 down, 180 left, 270 up',
             ui: {type: ['range', 'map'], min: 0, max: 360, step: 1, label: 'Angle', group: 'Effect'}
         },
         center: {

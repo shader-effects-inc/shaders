@@ -167,7 +167,7 @@ const MAX_GRID_SIDE = 65535 * 8
 /**
  * Your own compute pass. Over a buffer (`over: 'stars'`) it runs once per live element with
  * `index: u32`; over a grid size (`over: [64, 64]`) once per cell with `cell: vec2i`. It reads and
- * writes every buffer it names, reads other inputs by name (`soft(p)`), and sees props,
+ * writes every buffer it names, reads other inputs by name (`soft(p)`), and sees number, colour and position props,
  * built-ins (`time`, `dt`, `pointer`…), library functions and helpers. `iterations` repeats it
  * within a frame; `when: 'init'` runs it once, to seed a buffer (and again after a resize).
  *

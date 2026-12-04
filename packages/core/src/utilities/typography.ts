@@ -98,7 +98,7 @@ export function typographyProps(defaults: TypographyDefaults = {}): Record<Typog
         // top-left, so its marker and drags sit half a box off.
         origin: {
             default: 'center',
-            description: 'Reference edge the center position is measured from (center default). Lets you pin the text relative to a corner or the canvas centre.',
+            description: "Which point of the text's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. The center stays an absolute canvas position; origin is not an inset from that edge.",
             ui: {type: 'origin', label: 'Origin', group: 'Position'},
         },
         center: {

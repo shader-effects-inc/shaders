@@ -18,7 +18,8 @@
 // viewport for generators) and `pointer: vec2f`. Pointwise filters add `child: vec4f`
 // (straight alpha); gather filters add `childTexture` + `childSampler` (PREMULTIPLIED) and
 // the species unpremultiplies the returned color unless `alpha: 'straight'`. Species is
-// inferred from a `childTexture` reference unless declared.
+// inferred from a `childTexture` reference (in the body or a helper it reaches, `bodyReaches`)
+// unless declared.
 //
 // Prop typing mirrors the uniform bridge (`wgslTypeForProp`): colors vec4f (linear RGB +
 // alpha), positions vec2f (flipped back to authored y before the body sees them), numbers and
@@ -49,7 +50,7 @@ import {listPropTransform} from '../utilities/listProps'
 import {isDimensionalValue} from '../utilities/dimensionalProps'
 import {Scalar} from './values'
 import {resolveArgIn, type ArgSpec} from './invoke'
-import type {KitTexture} from '../gpu/contract'
+import type {CustomWgslRegion, CustomWgslSource, KitTexture} from '../gpu/contract'
 import {appendCallArgs, blankComments, callsIn, freeIdentifiersIn, parseWgslDecls, identifiersIn, localsIn, topLevelLocalsIn, structSchemas, type WgslDecls, type WgslFnDecl, type WgslStructDecl} from './wgslSource'
 import {inlineConsts, linkLibFns, libStructSchemas, orderFns, stringFn} from './wgslLibrary'
 import type {InputPlan} from './inputs/graph'
@@ -98,10 +99,56 @@ export class WgslBody {
         this.identifiers = scanIdentifiers(spec.body)
     }
 
-    /** True when the body samples `childTexture`, which makes it a gather filter. */
+    /** True when the body's own text samples `childTexture` (helpers aside, see `bodyReaches`). */
     get samplesChild(): boolean {
         return this.identifiers.has('childTexture')
     }
+}
+
+/**
+ * @internal True when a body reads any of `names`, in its own text or inside a helper it reaches
+ * (a helper it calls, or one that helper calls, and so on). Species and child inference go
+ * through this: a filter whose only `childTexture` read sits in a helper is still a gather.
+ * Helpers that don't parse count as not reading them; lowering reports their error.
+ */
+export function bodyReaches(body: WgslBody, helpers: string | null | undefined, names: readonly string[]): boolean {
+    if (names.some((n) => body.identifiers.has(n))) return true
+    if (!helpers) return false
+    let decls: WgslDecls
+    try {
+        decls = parseWgslDecls(helpers)
+    } catch {
+        return false
+    }
+    const byName = new Map(decls.fns.map((f) => [f.name, f]))
+    const seen = new Set<string>()
+    const queue = [...callsIn(body.spec.body)]
+    while (queue.length) {
+        const fn = byName.get(queue.pop()!)
+        if (!fn || seen.has(fn.name)) continue
+        seen.add(fn.name)
+        const free = freeIdentifiersIn(fn.body, fn.params.map((q) => q.name))
+        if (names.some((n) => free.has(n))) return true
+        queue.push(...callsIn(fn.body))
+    }
+    return false
+}
+
+/** Where bodies read from a component file sit in it (kept off the spec, which fingerprints the component). */
+const fileLines = new WeakMap<WgslBody, number>()
+
+/**
+ * @internal Record the 1-based line of the component file a body's first line sits on, so a
+ * compile error names the file's line rather than the body's. Set by the component-file reader.
+ */
+export function atFileLine(body: WgslBody, line: number): WgslBody {
+    fileLines.set(body, line)
+    return body
+}
+
+/** @internal The file line recorded by `atFileLine`, if any. */
+export function fileLineOf(body: WgslBody): number | undefined {
+    return fileLines.get(body)
 }
 
 /**
@@ -392,6 +439,33 @@ export function lowerWgsl(
     // Lowered `tgpu.fn`s, one per parameter signature and linked variant. Local to this
     // definition: another definition reusing the same body text links its own helpers.
     const fns = new Map<string, unknown>()
+    // Where the author's code sits in a lowered fn, so a compile error names their line.
+    const slot = host === 'generator' ? 'paint' : host === 'surface' ? 'surface' : 'effect'
+    const helperRegions: CustomWgslRegion[] = helpers ? helpers.fns.map((f) => ({
+        label: `fn ${f.name}`,
+        locate: {fn: f.name},
+        insertedLines: Math.max(0, helpers.bodies.get(f.name)!.split('\n').length - f.body.split('\n').length),
+        block: 'helpers',
+        blockLine: f.bodyLine ?? 1,
+        ...(definition.helpersLine !== undefined ? {fileLine: definition.helpersLine} : {}),
+    })) : []
+    const sources = new Map<unknown, CustomWgslSource>()
+    const bodyLine = fileLineOf(body)
+    const sourceFor = (fn: unknown, emitted: string): CustomWgslSource => {
+        let source = sources.get(fn)
+        if (!source) {
+            source = {
+                component: definition.name,
+                fn,
+                regions: [
+                    {label: slot, locate: {body: emitted}, block: slot, blockLine: 1, ...(bodyLine !== undefined ? {fileLine: bodyLine} : {})},
+                    ...helperRegions,
+                ],
+            }
+            sources.set(fn, source)
+        }
+        return source
+    }
 
     return (params: GpuFragmentParams, frame?: SurfaceFrame): Expr => {
         markCustomWgslUsed()
@@ -434,6 +508,7 @@ export function lowerWgsl(
             fn = Object.keys(uses).length ? made.$uses(uses) : made
             fns.set(key, fn)
         }
+        params.noteCustomWgsl?.(sourceFor(fn, bodyText))
         const color = call(fn, hint, all.map((b) => b.value(params, frame)))
         if (!recordsSelf) return color
         // The layer reads its own last frame: render the body to a texture, remember the
@@ -453,6 +528,8 @@ export interface WgslHostDefinition {
     inputs?: InputPlan
     /** The definition's `helpers` WGSL. */
     helpers?: string | null
+    /** The 1-based line of the component file the helpers' first line sits on, when known. */
+    helpersLine?: number
 }
 
 /** The name a body calls a named input output by after `field.slope(` is rewritten. */

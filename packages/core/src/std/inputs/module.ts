@@ -18,6 +18,7 @@ import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
 import {transformPosition} from '../../utilities/transformations'
 import {wgslTypeForProp} from '../wgsl'
+import {isResourceProp, resourcePlan, type HostCoords} from '../wgslResources'
 import {libSource, type WgslLibFn} from '../wgslLibrary'
 import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceIdentifier} from '../wgslSource'
 
@@ -45,6 +46,17 @@ interface PropSlot {
     position: boolean
 }
 
+/**
+ * A prop a module can't read: an image, video, layer, gradient or list. Those are bound only for
+ * the paint, effect and surface bodies (wgslResources.ts); `names` are every identifier a body
+ * would use for it there (`logo`, `logoTexture`, `ramp`, `dots_position`, `dotsCount`…).
+ */
+export interface UnboundProp {
+    name: string
+    kind: string
+    names: readonly string[]
+}
+
 /** One component instance's module plumbing: its frame and props uniforms and shared sampler. */
 export interface ModuleContext {
     readonly device: GPUDevice
@@ -54,6 +66,8 @@ export interface ModuleContext {
     readonly lib: readonly WgslLibFn[]
     readonly helpers: string | null
     readonly propSlots: readonly PropSlot[]
+    /** Props a module body can't read, so naming one gives a clear error (see `rewriteForModule`). */
+    readonly unboundProps: readonly UnboundProp[]
     readonly frameBuffer: GPUBuffer
     readonly propsBuffer: GPUBuffer
     readonly sampler: GPUSampler
@@ -88,6 +102,56 @@ function layoutProps(props: Readonly<Record<string, PropConfig<unknown>>>): {slo
     return {slots, bytes: Math.max(16, alignUp(offset, 16))}
 }
 
+// Never evaluated: resourcePlan only needs coords to build values, and only the names are read here.
+const NO_COORDS: HostCoords = {uv: () => { throw new Error('unreachable') }, viewport: () => { throw new Error('unreachable') }}
+
+function resourceKind(config: PropConfig<unknown>): string {
+    const type = Array.isArray(config.ui?.type) ? config.ui?.type[0] : config.ui?.type
+    if (type === 'image-upload') return 'an image'
+    if (type === 'video-upload') return 'a video'
+    if (type === 'layer') return 'a layer'
+    if (type === 'list') return 'a list'
+    return 'a gradient'
+}
+
+/**
+ * The resource props of a component and the names a slot body reads each by. A name the
+ * component's helpers declare (a fn, struct or const of that name) belongs to the helpers.
+ */
+export function unboundPropsOf(props: Readonly<Record<string, PropConfig<unknown>>>, helpers: string | null = null): UnboundProp[] {
+    const decls = helpers ? parseWgslDecls(helpers) : null
+    const own = new Set([...(decls?.fns ?? []), ...(decls?.structs ?? []), ...(decls?.consts ?? [])].map((x) => x.name))
+    const out: UnboundProp[] = []
+    for (const [name, config] of Object.entries(props)) {
+        if (!isResourceProp(config)) continue
+        const plan = resourcePlan(name, config, props as Record<string, PropConfig<unknown>>, NO_COORDS)
+        const names = new Set([name, ...(plan?.bindings.map((b) => b.name) ?? []), ...(plan?.callables.map((c) => c.name) ?? [])])
+        const unowned = [...names].filter((n) => !own.has(n))
+        if (unowned.length) out.push({name, kind: resourceKind(config), names: unowned})
+    }
+    return out
+}
+
+/**
+ * Throw a clear error when a module body names a prop modules don't bind. Without it the author
+ * gets the compiler's "unresolved value" or "unresolved call target", which reads like a typo.
+ * A name the body declares itself (a `let`, a parameter, a helper fn, a struct field) is its own.
+ */
+export function assertPropsBound(code: string, unbound: readonly UnboundProp[]): void {
+    if (unbound.length === 0) return
+    const ids = identifiersIn(code)
+    const text = blankComments(code)
+    for (const prop of unbound) {
+        for (const id of prop.names) {
+            if (!ids.has(id)) continue
+            const declared = new RegExp(`(?:\\b(?:let|var|const|override|fn|struct|alias)\\s+${id}\\b)|(?:(?<![\\w.])${id}\\s*:(?!:))`).test(text)
+            if (declared) continue
+            const what = id === prop.name ? `'${id}' is ${prop.kind} prop` : `'${id}' belongs to '${prop.name}', ${prop.kind} prop`
+            throw new Error(`${what}, and input bodies (pass, kernel, simulate.*) only get number, colour and position props. Read it in the paint, effect or surface body instead`)
+        }
+    }
+}
+
 /** The module context for a component instance (one per fragment params object). */
 export function moduleContext(init: {
     device: GPUDevice
@@ -119,6 +183,7 @@ export function moduleContext(init: {
         lib: init.lib,
         helpers: init.helpers,
         propSlots: slots,
+        unboundProps: unboundPropsOf(init.props, init.helpers),
         frameBuffer, propsBuffer, sampler,
         writeUniforms() {
             const v = frame.values
@@ -216,7 +281,8 @@ export function helperReach(helpers: string | null, code: string): {fns: Set<str
  * uniforms, input calls read their textures, and `textureSample` (no implicit derivatives in
  * compute) becomes `textureSampleLevel(…, 0.0)`.
  */
-export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlots'>, reads: readonly ModuleTextureRead[]): string {
+export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlots'> & Partial<Pick<ModuleContext, 'unboundProps'>>, reads: readonly ModuleTextureRead[]): string {
+    assertPropsBound(code, ctx.unboundProps ?? [])
     let text = code
     const ids = readIds(reads)
     // Named outputs before plain names: `field.slope(` must not become `field(`.

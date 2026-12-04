@@ -337,7 +337,9 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
 
                 const cursorMode = (getCpuValue('cursorMode') as string) || 'push'
                 const cursorSign = cursorMode === 'pull' ? -1 : 1
-                const cursorStrength = cursorMode === 'none' ? 0 : g('cursorStrength', 0.5)
+                // No cursor until a real pointer lands: the renderer parks it at the centre before
+                // then, which would push the middle of the field away at rest.
+                const cursorStrength = cursorMode === 'none' || !frame.pointerSeen ? 0 : g('cursorStrength', 0.5)
                 const cursorRadius = g('cursorRadius', 0.22)
 
                 // Camera rotation rows (Rz·Ry·Rx, y-down conjugation) — the shared camera recipe.

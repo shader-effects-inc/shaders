@@ -172,7 +172,8 @@ export function resolveShapeSubProp(value: any, fallback: number, frame: ShapeSu
             if (!st) { st = { current: target, velocity: 0 }; frame.springs.set(key, st) }
             const [np, nv] = applySpring(st.current, st.velocity, target, value.smoothing ?? 0, value.momentum ?? 0, frame.deltaTime)
             st.current = np; st.velocity = nv
-            const smoothed = Math.max(0.001, np)
+            // Clamped like the renderer's mouse driver, so an off-frame pointer can't extrapolate past the range.
+            const smoothed = Math.min(Math.max(0.001, np), 1)
             const oMin = typeof value.outputMin === 'number' ? value.outputMin : fallback
             const oMax = typeof value.outputMax === 'number' ? value.outputMax : fallback
             const exponent = Math.pow(2, -(value.curve ?? 0) * 2)

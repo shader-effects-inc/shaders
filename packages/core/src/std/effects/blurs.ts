@@ -757,8 +757,8 @@ export interface ComputeBackedEffect {
  * A soft, even blur of the child.
  *
  * `intensity` is a prop from 0 to about 200; 100 is a blur radius of about 36 pixels. Bind the
- * prop to a map to vary the blur across the canvas. Only color blurs; the child's alpha stays
- * sharp, so soft edges need a group or mask around the layer.
+ * prop to a map to vary the blur across the canvas. Color and alpha blur together, so a shape on a
+ * transparent layer gets soft edges that fade into whatever sits below it.
  *
  * @example
  * ```ts
@@ -770,7 +770,7 @@ export interface ComputeBackedEffect {
 // A 2-pass separable Gaussian at fixed compute resolution (decoupled from canvas). A
 // static/mouse/auto intensity runs the fixed-kernel path with a live per-frame radius read; an
 // intensity bound to a map fills a per-pixel radius map from the map source and runs the variable
-// Gaussian. Color comes from the blurred buffer, alpha from the sharp child.
+// Gaussian. Color and alpha both come from the blurred (premultiplied) buffer.
 export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
     const prop = opts.intensity.name
     return {
@@ -800,8 +800,7 @@ export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
             })
         },
         gpu: {
-            fragment: (params): Expr =>
-                blurKit.composeBlurredOverSharp(params, (blurred, sharp) => vec4(blurred.member('rgb'), sharp.member('a'))),
+            fragment: (params): Expr => blurKit.composeBlurredOverSharp(params, (blurred) => blurred),
         },
     }
 }
@@ -810,7 +809,8 @@ export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
  * Blurs red, green and blue by separate amounts, for a soft chromatic fringe.
  *
  * Each of `red`, `green` and `blue` is a prop from 0 to 100; 100 is a radius of about 10 pixels.
- * A channel at 0 stays exactly sharp.
+ * A channel at 0 stays exactly sharp. Alpha blurs with the widest channel, so on a transparent
+ * layer the spread channels fringe past the shape's edge.
  *
  * @example
  * ```ts
@@ -878,7 +878,7 @@ function variableBlurDetail(detail: VariableBlurDetailSlots | undefined, params:
  * The ramp starts at `center` (a position in uv) and runs along `angle` (degrees, 0 points
  * right), reaching full blur `falloff` (0–1, in uv) past the center. `intensity` (0–100) is the
  * blur at the far end; 100 is a radius of about 36 pixels. Bind `intensity` to a map to vary the
- * ceiling per pixel. Alpha stays sharp. `detail` adds the lens dials (see
+ * ceiling per pixel. Color and alpha blur together. `detail` adds the lens dials (see
  * `VariableBlurDetailSlots`), both off at 0.
  *
  * @example
@@ -943,10 +943,9 @@ export function progressiveBlur(opts: {
             })
         },
         gpu: {
-            // The variable blur already applied the per-pixel ramp → color from the blurred buffer,
-            // alpha from the sharp child (blur can spread alpha at edges).
-            fragment: (params): Expr =>
-                blurKit.composeBlurredOverSharp(params, (blurred, sharp) => vec4(blurred.member('rgb'), sharp.member('a'))),
+            // The variable blur already applied the per-pixel ramp → color and alpha straight from
+            // the blurred (premultiplied) buffer.
+            fragment: (params): Expr => blurKit.composeBlurredOverSharp(params, (blurred) => blurred),
         },
     }
 }

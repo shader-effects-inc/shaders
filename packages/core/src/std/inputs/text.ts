@@ -71,7 +71,11 @@ function parseFont(font: string | undefined): {fontFamily?: string; fontWeight?:
  *   `distance` blends smoothly between field texels: use its `.x` for halos, outlines, growth
  *   fronts. `nearest` reads one texel exactly, never mixing two strokes: use its `.yz` and `.w`
  *   (`length((uv - n.yz) * viewport)` is the exact distance anywhere). The field is rebuilt on the
- *   GPU only when the text changes, so it costs nothing while the text holds still.
+ *   GPU only when the text changes, so it costs nothing while the text holds still. It is at most
+ *   1024 px on its long side, so normals taken by differencing `.distance` step on diagonals at
+ *   1080p and above. For bevel or chrome normals use `normalize((uv - n.yz) * viewport)` instead:
+ *   it points away from the nearest outline (outward outside the glyphs, inward inside) and is
+ *   clean at any size. Guard the zero vector on the outline itself.
  * - `letters: true` (or a count, up to 256; default 64) adds `label.letters(i)`: letter i in
  *   reading order, spaces skipped, as (centre in uv `.xy`, half width and half height in canvas
  *   pixels `.zw`, measured in the text's own frame; a rotated text's letters turn with it).

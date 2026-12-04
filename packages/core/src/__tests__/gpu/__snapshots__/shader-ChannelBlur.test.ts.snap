@@ -18,7 +18,10 @@ fn channelBlurCompose(sharp: vec4f, blurred: vec4f, redIntensity: f32, greenInte
   let finalR = mix(sharp.x, blurred.x, rMix);
   let finalG = mix(sharp.y, blurred.y, gMix);
   let finalB = mix(sharp.z, blurred.z, bMix);
-  return vec4f(finalR, finalG, finalB, sharp.w);
+  let alphaR = mix(sharp.w, blurred.w, rMix);
+  let alphaG = mix(sharp.w, blurred.w, gMix);
+  let alphaB = mix(sharp.w, blurred.w, bMix);
+  return vec4f(finalR, finalG, finalB, max(max(alphaR, alphaG), alphaB));
 }
 
 @group(1) @binding(0) var rtt_0: texture_2d<f32>;

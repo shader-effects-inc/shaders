@@ -269,7 +269,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         frame: (sys, {getCpuValue}) => {
             const g = makeCpuValueGetter(getCpuValue)
             return (frameParams) => {
-                const {dt, aspect, pointerX, pointerY} = readAgentFrame(frameParams)
+                const {dt, aspect, pointerX, pointerY, pointerSeen} = readAgentFrame(frameParams)
                 const domainX = Math.max(aspect, 0.01)
 
                 const count = sys.resolveCount(g('count', 2000))
@@ -278,7 +278,9 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
                 const maxForce = maxSpeed * FORCE_RATIO
                 const perception = g('perception', 0.12)
                 const cursorModeStr = (getCpuValue('cursorMode') as string) ?? 'repel'
-                const cursorMode = cursorModeStr === 'attract' ? 1 : cursorModeStr === 'repel' ? 2 : 0
+                // No cursor until a real pointer lands: the renderer parks it at the centre before
+                // then, which would hold a predator there and push the flock out of the middle.
+                const cursorMode = !pointerSeen ? 0 : cursorModeStr === 'attract' ? 1 : cursorModeStr === 'repel' ? 2 : 0
 
                 // Pointer arrives in screen UV [0,1] (y down). Lift x into world (× aspect).
                 const cursorX = pointerX * aspect

@@ -35,6 +35,7 @@ import {
     type KitCtx,
     type KitTexture,
     type SharedSamplerName,
+    type CustomWgslSource,
     type GpuFragmentParams,
     type GpuBoundsParams,
     type GpuMediaTexture,
@@ -242,6 +243,8 @@ export interface CompositionIR {
      * when this composition fails GPU validation or takes the device down (see gpu/recovery.ts).
      */
     customWgslNodeIds: string[]
+    /** The user-authored WGSL functions lowered into this composition, for compile-error reports. */
+    customWgslSources: CustomWgslSource[]
 }
 
 export interface ComposeOptions {
@@ -908,11 +911,13 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
 
     let usesCustomWgsl = false
     const customWgslNodeIds = new Set<string>()
+    const customWgslSources = new Map<unknown, CustomWgslSource>()
     const makeParams = (node: RegistryNode, childNode: Expr | undefined, extra: Partial<GpuFragmentParams> = {}): GpuFragmentParams => {
         const params: GpuFragmentParams = {
-            noteCustomWgsl: () => {
+            noteCustomWgsl: (source?: CustomWgslSource) => {
                 usesCustomWgsl = true
                 customWgslNodeIds.add(node.id)
+                if (source && !customWgslSources.has(source.fn)) customWgslSources.set(source.fn, source)
             },
             props: propsAccessor(node),
             uniforms: uniformExprs(node),
@@ -1625,6 +1630,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         composedNodeIds,
         usesCustomWgsl,
         customWgslNodeIds: [...customWgslNodeIds],
+        customWgslSources: [...customWgslSources.values()],
     }
 }
 

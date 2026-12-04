@@ -40,7 +40,7 @@ import type {
     StdWgslShapeDefinition,
 } from './types'
 import {resolveScalar, uniformOf} from './invoke'
-import {builtinExtraFields, BUILTIN_FIELDS, isWgslBody, lowerWgsl, lowerWgslFunction, type WgslBody, type WgslHostDefinition} from './wgsl'
+import {bodyReaches, builtinExtraFields, fileLineOf, BUILTIN_FIELDS, isWgslBody, lowerWgsl, lowerWgslFunction, type WgslBody, type WgslHostDefinition} from './wgsl'
 import {animatedTime} from '../gpu/porters'
 import {Expr} from '../gpu/contract'
 import type {UvMapSource} from '../gpu/scaffolds/uvRemapShader'
@@ -155,7 +155,7 @@ function lowerPointwiseFilter<T extends ComponentProps>(definition: StdPointwise
 }
 
 /** The inputs and helpers of the definition being lowered (set around `lowerStd`, which is synchronous). */
-let lowering: {plan: InputPlan; helpers: string | null} | null = null
+let lowering: {plan: InputPlan; helpers: string | null; helpersLine?: number} | null = null
 
 /** What a `wgsl` body needs from its definition to bind props, the time clock, inputs and helpers. */
 function wgslHost<T extends ComponentProps>(definition: {name: string; props: StdProps<T>; animatedTime?: {speed: string}}): WgslHostDefinition {
@@ -163,7 +163,7 @@ function wgslHost<T extends ComponentProps>(definition: {name: string; props: St
         name: definition.name,
         props: definition.props as unknown as Record<string, PropConfig<unknown>>,
         animatedTime: definition.animatedTime,
-        ...(lowering ? {inputs: lowering.plan, helpers: lowering.helpers} : {}),
+        ...(lowering ? {inputs: lowering.plan, helpers: lowering.helpers, helpersLine: lowering.helpersLine} : {}),
     }
 }
 
@@ -297,7 +297,7 @@ const SURFACE_PROPS: Record<string, StdPropConfig<unknown>> = {
     },
     origin: {
         default: 'center',
-        description: 'Reference edge the center position is measured from',
+        description: "Which point of the shape's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. The center stays an absolute canvas position; origin is not an inset from that edge.",
         ui: {type: 'origin', label: 'Origin', group: 'Position'},
     },
     center: {
@@ -330,7 +330,7 @@ const SURFACE_PROPS: Record<string, StdPropConfig<unknown>> = {
 
 function lowerSurface<T extends ComponentProps>(definition: StdSurfaceDefinition<T>): GpuShaderDefinition<T> {
     const {role: _role, surface, props, ...meta} = definition
-    const readsChild = surface.identifiers.has('child') || surface.identifiers.has('childTexture')
+    const readsChild = bodyReaches(surface, lowering?.helpers, ['child', 'childTexture'])
     const build = lowerWgsl(surface, 'surface', wgslHost(definition))
     const material = shapedSurface({
         stencil: 'centre',
@@ -589,7 +589,8 @@ function defineShaderImpl<T extends ComponentProps>(input: StdDefinition<T>): Gp
         throw new Error(`defineShader("${definition.name}"): inputs ${plan.invalid.map((n) => `'${n}'`).join(', ')} must be input words (blur, previousFrame, pass, …) or library functions from shaders/std/wgsl`)
     }
     let lowered: GpuShaderDefinition<T>
-    lowering = plan ? {plan, helpers: helpersText} : null
+    const helpersLine = isWgslBody(helpers) ? fileLineOf(helpers) : undefined
+    lowering = plan ? {plan, helpers: helpersText, ...(helpersLine !== undefined ? {helpersLine} : {})} : null
     try {
         lowered = lowerStd(definition)
     } finally {
@@ -742,7 +743,8 @@ function inferSpecies<T extends ComponentProps>(
     definition: StdPointwiseFilterDefinition<T> | StdGatherFilterDefinition<T> | StdWgslFilterDefinition<T>,
 ): 'pointwise' | 'gather' {
     const {effect, species} = definition
-    if (isWgslBody(effect)) return species ?? (effect.samplesChild ? 'gather' : 'pointwise')
+    // A `childTexture` read inside a helper the body calls makes it a gather too.
+    if (isWgslBody(effect)) return species ?? (bodyReaches(effect, lowering?.helpers, ['childTexture']) ? 'gather' : 'pointwise')
     const implied: 'pointwise' | 'gather' = effect.kind === 'gather' || effect.kind === 'displaceBy' ? 'gather' : 'pointwise'
     if (species && species !== implied) {
         throw new Error(`defineShader("${definition.name}"): species '${species}' contradicts its '${effect.kind}' effect (${implied})`)

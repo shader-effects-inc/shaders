@@ -204,6 +204,42 @@ describe('wgsl filter effects', () => {
         expect(Declared.requiresChild).toBe(true)
     })
 
+    it('gather: inferred from a `childTexture` read inside a helper the body reaches', () => {
+        // The body never names childTexture; only `tap` (called through `ring`) samples it.
+        const HelperTap = defineShader({
+            name: 'HelperTap',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`
+                fn tap(q: vec2f) -> vec4f { return textureSampleLevel(childTexture, childSampler, q, 0.0); }
+                fn ring(q: vec2f) -> vec4f { return tap(q + vec2f(0.01, 0.0)) + tap(q - vec2f(0.01, 0.0)); }`,
+            effect: wgsl`return ring(uv) * 0.5 + child * 0.0;`,
+        })
+        expect(HelperTap.requiresRTT).toBe(true)
+        const {ir, wgsl: out} = resolveTree([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'h', def: HelperTap, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'h', metadata: {renderOrder: 0}},
+        ])
+        expect(ir.rttPasses.length).toBe(1)
+        // The texture and sampler are threaded from the entry through `ring` into `tap`.
+        expect(out).toMatch(/fn helperTapFilter\([^)]*childTexture: texture_2d<f32>[^)]*\) -> vec4f/)
+        expect(out).toMatch(/fn ring\(q: vec2f, [^)]*texture_2d<f32>[^)]*\) -> vec4f/)
+        expect(out).toMatch(/helperTapFilter\(uv, [^;]*rtt_0/)
+        expect(out).toMatch(/unpremultiplyAlpha\(helperTapFilter/)
+    })
+
+    it('a helper that is never called does not make a body a gather', () => {
+        const Unreached = defineShader({
+            name: 'UnreachedTap',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`fn tap(q: vec2f) -> vec4f { return textureSampleLevel(childTexture, childSampler, q, 0.0); }`,
+            effect: wgsl`return vec4f(1.0 - child.rgb, child.a);`,
+        })
+        expect(Unreached.requiresRTT).toBeFalsy()
+    })
+
     it('a missing child returns transparent (the scaffold guard)', () => {
         const {wgsl: out} = resolveTree([
             {id: 'root', def: RootContainer, parentId: null},

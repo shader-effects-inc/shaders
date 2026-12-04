@@ -226,7 +226,7 @@ export const componentDefinition = defineShader<ComponentProps>({
             const g = makeCpuValueGetter(getCpuValue)
             let localTime = 0
             return (frameParams) => {
-                const {dt, aspect, pointerX, pointerY} = readAgentFrame(frameParams)
+                const {dt, aspect, pointerX, pointerY, pointerSeen} = readAgentFrame(frameParams)
                 localTime += dt
                 const domainX = Math.max(aspect, 0.01)
 
@@ -251,7 +251,8 @@ export const componentDefinition = defineShader<ComponentProps>({
                     bodyR,
                     cursorX, cursorY,
                     cursorRadSq: cursorRadius * cursorRadius,
-                    cursorForce: Math.min(Math.max(g('cursorStrength', 0), 0), 1) * CURSOR_FORCE_K,
+                    // Off until a real pointer lands; before then the renderer parks it at the centre.
+                    cursorForce: pointerSeen ? Math.min(Math.max(g('cursorStrength', 0), 0), 1) * CURSOR_FORCE_K : 0,
                     dragMul: agentFrame.expDecay(CURSOR_DRAG, dt),
                 })
 

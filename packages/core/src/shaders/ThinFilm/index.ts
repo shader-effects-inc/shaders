@@ -64,7 +64,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
     props: {
         origin: {
             default: 'center',
-            description: "Reference edge the center position is measured from (center default). Lets you pin the shape relative to a corner or the canvas centre.",
+            description: "Which point of the shape's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. The center stays an absolute canvas position; origin is not an inset from that edge.",
             ui: { type: 'origin', label: 'Origin', group: 'Position' }
         },
         center: {

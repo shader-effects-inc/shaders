@@ -196,6 +196,10 @@ describe('WGSL resolve snapshots (GPU-free)', () => {
         expect(h).toMatch(/\(1f - \(\*p\)\.dispersion\)/)
         // Blur loop: three loads per tap (plus the passthrough branch's single load).
         expect((h.match(/textureLoad\(input/g) ?? []).length).toBe(4)
+        // Alpha is the widest of the three taps' coverage, so no channel outgrows it (a red/blue tap
+        // spread past green would otherwise blow out when unpremultiplied over transparency).
+        expect(h).toMatch(/max\(max\(texR\.w, texG\.w\), texB\.w\)/)
+        expect(v).toMatch(/max\(max\(texR\.w, texG\.w\), texB\.w\)/)
         expect(h).toMatchSnapshot('variable-horizontal-chromatic')
         expect(v).toMatchSnapshot('variable-vertical-chromatic')
     })
