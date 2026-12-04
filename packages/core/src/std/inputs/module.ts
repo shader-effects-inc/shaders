@@ -144,7 +144,7 @@ export function assertPropsBound(code: string, unbound: readonly UnboundProp[]):
     for (const prop of unbound) {
         for (const id of prop.names) {
             if (!ids.has(id)) continue
-            const declared = new RegExp(`(?:\\b(?:let|var|const|override|fn|struct|alias)\\s+${id}\\b)|(?:(?<![\\w.])${id}\\s*:(?!:))`).test(text)
+            const declared = new RegExp(`(?:\\b(?:let|var(?:\\s*<[^>]*>)?|const|override|fn|struct|alias)\\s+${id}\\b)|(?:(?<![\\w.])${id}\\s*:(?!:))`).test(text)
             if (declared) continue
             const what = id === prop.name ? `'${id}' is ${prop.kind} prop` : `'${id}' belongs to '${prop.name}', ${prop.kind} prop`
             throw new Error(`${what}, and input bodies (pass, kernel, simulate.*) only get number, colour and position props. Read it in the paint, effect or surface body instead`)
@@ -282,7 +282,6 @@ export function helperReach(helpers: string | null, code: string): {fns: Set<str
  * compute) becomes `textureSampleLevel(…, 0.0)`.
  */
 export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlots'> & Partial<Pick<ModuleContext, 'unboundProps'>>, reads: readonly ModuleTextureRead[]): string {
-    assertPropsBound(code, ctx.unboundProps ?? [])
     let text = code
     const ids = readIds(reads)
     // Named outputs before plain names: `field.slope(` must not become `field(`.
@@ -291,6 +290,9 @@ export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlo
         const re = new RegExp(`(?<![\\w.])${r.call.replace('.', '\\s*\\.\\s*')}\\s*\\(`, 'g')
         text = text.replace(re, `_read_${ids.get(r)}(`)
     }
+    // After the input calls are rewritten: a sibling input named like a resource prop (`logo(uv)`)
+    // is a texture read, while a bare `logo` still names the prop and is still rejected.
+    assertPropsBound(text, ctx.unboundProps ?? [])
     text = appendCallArgs(text, 'textureSample', ['0.0']).replace(/(?<![\w.])textureSample\s*\(/g, 'textureSampleLevel(')
     for (const f of FRAME_FIELDS) text = replaceIdentifier(text, f, `_f.${f}`)
     for (const slot of ctx.propSlots) text = replaceIdentifier(text, slot.name, `_p.${slot.name}`)

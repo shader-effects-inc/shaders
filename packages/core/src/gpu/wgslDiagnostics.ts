@@ -11,6 +11,7 @@
  */
 import tgpu from 'typegpu'
 import type {CustomWgslRegion, CustomWgslSource} from './contract'
+import {blankComments} from '../std/wgslSource'
 
 /** How long to wait for the compiler's verdict before falling back to the plain message. */
 const PROBE_TIMEOUT_MS = 600
@@ -33,7 +34,8 @@ interface PlacedRegion {
     lines: number
 }
 
-/** How many lines the function declared on `codeLines[at]` spans, through its closing brace. */
+/** How many lines the function declared on `codeLines[at]` spans, through its closing brace.
+ * `codeLines` has its comments blanked, so a brace in a comment doesn't count. */
 function fnLines(codeLines: readonly string[], at: number): number {
     let depth = 0
     let opened = false
@@ -62,13 +64,15 @@ function lineOfIndex(code: string, index: number): number {
  */
 export function placeRegions(code: string, regions: readonly CustomWgslRegion[]): PlacedRegion[] {
     const codeLines = code.split('\n')
+    // Same line count as the code: blankComments keeps every newline
+    const braceLines = blankComments(code).split('\n')
     const out: PlacedRegion[] = []
     for (const region of regions) {
         if ('fn' in region.locate) {
             const header = new RegExp(`^fn ${region.locate.fn}(?:_\\d+)?\\s*\\(`)
             const at = codeLines.findIndex((l) => header.test(l))
             if (at < 0) continue
-            out.push({region, start: at + 1, lines: fnLines(codeLines, at)})
+            out.push({region, start: at + 1, lines: fnLines(braceLines, at)})
         } else {
             const at = code.indexOf(`{\n${region.locate.body}\n}`)
             if (at < 0) continue
@@ -104,11 +108,13 @@ export function describeCompileErrors(source: CustomWgslSource, code: string, me
     const located = errors.map((m) => ({m, where: m.lineNum > 0 ? describeLine(placed, m.lineNum) : null}))
     if (!located.some((e) => e.where !== null)) return null
     const codeLines = code.split('\n')
-    const lines = located.slice(0, MAX_ERRORS).map(({m, where: at}) => {
+    // The author's errors first, so generated-code errors can't push them past the limit
+    const shown = [...located.filter((e) => e.where !== null), ...located.filter((e) => e.where === null)]
+    const lines = shown.slice(0, MAX_ERRORS).map(({m, where: at}) => {
         const where = at ?? 'generated code'
         const text = m.lineNum > 0 ? (codeLines[m.lineNum - 1] ?? '').trim() : ''
-        const shown = text.length > MAX_LINE_TEXT ? `${text.slice(0, MAX_LINE_TEXT)}…` : text
-        return `  ${where}: ${m.message}${shown ? `\n      ${shown}` : ''}`
+        const cut = text.length > MAX_LINE_TEXT ? `${text.slice(0, MAX_LINE_TEXT)}…` : text
+        return `  ${where}: ${m.message}${cut ? `\n      ${cut}` : ''}`
     })
     const more = errors.length > MAX_ERRORS ? `\n  (${errors.length - MAX_ERRORS} more)` : ''
     return `[shaders] ${source.component}: the WGSL failed to compile:\n${lines.join('\n')}${more}`

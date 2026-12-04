@@ -130,6 +130,36 @@ describe('compile errors name the author\'s line', () => {
         expect(describeCompileErrors(source, code, errorAt(code, 'OOPS'))).toContain('helpers, line 5 (fn mixed)')
     })
 
+    it('a brace in a helper comment does not end the helper early', () => {
+        const Commented = defineShader({
+            name: 'Commented',
+            props: {},
+            helpers: wgsl`
+                fn tap() -> f32 {
+                    // }
+                    return BAD_AFTER_COMMENT;
+                }`,
+            effect: wgsl`return child * tap();`,
+        })
+        const [source] = sourcesOf(Commented)
+        const code = probeCode(source)!
+        expect(describeCompileErrors(source, code, errorAt(code, 'BAD_AFTER_COMMENT'))).toContain('(fn tap): unresolved value')
+    })
+
+    it('generated-code errors do not push the author\'s error past the limit', () => {
+        const Late = defineShader({
+            name: 'Late',
+            props: {},
+            effect: wgsl`return child * LATE_BAD;`,
+        })
+        const [source] = sourcesOf(Late)
+        const code = probeCode(source)!
+        const generated = Array.from({length: 5}, () => ({type: 'error', lineNum: 0, message: 'generated'}))
+        const report = describeCompileErrors(source, code, [...generated, ...errorAt(code, 'LATE_BAD')])!
+        expect(report).toContain('effect, line 1: unresolved value')
+        expect(report).toContain('(2 more)')
+    })
+
     it('no compiler errors means nothing to explain (the renderer keeps its own message)', () => {
         const Fine = defineShader({name: 'Fine', props: {}, effect: wgsl`return child;`})
         const [source] = sourcesOf(Fine)

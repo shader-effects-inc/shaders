@@ -240,6 +240,19 @@ describe('wgsl filter effects', () => {
         expect(Unreached.requiresRTT).toBeFalsy()
     })
 
+    it('a helper const named childTexture is the const, not the child (stays pointwise)', () => {
+        const Gray = defineShader({
+            name: 'ConstGray',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`
+                const childTexture = 0.5;
+                fn gray() -> vec4f { return vec4f(childTexture); }`,
+            effect: wgsl`return gray();`,
+        })
+        expect(Gray.requiresRTT).toBeFalsy()
+    })
+
     it('a missing child returns transparent (the scaffold guard)', () => {
         const {wgsl: out} = resolveTree([
             {id: 'root', def: RootContainer, parentId: null},

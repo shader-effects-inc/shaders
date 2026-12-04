@@ -332,6 +332,14 @@ describe('props an input body cannot read', () => {
         expect(() => rewrite('let logo = vec4f(1.0); // palette(t) would not work here')).not.toThrow()
         expect(() => rewrite('let c = s.palette;')).not.toThrow()
         expect(() => rewrite('let c = ink * amount;')).not.toThrow()
+        expect(() => rewrite('var<function> palette = vec4f(1.0); return palette;')).not.toThrow()
+    })
+
+    it('a sibling input named like a resource prop is a texture read; a bare name is still the prop', () => {
+        const reads = [{call: 'logo', texture: {}}] as unknown as ModuleTextureRead[]
+        const withRead = (code: string) => rewriteForModule(code, {propSlots: [], unboundProps: unbound}, reads)
+        expect(() => withRead('return logo(uv);')).not.toThrow()
+        expect(() => withRead('let t = logo;')).toThrow(/'logo' is an image prop/)
     })
 
     it('treats a helper fn of the same name as the helper, not the prop', () => {

@@ -35,5 +35,7 @@ describe('affineScalarTransform', () => {
         expect(affineScalarTransform((v: unknown) => (v as number) * (v as number))).toBeNull()
         expect(affineScalarTransform(undefined)).toBeNull()
         expect(affineScalarTransform(() => { throw new Error('x') })).toBeNull()
+        // Affine on the slider range, NaN on the negative probes
+        expect(affineScalarTransform((v: unknown) => ((v as number) < 0 ? NaN : 1 + 2 * (v as number)))).toBeNull()
     })
 })

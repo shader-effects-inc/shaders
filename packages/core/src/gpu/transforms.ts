@@ -245,7 +245,7 @@ const probeAffine = (f: (value: unknown) => unknown): AffineScalarMap | null => 
         if (!Number.isFinite(offset) || !Number.isFinite(scale) || scale === 0) return null
         for (const x of AFFINE_PROBES) {
             const y = f(x)
-            if (typeof y !== 'number') return null
+            if (typeof y !== 'number' || !Number.isFinite(y)) return null
             const expected = offset + scale * x
             if (Math.abs(y - expected) > 1e-9 * Math.max(1, Math.abs(expected))) return null
         }

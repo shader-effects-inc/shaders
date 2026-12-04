@@ -121,6 +121,9 @@ export function bodyReaches(body: WgslBody, helpers: string | null | undefined, 
         return false
     }
     const byName = new Map(decls.fns.map((f) => [f.name, f]))
+    // A helper declaring the name itself (a module `const childTexture`) shadows the frame's: its
+    // reads are of that const, which lowering substitutes, so they don't make the body a reader.
+    const own = new Set([...decls.fns, ...decls.structs, ...decls.consts].map((x) => x.name))
     const seen = new Set<string>()
     const queue = [...callsIn(body.spec.body)]
     while (queue.length) {
@@ -128,7 +131,7 @@ export function bodyReaches(body: WgslBody, helpers: string | null | undefined, 
         if (!fn || seen.has(fn.name)) continue
         seen.add(fn.name)
         const free = freeIdentifiersIn(fn.body, fn.params.map((q) => q.name))
-        if (names.some((n) => free.has(n))) return true
+        if (names.some((n) => free.has(n) && !own.has(n))) return true
         queue.push(...callsIn(fn.body))
     }
     return false
