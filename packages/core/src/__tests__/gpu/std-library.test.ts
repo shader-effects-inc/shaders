@@ -54,13 +54,19 @@ function floatBits(x: number): number {
     return view.getUint32(0)
 }
 
-/** hash11's PCG, in u32 arithmetic. */
+/** hash11's lowbias32 pre-mix and PCG round, in u32 arithmetic. */
+function mix(v: number): number {
+    let x = Math.imul((v ^ (v >>> 16)) >>> 0, 0x7feb352d) >>> 0
+    x = Math.imul((x ^ (x >>> 15)) >>> 0, 0x846ca68b) >>> 0
+    return (x ^ (x >>> 16)) >>> 0
+}
 function pcg(v: number): number {
     const state = (Math.imul(v, 747796405) + 2891336453) >>> 0
     const word = Math.imul(((state >>> (((state >>> 28) + 4) >>> 0)) ^ state) >>> 0, 277803737) >>> 0
     return ((word >>> 22) ^ word) >>> 0
 }
-const hash11 = (p: number) => (pcg(floatBits(p)) >>> 8) / 16777216
+const hash11Bits = (bits: number) => pcg(mix(bits))
+const hash11 = (p: number) => (hash11Bits(floatBits(p)) >>> 8) / 16777216
 
 describe('wgsl library: CPU mirrors', () => {
     it('hash11 is deterministic, in [0, 1), treats -0 as 0, and stays random far from the origin', () => {
@@ -76,6 +82,29 @@ describe('wgsl library: CPU mirrors', () => {
         const mean = Array.from({length: 4096}, (_, i) => hash11(i)).reduce((a, b) => a + b, 0) / 4096
         expect(mean).toBeGreaterThan(0.47)
         expect(mean).toBeLessThan(0.53)
+    })
+
+    it('hash11 mirror matches the WGSL constants', () => {
+        for (const k of ['0x7feb352du', '0x846ca68bu', '747796405u', '2891336453u', '277803737u']) {
+            expect(library.hash11.code).toContain(k)
+        }
+    })
+
+    it('hash11: every input bit reaches every output bit (whole numbers differ only in high bits)', () => {
+        // Flip one input bit; each of the 24 output bits should flip about half the time. A single
+        // PCG round on the raw float bits missed this by 0.07 at bit 21.
+        let seed = 12345
+        const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0)
+        const N = 4000
+        for (let bit = 0; bit < 32; bit++) {
+            const flips = new Array<number>(32).fill(0)
+            for (let i = 0; i < N; i++) {
+                const x = next()
+                const diff = (hash11Bits(x) ^ hash11Bits((x ^ (1 << bit)) >>> 0)) >>> 0
+                for (let o = 8; o < 32; o++) if (diff & (1 << o)) flips[o]++
+            }
+            for (let o = 8; o < 32; o++) expect(Math.abs(flips[o] / N - 0.5), `in ${bit} -> out ${o}`).toBeLessThan(0.04)
+        }
     })
 
     it('easeInOut hits its endpoints and midpoint, and is continuous at 0.5', () => {

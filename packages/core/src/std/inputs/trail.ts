@@ -54,12 +54,20 @@ export function pointerTrail(opts: {decay?: number | PropRef; radius?: number | 
             step: [{
                 kind: 'op.kernel',
                 iterations: 1,
+                // Every cell keeps last frame's pointer in .zw (and .y = 1 once it's set), so the
+                // brush is swept from there to here as a capsule. A single disc per frame left a
+                // row of dots behind a fast pointer. A jump longer than a quarter of the frame (the
+                // pointer leaving and coming back elsewhere) draws only the disc at the new spot.
                 body: `let c = read(cell);
   let a = vec2f(f32(gridSize.x) / f32(gridSize.y), 1.0);
   let moving = select(0.0, 1.0, length(pointerVelocity) > 0.02 || pointerDown > 0.5);
-  let d = length((cellUV - pointer) * a) / ${arg(node.radius, 'radius', 0.002)};
+  let prev = select(pointer, c.zw, c.y > 0.5);
+  let seg = (pointer - prev) * a;
+  let pa = (cellUV - prev) * a;
+  let h = select(clamp(dot(pa, seg) / max(dot(seg, seg), 1e-8), 0.0, 1.0), 1.0, length(seg) > 0.25);
+  let d = length(pa - seg * h) / ${arg(node.radius, 'radius', 0.002)};
   let mark = (1.0 - smoothstep(0.6, 1.0, d)) * moving;
-  return vec4f(max(c.x * exp2(-dt / ${arg(node.decay, 'decay', 0.01)}), mark), 0.0, 0.0, 1.0);`,
+  return vec4f(max(c.x * exp2(-dt / ${arg(node.decay, 'decay', 0.01)}), mark), 1.0, pointer.x, pointer.y);`,
             }],
         }
         const inst = buildGrid(ctx, config)

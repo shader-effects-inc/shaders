@@ -7,7 +7,8 @@ import {buildOrder, planInputs} from '@coreroot/std/inputs/graph'
 import {buffer, events, kernel, struct} from '@coreroot/std/inputs'
 import {canvasTextureSize, floatLiteral} from '@coreroot/std/inputs/common'
 import {structDecls, type BufferHandle} from '@coreroot/std/inputs/compute'
-import {helperReach, rewriteForModule, type ModuleTextureRead} from '@coreroot/std/inputs/module'
+import {helperReach, rewriteForModule, unboundPropsOf, type ModuleTextureRead} from '@coreroot/std/inputs/module'
+import {colorStopsTransform, listPropTransform} from '@coreroot/std'
 import type {InputTexture} from '@coreroot/std/inputs/types'
 import {libFn} from '@coreroot/std/wgslLibrary'
 import {transformColor} from '@coreroot/utilities/transformations'
@@ -295,5 +296,55 @@ describe('input kit edge cases', () => {
         expect(floatLiteral(-0.5, 'x')).toBe('(-0.5)')
         expect(floatLiteral(1e21, 'x')).toBe('1e+21')
         expect(() => floatLiteral(Infinity, 'halfLife')).toThrow(/halfLife/)
+    })
+})
+
+describe('props an input body cannot read', () => {
+    const props = {
+        logo: {default: 'https://example.com/a.png', ui: {type: 'image-upload'}},
+        palette: {default: [{color: '#ff0000', position: 0}, {color: '#0000ff', position: 1}], transform: colorStopsTransform, ui: {type: 'gradient-stops'}},
+        dots: {
+            default: [{at: {x: 0.3, y: 0.5}}],
+            transform: listPropTransform,
+            ui: {type: 'list', item: {at: {kind: 'position', default: {x: 0.5, y: 0.5}}}, maxItems: 4},
+        },
+        ink: {default: '#000000', transform: transformColor},
+        amount: {default: 0.5},
+    } as never
+    const unbound = unboundPropsOf(props)
+    const rewrite = (code: string) => rewriteForModule(code, {propSlots: [], unboundProps: unbound}, [])
+
+    it('lists only the image, gradient and list props, with every name a slot body reads them by', () => {
+        expect(unbound.map((u) => u.name)).toEqual(['logo', 'palette', 'dots'])
+        expect(unbound[0].names).toEqual(expect.arrayContaining(['logo', 'logoTexture', 'logoSampler']))
+        expect(unbound[1].names).toContain('palette')
+        expect(unbound[2].names).toEqual(expect.arrayContaining(['dots_at', 'dotsCount']))
+    })
+
+    it('names the prop and where it can be read instead of an unresolved value', () => {
+        expect(() => rewrite('fn _d() -> vec4f { return palette(0.5); }')).toThrow(/'palette' is a gradient prop.*number, colour and position props.*paint, effect or surface body/)
+        expect(() => rewrite('let c = textureSampleLevel(logoTexture, logoSampler, uv, 0.0);')).toThrow(/'logoTexture' belongs to 'logo', an image prop/)
+        expect(() => rewrite('let n = i32(dotsCount);')).toThrow(/a list prop/)
+    })
+
+    it('leaves names the body declares itself, comments and member accesses alone', () => {
+        expect(() => rewrite('fn f(palette: vec4f) -> vec4f { return palette; }')).not.toThrow()
+        expect(() => rewrite('let logo = vec4f(1.0); // palette(t) would not work here')).not.toThrow()
+        expect(() => rewrite('let c = s.palette;')).not.toThrow()
+        expect(() => rewrite('let c = ink * amount;')).not.toThrow()
+        expect(() => rewrite('var<function> palette = vec4f(1.0); return palette;')).not.toThrow()
+    })
+
+    it('a sibling input named like a resource prop is a texture read; a bare name is still the prop', () => {
+        const reads = [{call: 'logo', texture: {}}] as unknown as ModuleTextureRead[]
+        const withRead = (code: string) => rewriteForModule(code, {propSlots: [], unboundProps: unbound}, reads)
+        expect(() => withRead('return logo(uv);')).not.toThrow()
+        expect(() => withRead('let t = logo;')).toThrow(/'logo' is an image prop/)
+    })
+
+    it('treats a helper fn of the same name as the helper, not the prop', () => {
+        const own = unboundPropsOf(props, 'fn palette(t: f32) -> vec4f { return vec4f(t); }')
+        expect(own.find((u) => u.name === 'palette')?.names).not.toContain('palette')
+        expect(() => rewriteForModule('let c = palette(0.5);', {propSlots: [], unboundProps: own}, [])).not.toThrow()
     })
 })

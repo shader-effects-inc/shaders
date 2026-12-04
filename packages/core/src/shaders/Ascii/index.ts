@@ -106,7 +106,9 @@ const setupGlyphAtlas = (params: GpuFragmentParams): KitTexture => {
         characters: String(getCpuValue('characters') ?? componentDefinition.props.characters.default),
         fontFamily: String(getCpuValue('fontFamily') ?? componentDefinition.props.fontFamily.default),
         // spacing carries the `v => 0.1 + v*1.4` transform, so getCpuValue returns the
-        // post-transform value (0.1–1.5); fall back to the transformed default (1.5).
+        // post-transform value (0.1–1.5), driven or not: a mouse / auto driver resolves through
+        // the same transform, a map driver reads the transformed default. Spacing only sets the
+        // atlas resolution, not the glyph's on-screen size. Fall back to the transformed default (1.5).
         spacing: num(getCpuValue('spacing'), 1.5),
     })
 

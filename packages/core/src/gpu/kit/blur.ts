@@ -538,8 +538,10 @@ export function buildVariableBlurGraph(
         }
     }).$name('variableBlurH')
 
-    // Chromatic variant: red taps spread by (1 + dispersion), blue by (1 − dispersion), green
-    // (and alpha) by the plain radius — three loads per tap, recombined per channel.
+    // Chromatic variant: red taps spread by (1 + dispersion), blue by (1 − dispersion), green by
+    // the plain radius — three loads per tap, recombined per channel. Alpha takes the widest of the
+    // three taps' coverage, so a channel that spreads past green never outgrows the alpha it is
+    // unpremultiplied by (no blown-out fringe over a transparent child).
     const kernelHChromatic = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
         const p = hLayout.$.params
@@ -566,7 +568,7 @@ export function buildVariableBlurGraph(
                 const texG = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xG), d.u32(inputCyI)), 0)
                 const texR = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xR), d.u32(inputCyI)), 0)
                 const texB = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xB), d.u32(inputCyI)), 0)
-                const texel = d.vec4f(texR.x, texG.y, texB.z, texG.w)
+                const texel = d.vec4f(texR.x, texG.y, texB.z, std.max(std.max(texR.w, texG.w), texB.w))
                 sum = sum.add(texel.mul(hLayout.$.weights[i + HALF_KERNEL]))
             }
             std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
@@ -619,7 +621,7 @@ export function buildVariableBlurGraph(
                 const texG = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yG)))
                 const texR = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yR)))
                 const texB = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yB)))
-                const texel = d.vec4f(texR.x, texG.y, texB.z, texG.w)
+                const texel = d.vec4f(texR.x, texG.y, texB.z, std.max(std.max(texR.w, texG.w), texB.w))
                 sum = sum.add(texel.mul(vLayout.$.weights[i + HALF_KERNEL]))
             }
             std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)
@@ -1305,8 +1307,9 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
  * straight-alpha blend pipeline (both textures hold premultiplied data — the child RTT always does).
  *
  * `compose` receives `(blurred, sharp)` samples at `ctx.uv` and returns the premultiplied result:
- * `vec4(blurred.rgb, sharp.a)` for a plain blur, a mix by the shader's own blur-amount field for a
- * selective one, a bloom add for a glow.
+ * `blurred` as is for a plain blur (colour and alpha blur together, so edges soften without a dark
+ * fringe), a mix by the shader's own blur-amount field for a selective one, a bloom add for a glow.
+ * Pairing blurred colour with the sharp alpha darkens the inside of every transparent edge.
  *
  * When compute did not run — no device, or a shader's own bypass returned `null` from its `compute`
  * hook — this falls back to a sharp passthrough of the child RTT. That fallback is what makes the
@@ -1411,8 +1414,10 @@ export function buildFillBlurMapGraph(computeWidth: number, computeHeight: numbe
 /**
  * ChannelBlur's fragment composite: per-channel `mix(sharp, blurred, channelRadius / maxRadius)`.
  * The blur ran at `maxRadius = max(r, g, b, 0.01)`, so the max-intensity channel takes the full
- * blur, a zero channel stays exactly sharp, and intermediate channels linearly interpolate. Alpha
- * comes from the sharp child.
+ * blur, a zero channel stays exactly sharp, and intermediate channels linearly interpolate. Both
+ * inputs are premultiplied, so alpha blurs too: each channel's coverage is the same mix applied to
+ * alpha, and the result keeps the widest of the three. Every premultiplied channel then stays
+ * within the alpha it is divided by, so a transparent child gets soft coloured fringes, not dark ones.
  */
 export const channelBlurCompose = tgpu.fn([d.vec4f, d.vec4f, d.f32, d.f32, d.f32], d.vec4f)(
     (sharp, blurred, redIntensity, greenIntensity, blueIntensity) => {
@@ -1427,7 +1432,10 @@ export const channelBlurCompose = tgpu.fn([d.vec4f, d.vec4f, d.f32, d.f32, d.f32
         const finalR = std.mix(sharp.x, blurred.x, rMix)
         const finalG = std.mix(sharp.y, blurred.y, gMix)
         const finalB = std.mix(sharp.z, blurred.z, bMix)
-        return d.vec4f(finalR, finalG, finalB, sharp.w)
+        const alphaR = std.mix(sharp.w, blurred.w, rMix)
+        const alphaG = std.mix(sharp.w, blurred.w, gMix)
+        const alphaB = std.mix(sharp.w, blurred.w, bMix)
+        return d.vec4f(finalR, finalG, finalB, std.max(std.max(alphaR, alphaG), alphaB))
     },
 ).$name('channelBlurCompose')
 

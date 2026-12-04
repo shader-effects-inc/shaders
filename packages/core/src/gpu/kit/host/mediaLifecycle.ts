@@ -270,8 +270,14 @@ export interface DecodedImageSource {
 /** Reference resolution an SVG is rasterized at — its long axis, in texels. */
 const SVG_RASTER_SIZE = 2048
 
-function isSvgUrl(url: string): boolean {
-    return /\.svg($|\?|#)/i.test(url)
+/** An SVG by its URL: a `.svg` path, or a `data:image/svg+xml` URL (base64 or URL-encoded). */
+export function isSvgUrl(url: string): boolean {
+    return /\.svg($|\?|#)/i.test(url) || /^data:image\/svg\+xml[;,]/i.test(url.trimStart())
+}
+
+/** An SVG by its content type (`image/svg+xml`, any parameters). */
+export function isSvgContentType(type: string): boolean {
+    return /^image\/svg\+xml\b/i.test(type.trim())
 }
 
 /**
@@ -314,12 +320,22 @@ function rasterizeSvg(url: string): Promise<DecodedImageSource> {
 /**
  * Fetch + decode an image URL to something uploadable. SVGs go through a canvas rasterization (with
  * the intrinsic/raster split above); everything else is a CORS fetch → blob → `createImageBitmap`.
+ * An SVG is recognised by its URL (`.svg`, `data:image/svg+xml`) or, failing that, by the fetched
+ * content type, which catches extensionless asset URLs (`createImageBitmap` can't decode SVG).
  */
 export async function decodeImageSource(url: string): Promise<DecodedImageSource> {
     if (isSvgUrl(url)) return rasterizeSvg(url)
     const response = await fetch(url, {mode: 'cors'})
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const blob = await response.blob()
+    if (isSvgContentType(blob.type || '')) {
+        const objectUrl = URL.createObjectURL(blob)
+        try {
+            return await rasterizeSvg(objectUrl)
+        } finally {
+            URL.revokeObjectURL(objectUrl)
+        }
+    }
     const bitmap = await createImageBitmap(blob)
     let closed = false
     return {

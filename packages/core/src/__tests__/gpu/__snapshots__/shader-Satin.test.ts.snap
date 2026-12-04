@@ -127,9 +127,10 @@ fn perspectiveViewRay(uv: vec2f, aspect: f32, fov: f32) -> vec3f {
 }
 
 fn tonemapNeutral(color: vec3f) -> vec3f {
-  let x = min(color.x, min(color.y, color.z));
+  let col = max(color, vec3f());
+  let x = min(col.x, min(col.y, col.z));
   let offset = select(0.04f, (x - ((6.25f * x) * x)), (x < 0.08f));
-  var c = (color - offset);
+  var c = (col - offset);
   let peak = max(c.x, max(c.y, c.z));
   if ((peak < 0.76f)) {
     return c;

@@ -9,7 +9,7 @@
 // `rasterize`) is the same object, exactly as in the running file.
 import type {GpuShaderDefinition} from '../../gpu/contract'
 import {defineShader} from '../lower'
-import {wgsl} from '../wgsl'
+import {atFileLine, wgsl} from '../wgsl'
 import {p} from '../values'
 import {pointer, pointerSpeed} from '../signal'
 import {crosses, isZero, isValue, allOf} from '../slots'
@@ -90,7 +90,11 @@ export function evaluateComponentIR(ir: ComponentIR): GpuShaderDefinition {
             constValues.set(name, out)
             return out
         }
-        if ('$wgsl' in v) return wgsl(String(v.$wgsl))
+        // The template's line in the file rides along, so compile errors name the file's line.
+        if ('$wgsl' in v) {
+            const body = wgsl(String(v.$wgsl))
+            return typeof v.line === 'number' ? atFileLine(body, v.line) : body
+        }
         if ('$prop' in v) return p(String(v.$prop))
         if ('$value' in v) {
             const name = String(v.$value)

@@ -404,6 +404,26 @@ describe('driver state re-seed (cache-hit rebind path)', () => {
         expect(r.getLiveDriverValue('g1', 'center')).not.toBeNull()
     })
 
+    it('a mouse axis driver holds at its output range when the pointer is off the frame', () => {
+        const r = driven()
+        r.__testing.ensureDriverState('g1')
+        // No pointer yet: rests at outputMin (the 0.001 floor), unchanged by the clamp.
+        r.__testing.stepMouseDrivers(0.016)
+        expect(r.getLiveScalarValue('g1', 'speed')).toBeCloseTo(0.004, 6)
+        const input = r.beginScriptedInput()
+        input.move(0.5, 0.5)
+        r.__testing.stepMouseDrivers(0.016)
+        expect(r.getLiveScalarValue('g1', 'speed')).toBeCloseTo(2, 6)
+        // Window-wide tracking puts the pointer past 0..1 off the frame: no extrapolation.
+        input.move(1.8, 0.5)
+        r.__testing.stepMouseDrivers(0.016)
+        expect(r.getLiveScalarValue('g1', 'speed')).toBe(4)
+        input.move(-0.6, 0.5)
+        r.__testing.stepMouseDrivers(0.016)
+        expect(r.getLiveScalarValue('g1', 'speed')).toBeCloseTo(0.004, 6)
+        input.end()
+    })
+
     it('a composition built after a driver step seeds _smoothed_ fields from the live values', () => {
         // A structure the driver step itself selected (compileTimeWhen) binds a fresh composition
         // after that step: its first frame must draw the driven value, not outputMin.
@@ -435,6 +455,64 @@ describe('driver state re-seed (cache-hit rebind path)', () => {
         r.registerNode('g1', Gen.fragment, 'root', meta(), {speed: {value: 1}}, Gen)
         expect(() => r.__testing.ensureDriverState('g1')).not.toThrow()
         expect(Object.keys(r.__testing.getNodeRegistry().nodes.get('g1')!.mapValues)).toHaveLength(0)
+    })
+})
+
+describe('driven props go through the prop transform', () => {
+    // A static value passes through its prop transform in the uniform store; a driver writes the
+    // `_map_<prop>_*` bounds and `_smoothed_<prop>` fields directly. Regression: Ascii spacing
+    // (`0.1 + v * 1.4`) mapped to 0.55..1 reached the GPU untransformed and shrank every glyph.
+    const spacing = (v: unknown) => 0.1 + (v as number) * 1.4
+    const halation = (v: unknown) => (v as number) * 10
+    const wrap = (v: unknown) => (((v as number) % 360) + 360) % 360
+    const driven = () => {
+        const r = shaderRendererGPU()
+        r.__testing.setTestReady({width: 100, height: 100})
+        r.registerNode('root', Root.fragment, null, meta(), {}, Root)
+        r.registerNode('g1', Gen.fragment, 'root', meta({
+            maps: {
+                spacing: {type: 'map', source: 'self', channel: 'luminance', inputMin: 0, inputMax: 1, outputMin: 0.55, outputMax: 1},
+                halation: {type: 'auto-animate', outputMin: 0.2, outputMax: 0.6},
+                gain: {type: 'mouse', axis: 'x', outputMin: 0, outputMax: 1},
+                angle: {type: 'map', source: 'self', channel: 'luminance', inputMin: 0, inputMax: 1, outputMin: 0, outputMax: 720},
+            },
+        } as never), {
+            spacing: {value: 1, transform: spacing},
+            halation: {value: 0.4, transform: halation},
+            gain: {value: 0.5, transform: halation},
+            angle: {value: 0, transform: wrap},
+        }, Gen)
+        r.__testing.ensureDriverState('g1')
+        return r
+    }
+    const initial = (r: ReturnType<typeof driven>, name: string): unknown =>
+        r.__testing.buildFieldInits('g1')!.find((f) => f.name === name)?.initial
+
+    it('map bounds reach the GPU transformed; mapValues stay in prop units', () => {
+        const r = driven()
+        expect(initial(r, '_map_spacing_outputMin')).toBeCloseTo(0.87, 9)
+        expect(initial(r, '_map_spacing_outputMax')).toBeCloseTo(1.5, 9)
+        expect(r.__testing.getNodeRegistry().nodes.get('g1')!.mapValues.spacing).toMatchObject({outputMin: 0.55, outputMax: 1})
+    })
+
+    it('a non-affine transform (an angle wrap) leaves driven bounds as they were', () => {
+        const r = driven()
+        expect(initial(r, '_map_angle_outputMin')).toBe(0)
+        expect(initial(r, '_map_angle_outputMax')).toBe(720)
+    })
+
+    it('mouse / auto values are transformed on the GPU and read back in prop units', () => {
+        const r = driven()
+        const input = r.beginScriptedInput()
+        input.move(0.5, 0.5)
+        r.__testing.stepMouseDrivers(0.016)
+        input.end()
+        const auto = r.getLiveScalarValue('g1', 'halation')!
+        expect(auto).toBeGreaterThanOrEqual(0.2)
+        expect(auto).toBeLessThanOrEqual(0.6)
+        expect(initial(r, '_smoothed_halation')).toBeCloseTo(auto * 10, 9)
+        expect(r.getLiveScalarValue('g1', 'gain')).toBeCloseTo(0.5, 6)
+        expect(initial(r, '_smoothed_gain')).toBeCloseTo(5, 5)
     })
 })
 

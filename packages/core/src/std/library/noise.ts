@@ -18,8 +18,15 @@ export const hash11 = libFn({
     name: 'hash11',
     family: 'noise',
     signature: 'hash11(p: f32) -> f32  // 0..1',
-    doc: 'A random number from one value, the same every frame for the same input. Use whole numbers (a floor()-ed cell or an index) for one value per cell.',
+    doc: 'A random number from one value, the same every frame for the same input. Whole numbers (a floor()-ed cell or an index) give one independent value per cell; hash11(i) and hash11(i + 7.0) are two unrelated numbers for element i.',
+    // Whole-number floats differ only in their top bits, which one PCG round mixes unevenly, so
+    // the bits go through Wellons' lowbias32 (hash-prospector, full avalanche) first.
     code: `
+fn _hash11_mix(v: u32) -> u32 {
+    var x = (v ^ (v >> 16u)) * 0x7feb352du;
+    x = (x ^ (x >> 15u)) * 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
 fn _hash11_pcg(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
     let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -27,7 +34,7 @@ fn _hash11_pcg(v: u32) -> u32 {
 }
 fn hash11(p: f32) -> f32 {
     let bits = bitcast<u32>(select(p, 0.0, p == 0.0));
-    return f32(_hash11_pcg(bits) >> 8u) * (1.0 / 16777216.0);
+    return f32(_hash11_pcg(_hash11_mix(bits)) >> 8u) * (1.0 / 16777216.0);
 }
 `,
 })

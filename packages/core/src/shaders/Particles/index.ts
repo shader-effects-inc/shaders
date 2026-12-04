@@ -8,7 +8,7 @@ import {shapeEffectBoundingBoxDeclaration, resolveShapeType} from "@coreroot/uti
 import type {BoundingBoxOrigin} from "@coreroot/types"
 import {isSvgShape} from '@coreroot/utilities/svgShape'
 
-const {buildAnalyticSdfFn, createSdfDataTexture, SVG_SDF_SIZE} = sdf
+const {buildAnalyticSdfFn, createSdfDataTexture} = sdf
 const {createAnalytic3dSdfSetup, createSvg3dSdfSetup, is3dShapeType, isSvg3dShapeType, resolveShapeSubProp, SHAPE3D_DEFAULTS, SVG3D_DEFAULTS, VOLUMETRIC_FIELD_FORMAT} = sdf3d
 type ShapeSubPropFrame = sdf3d.ShapeSubPropFrame
 type VolumetricFieldSetup = sdf3d.VolumetricFieldSetup
@@ -186,7 +186,7 @@ function resolveShapeField(params: GpuFragmentParams, shapeSdfUrl: string, shape
             field: dummyField, params: setup3d.marchParamsBuffer.buffer, sdfSource: setup3d.sdfSourceTexture,
             ...setup3d.svgOutlineBuffers,
         } as never)
-        // SVG-lifted field: rotated by MarchParams + footprint-box extended (beyond the 512²
+        // SVG-lifted field: rotated by MarchParams + footprint-box extended (beyond the SDF texture's
         // footprint the clamped field is flat — zero gradient — or can even read inside under
         // a border-touching feature).
         return {evalSdf: shapeField.svgLifted3d(setup3d.layout, setup3d.sdfFn as ShapeField3), extraBindGroup, setup3d}
@@ -196,7 +196,7 @@ function resolveShapeField(params: GpuFragmentParams, shapeSdfUrl: string, shape
         // with the same footprint-box extension as the lifted variant.
         const sdfTex = createSdfDataTexture(params, shapeSdfUrl)
         const extraBindGroup = root.createBindGroup(svgSdfLayout, {sdfSource: sdfTex.texture.texture as never})
-        return {evalSdf: shapeField.svgExtruded(simLayout, svgSdfLayout, {size: SVG_SDF_SIZE}), extraBindGroup, setup3d: null}
+        return {evalSdf: shapeField.svgExtruded(simLayout, svgSdfLayout), extraBindGroup, setup3d: null}
     }
     if (is3dShapeType(shapeType)) {
         // True 3D volume: reuse the analytic 3D setup (rotation + animated sub-props live in
@@ -253,7 +253,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
     props: {
         origin: {
             default: 'center',
-            description: "Reference edge the center position is measured from (center default). Lets you pin the shape relative to a corner or the canvas centre.",
+            description: "Which point of the shape's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. A center with a unit (%, px) is a gap measured in from that edge, or an offset from the canvas centre on a centred axis; a plain 0-1 number or a uv value stays an absolute canvas position.",
             ui: {type: 'origin', label: 'Origin', group: 'Position'}
         },
         center: {
@@ -428,7 +428,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
 
             return (frameParams) => {
                 // Square shape-local domain, so an unknown canvas size means aspect 1, not 16/9.
-                const {dt, aspect, pointerX, pointerY} = readAgentFrame(frameParams, 1)
+                const {dt, aspect, pointerX, pointerY, pointerSeen} = readAgentFrame(frameParams, 1)
                 elapsed += dt
                 time += dt
                 const frame: ShapeSubPropFrame = {
@@ -501,7 +501,8 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
                     dragMul: agentFrame.expDecay(2.2 + damping * 6, dt),
                     gravX, gravY, halfDepth,
                     cursorX: cursor.x, cursorY: cursor.y,
-                    cursorForce: g('mouseInfluence', 1.2) * 3.0,
+                    // Off until a real pointer lands; before then the renderer parks it at the centre.
+                    cursorForce: pointerSeen ? g('mouseInfluence', 1.2) * 3.0 : 0,
                     cursorRadSq: mouseRadius * mouseRadius,
                     saRadius: num(cfg.radius ?? cfg.width ?? cfg.bottomWidth, 0.35, frame, 'radius'),
                     saSides: num(cfg.sides, 6, frame, 'sides'),

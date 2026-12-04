@@ -191,6 +191,20 @@ describe('surface: a material on a picked shape', () => {
         expect(out).toMatch(/fn shapeTintSurface\(shape: f32, child: vec4f\) -> vec4f/)
     })
 
+    it('shades the layer inside when only a helper the body calls reads child', () => {
+        const Tint = defineShader({
+            name: 'HelperTint',
+            props: {},
+            helpers: wgsl`fn invert() -> vec4f { return vec4f(1.0 - child.rgb, child.a); }`,
+            surface: wgsl`
+                let aa = fwidth(shape);
+                return invert() * (1.0 - smoothstep(-aa, aa, shape));`,
+        })
+        expect(Tint.requiresChild).toBe(true)
+        const {wgsl: out} = resolve(Tint, {}, [{id: "g", def: Generator, parentId: "x", metadata: {renderOrder: 0}}])
+        expect(out).toMatch(/fn invert\(child: vec4f\) -> vec4f/)
+    })
+
     describe('shapeAt(p): the shape anywhere', () => {
         const Column = defineShader({
             name: 'Column',

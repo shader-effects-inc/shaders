@@ -13,7 +13,7 @@ import {buildProgressiveBlurFillGraph, buildProgressiveBlurFillMapGraph, progres
  * ProgressiveBlur port gate (Phase D3-A). GPU-free: a mock root answers the compute allocations so
  * the compute↔RTT↔fragment wiring runs inside `composeNodeTree` — a variable Gaussian whose per-pixel
  * radius map is FILLED by a spatial directional-distance kernel (the `progressiveBlurFillBlurMap`
- * pass), then the fragment composites blurred RGB + sharp alpha. Plus the fill kernel resolves to
+ * pass), then the fragment unpremultiplies the blurred buffer (color and alpha blur together). Plus the fill kernel resolves to
  * WGSL (D3 rules) and a CPU golden on the directional blur-amount math.
  */
 
@@ -106,7 +106,7 @@ const tree = () => [
 ] as NodeSpec[]
 
 describe('ProgressiveBlur (a) compute → RTT input → variable-blur fragment composite', () => {
-    it('RTTs the child, registers a compute-output texture, composites blurred RGB + sharp alpha', () => {
+    it('RTTs the child, registers a compute-output texture, returns the blurred color and alpha', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
 
@@ -117,9 +117,8 @@ describe('ProgressiveBlur (a) compute → RTT input → variable-blur fragment c
         expect(kinds).toContain('compute')
 
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
-        expect(finalWgsl).toMatch(/textureSample\(rtt_0/)
-        expect(finalWgsl).toMatch(/textureSample\(compute_0/)
-        expect(finalWgsl).toMatch(/unpremultiplyAlpha/)
+        expect(finalWgsl).not.toMatch(/textureSample\(rtt_0/)
+        expect(finalWgsl).toMatch(/unpremultiplyAlpha\(textureSample\(compute_0/)
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 

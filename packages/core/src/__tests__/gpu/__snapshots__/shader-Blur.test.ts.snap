@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`Blur (a) compute → RTT input → fragment composite > RTTs the child, registers a compute-output texture, and composites blurred RGB + sharp alpha > final-pass 1`] = `
+exports[`Blur (a) compute → RTT input → fragment composite > RTTs the child, registers a compute-output texture, and returns the blurred color and alpha > final-pass 1`] = `
 "struct padded {
   _opacity: f32,
   _pad0: f32,
@@ -50,8 +50,6 @@ fn unpremultiplyAlpha(color: vec4f) -> vec4f {
 
 @group(2) @binding(0) var linearClamp: sampler;
 
-@group(1) @binding(1) var rtt_0: texture_2d<f32>;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -70,12 +68,12 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   _ = uniforms._sys.time;
   var uv = in.uv;
-  var composed_0 = unpremultiplyAlpha(vec4f((textureSample(compute_0, linearClamp, uv)).rgb, (textureSample(rtt_0, linearClamp, uv)).a));
+  var composed_0 = unpremultiplyAlpha(textureSample(compute_0, linearClamp, uv));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;
 
-exports[`Blur (a) compute → RTT input → fragment composite > RTTs the child, registers a compute-output texture, and composites blurred RGB + sharp alpha > rtt-pass 1`] = `
+exports[`Blur (a) compute → RTT input → fragment composite > RTTs the child, registers a compute-output texture, and returns the blurred color and alpha > rtt-pass 1`] = `
 "fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
   let baseWeight = (base.w * (1f - overlayAlpha));
   let finalAlpha = (overlayAlpha + baseWeight);

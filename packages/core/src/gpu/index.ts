@@ -29,12 +29,13 @@ import {debugError, getGpuUnusableReason, isGpuUnavailableError, markGpuUnusable
 import {createUniformStore, updateFieldValue, FieldHandle, ArrayFieldHandle, UNIFORM_ENTRY_KEY, nodeKey, schemaSignature, type UniformStore, type NodeHandles, type FieldInit} from './uniformStore'
 import {SystemUniforms} from './kit/coords'
 import {getAnimatedTimeState} from './kit/time'
-import {colorStopsTransform, listPropTransform, transformColorSpace, colorToRGBA, setColorSpaceModeGpu} from './transforms'
+import {colorStopsTransform, listPropTransform, transformColorSpace, colorToRGBA, setColorSpaceModeGpu, affineScalarTransform} from './transforms'
 import {resolveListItems, packList, listFieldName, listCountName, listDriverPath, parseListDriverPath, isPositionDriver, listHasDrivers} from '../utilities/listProps'
 import {packStops, packConvertedStops, type ColorStop} from './kit/colorStops'
 import {composeNodeTree, collectStructuralHashInputs, structuralNodeOrder, LayerBuildError, type CompositionIR, type ComposeOptions} from './composer'
 import {createPipelineCache, structuralHash, type PipelineCache} from './pipelineCache'
 import {createPassManager, settleAll, type PassManager} from './passManager'
+import {explainCustomWgslErrors} from './wgslDiagnostics'
 import {acquireShared, registerShared, releaseShared, type SharedEntry} from './sharedPipelines'
 import {createTextureManager, type TextureManager, type RenderTexture} from './textures'
 import {collectComputePipelines, createComputeDispatcher, type ComputeDispatcher} from './compute'
@@ -261,7 +262,7 @@ interface MouseDriverState {
 
 /** CPU state for an `auto-animate` driver. */
 interface AutoAnimateState {
-    /** The value the last driver step wrote to `_smoothed_<prop>`. */
+    /** The value the last driver step resolved, in the prop's own units (before its transform). */
     liveScalar?: number
 }
 
@@ -1082,6 +1083,19 @@ export function shaderRendererGPU() {
         return mv
     }
 
+    /**
+     * A driven scalar in the prop's own units → the value its GPU field holds. A static value goes
+     * through the prop's transform in the uniform store; a driver writes `_map_<prop>_*` bounds and
+     * `_smoothed_<prop>` directly, so apply the same transform here when it is affine (Ascii
+     * spacing `0.1 + v * 1.4`, Glass thickness, FilmStock halation, Repeater degrees → radians).
+     * Mapping between transformed bounds equals transforming the mapped value for an affine map.
+     * `mapValues` and `liveScalar` stay in prop units (the editor readout, compileTimeWhen).
+     */
+    const drivenToField = (node: GpuNodeInfo, prop: string, value: number): number => {
+        const affine = affineScalarTransform(node.uniforms[prop]?.transform)
+        return affine ? affine.offset + affine.scale * value : value
+    }
+
     const ensureMouseState = (node: GpuNodeInfo, prop: string, driver: MousePositionConfig | MouseMapConfig): MouseDriverState => {
         let s = node.mouseDriverState[prop]
         if (s) return s
@@ -1219,8 +1233,8 @@ export function shaderRendererGPU() {
                     const mv = node.mapValues[prop]
                     inits.push({name: `_map_${prop}_inputMin`, schema: d.f32, initial: mv.inputMin})
                     inits.push({name: `_map_${prop}_inputMax`, schema: d.f32, initial: mv.inputMax})
-                    inits.push({name: `_map_${prop}_outputMin`, schema: d.f32, initial: mv.outputMin})
-                    inits.push({name: `_map_${prop}_outputMax`, schema: d.f32, initial: mv.outputMax})
+                    inits.push({name: `_map_${prop}_outputMin`, schema: d.f32, initial: drivenToField(node, prop, mv.outputMin)})
+                    inits.push({name: `_map_${prop}_outputMax`, schema: d.f32, initial: drivenToField(node, prop, mv.outputMax)})
                     inits.push({name: `_map_${prop}_curve`, schema: d.f32, initial: mv.curve})
                 } else if (driver.type === 'mouse-position') {
                     // The driver's last output, so a composition built mid-animation (a structure
@@ -1230,7 +1244,7 @@ export function shaderRendererGPU() {
                     inits.push({name: `_smoothed_${prop}`, schema: d.vec2f, initial: live ?? [s.currentX, 1 - s.currentY]})
                 } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
                     const mv = node.mapValues[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: liveSmoothedScalar(node, prop) ?? mv.outputMin})
+                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: drivenToField(node, prop, liveSmoothedScalar(node, prop) ?? mv.outputMin)})
                 }
             }
         }
@@ -1355,8 +1369,9 @@ export function shaderRendererGPU() {
         Object.values(node.uniforms).some((u) => u._listSpec && listHasDrivers(u._rawList, u._listSpec))
 
     /**
-     * The `_smoothed_<prop>` value the last driver step wrote for a mouse / auto-animate scalar,
-     * or undefined before the driver's first step. Seeds a composition bound after that step
+     * The value the last driver step resolved for a mouse / auto-animate scalar, in the prop's own
+     * units (pass it through drivenToField for the `_smoothed_<prop>` field), or undefined before
+     * the driver's first step. Seeds a composition bound after that step
      * (a fresh build or a cache hit), whose own field would otherwise hold a stale value until
      * the next step.
      */
@@ -1401,8 +1416,8 @@ export function shaderRendererGPU() {
                     const mv = node.mapValues[prop]
                     writeSyntheticScalar(node, `_map_${prop}_inputMin`, mv.inputMin)
                     writeSyntheticScalar(node, `_map_${prop}_inputMax`, mv.inputMax)
-                    writeSyntheticScalar(node, `_map_${prop}_outputMin`, mv.outputMin)
-                    writeSyntheticScalar(node, `_map_${prop}_outputMax`, mv.outputMax)
+                    writeSyntheticScalar(node, `_map_${prop}_outputMin`, drivenToField(node, prop, mv.outputMin))
+                    writeSyntheticScalar(node, `_map_${prop}_outputMax`, drivenToField(node, prop, mv.outputMax))
                     writeSyntheticScalar(node, `_map_${prop}_curve`, mv.curve)
                 } else if (driver.type === 'mouse-position') {
                     const live = liveSmoothedPoint(node, prop)
@@ -1410,7 +1425,7 @@ export function shaderRendererGPU() {
                     if (live && h instanceof FieldHandle) h.setComponents(live[0], live[1])
                 } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
                     const live = liveSmoothedScalar(node, prop)
-                    if (live !== undefined) writeSyntheticScalar(node, `_smoothed_${prop}`, live)
+                    if (live !== undefined) writeSyntheticScalar(node, `_smoothed_${prop}`, drivenToField(node, prop, live))
                 }
             }
         }
@@ -1525,7 +1540,7 @@ export function shaderRendererGPU() {
             const driver = node?.metadata.maps?.[prop]
             if (!node || !driver || driver.type !== 'map') return undefined
             const mv = ensureMapValues(node, prop, driver)
-            return {inputMin: mv.inputMin, inputMax: mv.inputMax, outputMin: mv.outputMin, outputMax: mv.outputMax, curve: mv.curve}
+            return {inputMin: mv.inputMin, inputMax: mv.inputMax, outputMin: drivenToField(node, prop, mv.outputMin), outputMax: drivenToField(node, prop, mv.outputMax), curve: mv.curve}
         },
         // Back GpuFragmentParams.getCpuValue for a DRIVEN prop read by a compute hook — the driver
         // resolves CPU-side each frame (updateMouseDrivers / updateAutoAnimate) but writes only the
@@ -1884,9 +1899,26 @@ export function shaderRendererGPU() {
         }
     }
 
-    /** Record a validation failure against one composition and tell the author once. */
+    /**
+     * Record a validation failure against one composition and tell the author once. The GPU's own
+     * message rarely names anything in their code ("Invalid ShaderModule … due to a previous
+     * error"), so the user-written functions are first compiled on their own and, when the
+     * compiler finds errors there, those are reported instead, against the author's lines.
+     */
     const markBroken = (bc: BuiltComposition, message: string): void => {
         bc.broken = message
+        const device = root?.device
+        if (!device || bc.ir.customWgslSources.length === 0) {
+            reportBroken(bc, message)
+            return
+        }
+        void explainCustomWgslErrors(device, bc.ir.customWgslSources).catch(() => null).then((explained) => {
+            if (explained) bc.broken = explained
+            reportBroken(bc, explained ?? message)
+        })
+    }
+
+    const reportBroken = (bc: BuiltComposition, message: string): void => {
         authorError(
             '[gpu] a shader in this composition failed GPU validation — it will not draw until it changes. ' +
             'If you are writing a wgsl`…` body, the message below points at the line:\n' + message,
@@ -2340,8 +2372,8 @@ export function shaderRendererGPU() {
                     if (driver.type === 'map') {
                         writeSyntheticScalar(node, `_map_${key}_inputMin`, mv.inputMin)
                         writeSyntheticScalar(node, `_map_${key}_inputMax`, mv.inputMax)
-                        writeSyntheticScalar(node, `_map_${key}_outputMin`, mv.outputMin)
-                        writeSyntheticScalar(node, `_map_${key}_outputMax`, mv.outputMax)
+                        writeSyntheticScalar(node, `_map_${key}_outputMin`, drivenToField(node, key, mv.outputMin))
+                        writeSyntheticScalar(node, `_map_${key}_outputMax`, drivenToField(node, key, mv.outputMax))
                         writeSyntheticScalar(node, `_map_${key}_curve`, mv.curve)
                     }
                 }
@@ -2532,12 +2564,14 @@ export function shaderRendererGPU() {
                     const [nx, vx] = applySpring(state.currentX, state.velocityX, target, smoothing, momentum, deltaTime)
                     state.currentX = nx
                     state.velocityX = vx
-                    const smoothed01 = Math.max(0.001, nx)
+                    // Clamp to [0.001, 1]: the pointer is tracked window-wide, so off the frame it runs
+                    // past 0..1 and the remap below would extrapolate beyond outputMin/outputMax.
+                    const smoothed01 = Math.min(Math.max(0.001, nx), 1)
                     // The composer reads _smoothed_<prop> as the FINAL value, so remap on CPU.
                     const mv = node.mapValues[propName]
                     const resolved = mv ? mv.outputMin + (mv.outputMax - mv.outputMin) * Math.pow(smoothed01, Math.pow(2, -mv.curve * 2)) : smoothed01
                     state.liveScalar = resolved
-                    writeSyntheticScalar(node, `_smoothed_${propName}`, resolved)
+                    writeSyntheticScalar(node, `_smoothed_${propName}`, drivenToField(node, propName, resolved))
                 }
             }
 
@@ -2575,7 +2609,7 @@ export function shaderRendererGPU() {
                     }
                 }
                 node.autoAnimateState[propName].liveScalar = newValue
-                writeSyntheticScalar(node, `_smoothed_${propName}`, newValue)
+                writeSyntheticScalar(node, `_smoothed_${propName}`, drivenToField(node, propName, newValue))
             }
         }
     }
@@ -3954,15 +3988,9 @@ export function shaderRendererGPU() {
             const node = nodes.get(nodeId)
             if (!node) return null
             const driver = node.metadata.maps?.[propName]
-            if (driver?.type === 'auto-animate') {
-                const h = node._liveHandles?.[`_smoothed_${propName}`]
-                const v = h instanceof FieldHandle ? (h.value as number) : undefined
-                return typeof v === 'number' ? v : null
-            }
-            if (driver?.type === 'mouse') {
-                const s = node.mouseDriverState[propName]
-                return s?.liveScalar ?? null
-            }
+            // The prop's own units (what the editor's readout shows), not the transformed field value.
+            if (driver?.type === 'auto-animate') return node.autoAnimateState[propName]?.liveScalar ?? null
+            if (driver?.type === 'mouse') return node.mouseDriverState[propName]?.liveScalar ?? null
             return null
         },
 
