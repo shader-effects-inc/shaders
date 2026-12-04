@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.0.1
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.0...v5.0.1)
+
+### Fixes
+
+- Agent feedback pass ([#36](https://github.com/shader-effects-inc/shaders/pull/36))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.0.0
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v4.0.7...v5.0.0)
