@@ -5,6 +5,7 @@ import {
     createUrlSourceLoader,
     createVideoElementSource,
     decodeImageSource,
+    isSvgUrl,
 } from '@coreroot/gpu/kit/host/mediaLifecycle'
 
 /**
@@ -310,6 +311,59 @@ describe('decodeImageSource', () => {
             expect([result.width, result.height]).toEqual([2048, 1024])
             expect([result.naturalWidth, result.naturalHeight]).toEqual([64, 32])
         }
+    })
+
+    it('recognises SVG data: URLs (base64 and URL-encoded) as SVGs', () => {
+        expect(isSvgUrl('data:image/svg+xml;base64,PHN2Zy8+')).toBe(true)
+        expect(isSvgUrl('data:image/svg+xml,%3Csvg%2F%3E')).toBe(true)
+        expect(isSvgUrl('data:image/svg+xml;charset=utf-8,<svg/>')).toBe(true)
+        expect(isSvgUrl('DATA:IMAGE/SVG+XML;base64,PHN2Zy8+')).toBe(true)
+        expect(isSvgUrl('data:image/png;base64,iVBORw0K')).toBe(false)
+        expect(isSvgUrl('https://x/photo.jpg')).toBe(false)
+    })
+
+    function fakeSvgImage(srcs: string[]) {
+        return class FakeImage {
+            crossOrigin = ''
+            naturalWidth = 64
+            naturalHeight = 32
+            onload: (() => void) | null = null
+            onerror: (() => void) | null = null
+            set src(value: string) {
+                srcs.push(value)
+                setTimeout(() => this.onload?.(), 0)
+            }
+        }
+    }
+
+    it('an SVG data: URL is rasterized, not fetched into createImageBitmap', async () => {
+        const fetchSpy = vi.fn()
+        const bitmapSpy = vi.fn()
+        vi.stubGlobal('fetch', fetchSpy)
+        vi.stubGlobal('createImageBitmap', bitmapSpy)
+        const srcs: string[] = []
+        vi.stubGlobal('Image', fakeSvgImage(srcs))
+        const url = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciLz4='
+        await decodeImageSource(url).catch((e) => e)
+        expect(fetchSpy).not.toHaveBeenCalled()
+        expect(bitmapSpy).not.toHaveBeenCalled()
+        expect(srcs).toEqual([url])
+    })
+
+    it('an extensionless URL served as image/svg+xml is rasterized from the fetched blob', async () => {
+        const blob = new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], {type: 'image/svg+xml'})
+        vi.stubGlobal('fetch', vi.fn(async () => ({ok: true, blob: async () => blob})))
+        const bitmapSpy = vi.fn()
+        vi.stubGlobal('createImageBitmap', bitmapSpy)
+        const srcs: string[] = []
+        vi.stubGlobal('Image', fakeSvgImage(srcs))
+        const revoke = vi.spyOn(URL, 'revokeObjectURL')
+        await decodeImageSource('https://x/assets/abc123').catch((e) => e)
+        expect(bitmapSpy).not.toHaveBeenCalled()
+        expect(srcs).toHaveLength(1)
+        expect(srcs[0].startsWith('blob:')).toBe(true)
+        expect(revoke).toHaveBeenCalledWith(srcs[0])
+        revoke.mockRestore()
     })
 })
 

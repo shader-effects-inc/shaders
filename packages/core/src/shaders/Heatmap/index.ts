@@ -1,6 +1,6 @@
 import type {GpuShaderDefinition, Expr} from "@coreroot/gpu/porters"
 import {call, animatedTime} from "@coreroot/gpu/porters"
-import {defineStd} from "@coreroot/std"
+import {defineShader} from "@coreroot/std"
 import {shapedSurface, hashNoise, valueNoise} from "@coreroot/std/paint/materials"
 import {directionFrame} from "@coreroot/std/frames"
 import {
@@ -71,7 +71,7 @@ const heatmapShadow = (a: Expr, b: Expr, tk: Expr, phase: number): Expr => {
     return clamp(mul(band, gate), 0, 1)
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "Heatmap",
     role: 'shapeEffect',
     species: 'custom',
@@ -175,7 +175,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
     props: {
         origin: {
             default: 'center',
-            description: "Reference edge the center position is measured from (center default). Lets you pin the shape relative to a corner or the canvas centre.",
+            description: "Which point of the shape's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. A center with a unit (%, px) is a gap measured in from that edge, or an offset from the canvas centre on a centred axis; a plain 0-1 number or a uv value stays an absolute canvas position.",
             ui: { type: 'origin', label: 'Origin', group: 'Position' }
         },
         center: {
@@ -253,7 +253,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         shapeSdfUrl: {
             default: '',
             compileTime: true,
-            description: 'URL to a pre-generated SDF .bin file'
+            description: 'Legacy: URL of a pre-generated SDF .bin for an SVG shape. SVG shapes are generated in real time from the svgUrl in shape; this is only the fallback for older presets'
         },
         shapeType: {
             default: '',

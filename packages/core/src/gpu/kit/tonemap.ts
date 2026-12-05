@@ -5,7 +5,9 @@
  *  - linear = passthrough (the renderer maps 'linear' → NoToneMapping, i.e. no clamp);
  *  - linearToSrgb = the sRGB transfer OETF.
  *
- * Each curve is `(color: d.v3f) => d.v3f`. Alpha passthrough is the composer's job.
+ * Each curve is `(color: d.v3f) => d.v3f`. Alpha passthrough is the composer's job. Every curve
+ * but linear treats a negative channel as 0 (glow and CRT stacks can produce them; several of
+ * these rational curves turn large negatives bright).
  *
  * Exposure: baked at 1.0 — the renderer never sets a non-default exposure, so the `color *
  * exposure` terms are identity and omitted (not a math change).
@@ -28,7 +30,8 @@ export const linear = tgpu.fn([d.vec3f], d.vec3f)((color) => {
 // ─── Reinhard ─────────────────────────────────────────────────────────────────
 export const reinhard = tgpu.fn([d.vec3f], d.vec3f)((color) => {
     'use gpu'
-    return std.clamp(color.div(color.add(1.0)), d.vec3f(0.0), d.vec3f(1.0))
+    const c = std.max(color, d.vec3f(0.0)) // below -1, x/(x+1) turns positive
+    return std.clamp(c.div(c.add(1.0)), d.vec3f(0.0), d.vec3f(1.0))
 })
 
 // ─── Cineon (Hejl–Burgess-Dawson optimized) ───────────────────────────────────
@@ -63,7 +66,9 @@ const rrtAndODTFit = tgpu.fn([d.vec3f], d.vec3f)((v) => {
 
 export const aces = tgpu.fn([d.vec3f], d.vec3f)((color) => {
     'use gpu'
-    let c = color.div(0.6)
+    // Negatives clamp first: rrtAndODTFit's numerator is positive below about -0.025 while its
+    // denominator stays positive, so a large negative channel came out bright.
+    let c = std.max(color, d.vec3f(0.0)).div(0.6)
     c = ACES_INPUT.mul(c)
     c = rrtAndODTFit(c)
     c = ACES_OUTPUT.mul(c)
@@ -131,9 +136,12 @@ const NEUTRAL_DESATURATION = 0.15
 
 export const neutral = tgpu.fn([d.vec3f], d.vec3f)((color) => {
     'use gpu'
-    const x = std.min(color.x, std.min(color.y, color.z))
+    // The curve assumes non-negative input: a negative minimum makes the offset negative, which
+    // lifted every channel (a -1 pixel came out near white).
+    const col = std.max(color, d.vec3f(0.0))
+    const x = std.min(col.x, std.min(col.y, col.z))
     const offset = std.select(0.04, x - 6.25 * x * x, x < 0.08)
-    let c = color.sub(offset)
+    let c = col.sub(offset)
 
     const peak = std.max(c.x, std.max(c.y, c.z))
     if (peak < NEUTRAL_START_COMPRESSION) {
@@ -150,8 +158,9 @@ export const neutral = tgpu.fn([d.vec3f], d.vec3f)((color) => {
 // ─── Hable / Uncharted 2 (renderer.ts applyHableTonemap) ───────────────────────
 export const hable = tgpu.fn([d.vec3f], d.vec3f)((color) => {
     'use gpu'
-    // Pre-exposure ×16, then Uncharted 2 curve (A=0.15 B=0.50 C=0.10 D=0.20 E=0.02 F=0.30)
-    const x = color.mul(16.0)
+    // Pre-exposure ×16, then Uncharted 2 curve (A=0.15 B=0.50 C=0.10 D=0.20 E=0.02 F=0.30).
+    // Negatives clamp first: the denominator crosses zero below 0 and large negatives came out bright.
+    const x = std.max(color, d.vec3f(0.0)).mul(16.0)
     const num = x.mul(x.mul(0.15).add(0.05)).add(0.004) // x*(A*x+C*B)+D*E
     const den = x.mul(x.mul(0.15).add(0.50)).add(0.06) // x*(A*x+B)+D*F
     return num.div(den).sub(0.02 / 0.30)
@@ -160,7 +169,8 @@ export const hable = tgpu.fn([d.vec3f], d.vec3f)((color) => {
 // ─── Unreal (renderer.ts applyUnrealTonemap) ───────────────────────────────────
 export const unreal = tgpu.fn([d.vec3f], d.vec3f)((color) => {
     'use gpu'
-    return color.div(color.add(0.155)).mul(1.019)
+    const c = std.max(color, d.vec3f(0.0)) // below -0.155, x/(x+0.155) turns positive
+    return c.div(c.add(0.155)).mul(1.019)
 })
 
 /** Tone mapping curves keyed by ToneMappingMode. Selected at composition (part of pipeline hash). */

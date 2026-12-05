@@ -15,6 +15,9 @@
  * `transformPositionGpu`) builds `d.vec*f` instances via colorjs.io.
  */
 import Color from 'colorjs.io'
+
+/** A colour channel as a finite number: colorjs.io gives `null` for `none` and NaN for some keywords. */
+const finiteOr0 = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0)
 import * as d from 'typegpu/data'
 
 import type {DimensionalValue} from '../types'
@@ -90,9 +93,9 @@ function parseColorChannelsGpu(value: string): {r: number; g: number; b: number;
         // a genuinely non-finite alpha defaults OPAQUE, not invisible.
         const alpha = Number(parsed.alpha)
         return {
-            r: Number.isFinite(coords?.[0]) ? coords[0] : 0,
-            g: Number.isFinite(coords?.[1]) ? coords[1] : 0,
-            b: Number.isFinite(coords?.[2]) ? coords[2] : 0,
+            r: finiteOr0(coords?.[0]),
+            g: finiteOr0(coords?.[1]),
+            b: finiteOr0(coords?.[2]),
             a: Number.isFinite(alpha) ? alpha : 1,
         }
     } catch {
@@ -220,4 +223,54 @@ export function gpuTransformFor(propTransform: ((value: never) => unknown) | und
     if (propTransform === (listPropTransform as unknown)) return listPropTransform as GpuTransform
     // Every other prop transform is a pure scalar-producing function; the GPU equivalent is itself.
     return propTransform as GpuTransform
+}
+
+/** An affine scalar map `raw → offset + scale * raw` with `scale !== 0`. */
+export interface AffineScalarMap {
+    scale: number
+    offset: number
+}
+
+// Probe points well outside every slider range, so a wrapping, clamped or piecewise transform
+// (transformAngle's mod 360, transformBoolean) can't pass as affine.
+const AFFINE_PROBES = [-1000, -2.5, 0.37, 3, 1000]
+const affineCache = new WeakMap<object, AffineScalarMap | null>()
+
+const probeAffine = (f: (value: unknown) => unknown): AffineScalarMap | null => {
+    try {
+        const offset = f(0)
+        const one = f(1)
+        if (typeof offset !== 'number' || typeof one !== 'number') return null
+        const scale = one - offset
+        if (!Number.isFinite(offset) || !Number.isFinite(scale) || scale === 0) return null
+        for (const x of AFFINE_PROBES) {
+            const y = f(x)
+            if (typeof y !== 'number' || !Number.isFinite(y)) return null
+            const expected = offset + scale * x
+            if (Math.abs(y - expected) > 1e-9 * Math.max(1, Math.abs(expected))) return null
+        }
+        return {scale, offset}
+    } catch {
+        return null
+    }
+}
+
+/**
+ * A prop's (GPU-side) transform as an affine scalar map when it is one: Ascii spacing
+ * `0.1 + v * 1.4`, Glass thickness `v * 0.5`, FilmStock halation `v * 10`, Repeater degrees →
+ * radians. Null for everything else (enum maps, booleans, transformAngle's wrap, colour,
+ * position) and for constant functions.
+ *
+ * A driver (map / mouse / auto-animate) resolves its value between output bounds written in the
+ * prop's own units and writes it straight to the GPU field, past the transform a static value
+ * goes through. For an affine transform, transforming the driven value is the same as remapping
+ * between transformed bounds, so the renderer applies this map at the driver's field writes.
+ */
+export function affineScalarTransform(transform: unknown): AffineScalarMap | null {
+    if (typeof transform !== 'function') return null
+    const cached = affineCache.get(transform)
+    if (cached !== undefined) return cached
+    const result = probeAffine(transform as (value: unknown) => unknown)
+    affineCache.set(transform, result)
+    return result
 }

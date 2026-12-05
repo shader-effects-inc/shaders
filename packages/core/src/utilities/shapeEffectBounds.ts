@@ -1,6 +1,8 @@
 import type { BoundingBoxDeclaration } from '../types'
 import { getSdfContentBounds } from './sdfBounds'
 import { is3dShapeType, isSvg3dShapeType, shape3dBoundingRadius, shapeSubPropMax, SVG3D_DEFAULTS } from './sdf3d'
+import { isMesh3dShapeType, MESH3D_DEFAULTS, MESH3D_MAX_SIZE } from './meshShape'
+import { isSvgShape, svgShapeBoundsUrl } from './svgShape'
 
 /**
  * Shared bounding-box declaration for the SDF "shape effect" shaders — Glass, Emboss, ThinFilm,
@@ -93,7 +95,7 @@ function parseShapeConfig(shape: any): any {
  * isotropic scale. SVG and single-radius shapes (circle/polygon/star/…) stay uniform.
  */
 export function isNonUniformShapeEffect(props: Record<string, any>): boolean {
-    if (props.shapeSdfUrl) return false
+    if (isSvgShape(props.shapeSdfUrl, props.shape)) return false
     const t = parseShapeConfig(props.shape)?.type
     return t === 'roundedRectSDF' || t === 'ellipseSDF'
 }
@@ -108,8 +110,8 @@ export function isNonUniformShapeEffect(props: Record<string, any>): boolean {
  * agree. Falls back to the full field until whichever scan resolves.
  */
 export function shapeContentExtent(props: Record<string, any>): { hwf: number; hhf: number } {
-    if (props.shapeSdfUrl) {
-        const sb = props._shapeBounds ?? getSdfContentBounds(props.shapeSdfUrl)
+    if (isSvgShape(props.shapeSdfUrl, props.shape)) {
+        const sb = props._shapeBounds ?? getSdfContentBounds(svgShapeBoundsUrl(props.shapeSdfUrl, props.shape))
         const base = (sb && typeof sb.hwf === 'number' && typeof sb.hhf === 'number')
             ? { hwf: sb.hwf, hhf: sb.hhf }
             : { hwf: 0.5, hhf: 0.5 }  // not scanned yet → full field (box snaps in on resolve)
@@ -127,6 +129,11 @@ export function shapeContentExtent(props: Record<string, any>): { hwf: number; h
     }
     const cfg: any = parseShapeConfig(props.shape)
     if (!cfg || typeof cfg !== 'object') return { hwf: 0.5, hhf: 0.5 }
+    // 3D model: `size` is its bounding-sphere radius, which holds under any rotation.
+    if (isMesh3dShapeType(cfg.type)) {
+        const br = Math.min(MESH3D_MAX_SIZE, shapeSubPropMax(cfg.size, MESH3D_DEFAULTS.size)) + 0.02
+        return { hwf: br, hhf: br }
+    }
     // 3D shapes: bounding-sphere radius contains the silhouette under any rotation
     // (rotations may be auto-animated, so the box must hold for all orientations).
     if (typeof cfg.type === 'string' && is3dShapeType(cfg.type)) {

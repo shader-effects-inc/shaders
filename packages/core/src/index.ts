@@ -12,8 +12,8 @@ export { shaderRendererGPU } from './gpu/index'
 export { destroyDefaultGpuDevice } from './gpu/root'
 export { createGpuUniformsMap } from './gpu/uniformBridge'
 export { rootPassthrough } from './gpu/porters'
-export type { GpuUniformsMap, GpuUniformInput } from './gpu/index'
-export type { GpuShaderDefinition } from './gpu/contract'
+export type { GpuUniformsMap, GpuUniformInput, GpuProfile, ScriptedInput } from './gpu/index'
+export type { GpuShaderDefinition, RotationGizmoDeclaration } from './gpu/contract'
 
 // WebGPU availability + the quiet-by-default diagnostics channel. Shaders is WebGPU-only,
 // so hosts need a way to ask "can this browser run me?" before committing to a layout, and
@@ -35,7 +35,13 @@ export type { GpuFailureReason, WebGPUSupportInfo } from './gpu/support'
 // Runtime registry for user-defined components (`defineShader` + `<CustomShader>`), so
 // name-keyed surfaces (presets, export, hosts) can find them next to the library's shaders.
 export {registerShader, unregisterShader, getRegisteredShader, getRegisteredShaders, onShaderRegistered} from './customShaders'
-export {authorError, hasCustomWgsl} from './gpu/support'
+export {authorError, hasCustomWgsl, onAuthorError} from './gpu/support'
+
+// Device-loss recovery + crash-loop guard shared by every host (js createShader and the
+// framework <Shader> roots): rebuild on a fresh device, and switch off a layer that keeps
+// taking the GPU down or fails validation so the rest of the tree still draws.
+export {withGpuRecovery, createCrashGuard, DEFAULT_MAX_STRIKES, DEFAULT_STRIKE_WINDOW_MS} from './gpu/recovery'
+export type {CrashGuard, CrashGuardOptions, DeviceLossVerdict, GuardedLayer, GpuRecoveryOptions, GpuRecoveryControls, RecoverableRenderer} from './gpu/recovery'
 
 // Preset Renderer
 export { createRendererFromJSON } from './presetRenderer'
@@ -55,6 +61,13 @@ export { isDimensionalValue } from './utilities/dimensionalProps'
 export { SHAPE3D_TYPES, SHAPE3D_DEFAULTS, SVG3D_TYPES, SVG3D_DEFAULTS, is3dShapeType, isSvg3dShapeType, isVolumetricShapeType, shape3dBoundingRadius } from './utilities/sdf3d'
 export type { Shape3DType, Svg3DType } from './utilities/sdf3d'
 export { resolveStops, sortStops, MAX_COLOR_STOPS } from './utilities/colorStops'
+export { isSvgShape, svgShapeBoundsUrl, svgUrlOfShape } from './utilities/svgShape'
+export { MESH3D_TYPES, MESH3D_DEFAULTS, MESH3D_MAX_SIZE, isMesh3dShapeType, isMeshShape, meshUrlOfShape } from './utilities/meshShape'
+export type { Mesh3DType } from './utilities/meshShape'
+export { parseGlb, writeGlb, isGlb, MeshParseError, MAX_MESH_TRIANGLES } from './utilities/glb'
+export type { MeshGeometry, MeshParseErrorCode } from './utilities/glb'
+export { getSdfContentBounds } from './utilities/sdfBounds'
+export type { SdfContentExtent } from './utilities/sdfBounds'
 export type { ColorStop } from './utilities/colorStops'
 export { resolveBoundingBox, DEFAULT_BOUNDING_BOX } from './utilities/boundingBox'
 export { registerNaturalSize, getNaturalSize, onNaturalSizeChange } from './utilities/naturalSize'
@@ -63,6 +76,8 @@ export { measureNode } from './utilities/measure'
 export type { MeasureInput, MeasuredSize, NaturalSizeKeyDecl } from './utilities/measure'
 export { computeLayout, computeTreeLayout, resolveLayoutConfig, layoutBlockSize, measureChild, anchorOffsetForBlockTopLeft, computeBoundsShift, computeGroupBlockRects } from './utilities/layout'
 export { measureText, measureTextBlock, wrapLines } from './utilities/textMeasure'
+export { findShaderCanvas, findCaptureHost, watchCaptureHost, markShaderCanvasUnavailable, supportsHtmlInCanvas, DRAWABLE_WRAPPER_STYLE, DRAWABLE_WRAPPER_STYLE_OBJECT, OVERLAY_WRAPPER_STYLE, OVERLAY_WRAPPER_STYLE_OBJECT, CAPTURE_CONTENT_STYLE, CAPTURE_CONTENT_STYLE_OBJECT } from './utilities/htmlInCanvas'
+export type { CaptureHost } from './utilities/htmlInCanvas'
 export type { TextMeasureResult, TextBlockMeasure, TextMeasureSpec } from './utilities/textMeasure'
 export type { LayoutItem, LayoutPlacement, LayoutNodeView, LayoutWrite, ResolvedLayout, GroupBlockRect } from './utilities/layout'
 

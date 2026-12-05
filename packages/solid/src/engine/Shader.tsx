@@ -1,5 +1,5 @@
 import { createContext, useContext, onMount, onCleanup, createMemo, createEffect, createSignal, splitProps, createUniqueId, type JSX } from 'solid-js';
-import { shaderRendererGPU, rootPassthrough, debugWarn } from 'shaders-core';
+import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable } from 'shaders-core';
 import type { GpuFailureReason } from 'shaders-core';
 import { isExternalUser, startTelemetry } from 'shaders-core/telemetry';
 import { setColorSpaceMode } from 'shaders-core/utilities/transformations';
@@ -9,7 +9,7 @@ declare const __SHADERS_VERSION__: string;
 // Define the context value type
 export interface ShaderContextValue {
     shaderParentId: string;
-    shaderNodeRegister: (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any, componentDefinition?: any, domCanvas?: HTMLCanvasElement) => void;
+    shaderNodeRegister: (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any, componentDefinition?: any, domElement?: HTMLElement) => void;
     shaderUniformUpdate: (nodeId: string, uniformName: string, value: any) => void;
     shaderMetadataUpdate: (nodeId: string, metadata: any) => void;
     shaderColorSpace: () => 'p3-linear' | 'srgb';
@@ -49,25 +49,46 @@ export default function Shader(allProps: ShaderProps) {
     // Unique ID for this root component (SSR-safe)
     const rootId = 'shader-root-' + createUniqueId();
 
-    // Get renderer instance
-    const rendererInstance = shaderRendererGPU();
-
-    // Wire up onReady callback
-    rendererInstance.setOnReady(() => props.onReady?.());
-
     // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
     // renderer has already released everything — a canvas that never drew is transparent — so
     // we latch it here so none of the re-entry points below (visibility observer, colorSpace /
     // toneMapping effects) try again, and hand it to the host for a static fallback.
     let gpuUnavailable: GpuFailureReason | null = null;
-    rendererInstance.setOnUnavailable((reason: GpuFailureReason) => {
+    const handleUnavailable = (reason: GpuFailureReason) => {
         gpuUnavailable = reason;
+        // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+        markShaderCanvasUnavailable(canvasRef);
         try {
             props.onUnavailable?.(reason);
         } catch (err) {
             debugWarn('[Shaders] onUnavailable callback threw:', err);
         }
+    };
+
+    // Renderer instance, wrapped with device-loss recovery (shared with every host, see core
+    // gpu/recovery.ts): a lost device is cleaned up and re-initialized through the same path a
+    // colorSpace change takes (the reset signal re-registers every layer), and a layer that
+    // keeps crashing the GPU is switched off.
+    let disposed = false;
+    const rendererInstance = withGpuRecovery(shaderRendererGPU(), {
+        rebuild: async () => {
+            if (disposed) return;
+            // A loss during start-up aborted the initialization in flight: let it settle first, or
+            // this rebuild would be swallowed by its in-progress guard and leave the canvas blank
+            if (initialization) await initialization;
+            if (disposed) return;
+            isInitialized = false;
+            await initializeRenderer();
+            // Off-screen while the rebuild ran: the visibility observer won't fire again until
+            // that changes, so stop the loop it would have stopped
+            if (!wasVisible && rendererInstance.isInitialized()) rendererInstance.stopAnimation();
+        },
+        onGiveUp: handleUnavailable,
     });
+
+    // Wire up onReady callback
+    rendererInstance.setOnReady(() => props.onReady?.());
+    rendererInstance.setOnUnavailable(handleUnavailable);
 
     // Telemetry collector reference for cleanup
     let telemetryCollector: any = null;
@@ -81,6 +102,8 @@ export default function Shader(allProps: ShaderProps) {
     // Initialization tracking
     let isInitialized = false;
     let isInitializing = false;
+    /** The start in progress, for a device-loss rebuild to wait on. */
+    let initialization: Promise<void> | null = null;
 
     // Bumped after every renderer (re-)initialization so mounted child components can
     // re-register: cleanup() clears the node registry and initializeRenderer() only
@@ -88,7 +111,7 @@ export default function Shader(allProps: ShaderProps) {
     const [rendererResetSignal, setRendererResetSignal] = createSignal(0);
 
     // Define stable callback functions
-    const nodeRegister = (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domCanvas?: HTMLCanvasElement) => {
+    const nodeRegister = (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domElement?: HTMLElement) => {
         // Handle node removal (cleanup)
         if (fragmentNodeFunc === null) {
             try {
@@ -101,7 +124,7 @@ export default function Shader(allProps: ShaderProps) {
 
         try {
             // Handle normal node registration
-            rendererInstance.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domCanvas);
+            rendererInstance.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domElement);
         } catch (err) {
             console.error("Error registering node:", err, {id, parentId, metadata});
         }
@@ -173,12 +196,19 @@ export default function Shader(allProps: ShaderProps) {
     // Never rejects. `initialize()` resolves even when WebGPU is unavailable (it reports via
     // setOnUnavailable and leaves the canvas transparent), and the remaining steps are guarded
     // so a failure here can never surface as an unhandled promise rejection.
-    const initializeRenderer = async () => {
+    const initializeRenderer = (): Promise<void> => {
         const canvas = canvasRef;
         if (!canvas || isInitialized || isInitializing || gpuUnavailable) {
-            return;
+            return Promise.resolve();
         }
+        const run = runInitialization(canvas).finally(() => {
+            if (initialization === run) initialization = null;
+        });
+        initialization = run;
+        return run;
+    };
 
+    const runInitialization = async (canvas: HTMLCanvasElement) => {
         isInitializing = true;
 
         try {
@@ -189,6 +219,14 @@ export default function Shader(allProps: ShaderProps) {
                     colorSpace: props.colorSpace || 'p3-linear',
                     toneMapping: props.toneMapping || 'linear',
                 });
+            }
+
+            // Unmounted while it started (often a device-loss rebuild): onCleanup couldn't clean
+            // up a renderer that wasn't initialized yet, so release what this start just built
+            if (disposed) {
+                isInitializing = false;
+                if (rendererInstance.isInitialized()) rendererInstance.cleanup();
+                return;
             }
 
             // The renderer reports unavailability asynchronously (via a microtask), so
@@ -222,7 +260,7 @@ export default function Shader(allProps: ShaderProps) {
                 shouldSendTelemetry = isExternalUser()
             }
 
-            if (shouldSendTelemetry && !telemetryCollector) {
+            if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
                 startTelemetryWhenReady();
             }
 
@@ -312,13 +350,15 @@ export default function Shader(allProps: ShaderProps) {
             visibilityObserver = null;
         }
 
-        // Only cleanup if renderer was initialized
-        if (rendererInstance && isInitialized) {
-            try {
-                rendererInstance.cleanup();
-            } catch (err) {
-                console.warn('[Shader] Error during cleanup:', err);
-            }
+        disposed = true;
+        rendererInstance.disposeRecovery();
+
+        // Always clean up, as Vue does: cleanup() also aborts a start still in flight (a
+        // device-loss rebuild, say), and runInitialization releases anything it finished anyway
+        try {
+            rendererInstance.cleanup();
+        } catch (err) {
+            console.warn('[Shader] Error during cleanup:', err);
         }
     });
 

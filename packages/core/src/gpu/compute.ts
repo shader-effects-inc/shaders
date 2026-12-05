@@ -15,6 +15,7 @@ import tgpu, {
     type StorageFlag,
 } from 'typegpu'
 import * as d from 'typegpu/data'
+import type {GpuPassTimer, PassTimestampWrites} from './gpuTimer'
 import type {AnyWgslData, WgslArray} from 'typegpu/data'
 
 // Silence "imported but only used for its side-effect of registering the plugin meta" —
@@ -31,6 +32,8 @@ export interface KitComputePipeline {
     readonly guarded: TgpuGuardedComputePipeline<number[]>
     /** Bind a (new) bind group, returning a new handle that shares the pre-bound size. */
     with(bindGroup: TgpuBindGroup): KitComputePipeline
+    /** Time the next dispatch (see gpuTimer.ts), returning a handle that shares the pre-bound size. */
+    withTimestampWrites(writes: PassTimestampWrites): KitComputePipeline
     /** Dispatch using the pre-bound size. Throws if none was supplied at creation. */
     dispatch(): void
     /** Dispatch an explicit thread count per dimension (1D/2D/3D). */
@@ -42,7 +45,13 @@ export interface KitComputePipeline {
  * or a plain function (executed inline — typically a batch of uniform writes performed
  * *between* dispatches). See `createComputeDispatcher` for the ordering contract.
  */
-export type ComputeStep = KitComputePipeline | (() => void)
+/**
+ * A pipeline the dispatcher runs, or a thunk that encodes its own work. A thunk receives the
+ * frame's pass timer while the GPU is being profiled: a pass it encodes should take
+ * `timer.next()` as its timestamp writes (`rawTimestampWrites` turns that into raw WebGPU), or
+ * its cost is missing from `profileGpu`.
+ */
+export type ComputeStep = KitComputePipeline | ((timer?: GpuPassTimer) => void)
 
 export interface GuardedComputeOptions {
     /**
@@ -62,6 +71,9 @@ function wrapGuarded(
         guarded,
         with(bindGroup: TgpuBindGroup) {
             return wrapGuarded(guarded.with(bindGroup), size)
+        },
+        withTimestampWrites(writes: PassTimestampWrites) {
+            return wrapGuarded(guarded.withTimestampWrites(writes), size)
         },
         dispatch() {
             if (!size) {
@@ -88,12 +100,36 @@ function wrapGuarded(
  *     { size: [1024, 640], bindGroup: bg })
  * pass.dispatch() // dispatches 1024×640 guarded threads
  */
+/** Something whose GPU pipeline can compile in the background (TypeGPU's `initAsync`). */
+export interface AsyncCompilable {
+    initAsync(): Promise<void>
+}
+
+let collecting: AsyncCompilable[] | null = null
+
+/**
+ * Run `build` and collect every compute pipeline it creates through {@link createGuardedCompute},
+ * so the caller can compile them in the background (`initAsync`) before the first dispatch. A
+ * pipeline created outside a collection (lazily, mid-frame) compiles on first use as before.
+ */
+export function collectComputePipelines<T>(build: () => T): {result: T; pipelines: AsyncCompilable[]} {
+    const outer = collecting
+    const pipelines: AsyncCompilable[] = []
+    collecting = pipelines
+    try {
+        return {result: build(), pipelines}
+    } finally {
+        collecting = outer
+    }
+}
+
 export function createGuardedCompute(
     root: TgpuRoot,
     callback: (...threads: number[]) => void,
     opts: GuardedComputeOptions = {},
 ): KitComputePipeline {
     let guarded = root.createGuardedComputePipeline(callback)
+    if (collecting && typeof (guarded as Partial<AsyncCompilable>).initAsync === 'function') collecting.push(guarded)
     if (opts.bindGroup) guarded = guarded.with(opts.bindGroup)
     return wrapGuarded(guarded, opts.size)
 }
@@ -114,7 +150,7 @@ export interface ComputeDispatcher {
      * the guarded pipeline's `.with(encoder)`); this dispatcher intentionally keeps the simple,
      * order-preserving default.
      */
-    dispatch(steps: ComputeStep[]): void
+    dispatch(steps: ComputeStep[], timer?: GpuPassTimer): void
 }
 
 /**
@@ -123,10 +159,16 @@ export interface ComputeDispatcher {
 export function createComputeDispatcher(root: TgpuRoot): ComputeDispatcher {
     void root // reserved for future encoder-batched dispatch; kept for API symmetry
     return {
-        dispatch(steps: ComputeStep[]) {
+        dispatch(steps: ComputeStep[], timer?: GpuPassTimer) {
             for (const step of steps) {
-                if (typeof step === 'function') step()
-                else step.dispatch()
+                if (typeof step === 'function') {
+                    // A thunk that encodes its own passes times them with the timer it is handed.
+                    step(timer)
+                    continue
+                }
+                // Profiling: each pipeline dispatch gets its own timestamp pair.
+                const writes = timer && typeof step.withTimestampWrites === 'function' ? timer.next('compute') : null
+                ;(writes ? step.withTimestampWrites(writes) : step).dispatch()
             }
         },
     }

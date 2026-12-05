@@ -75,19 +75,21 @@ describe('wgsl generator paint', () => {
         expect(out).toMatchSnapshot('halo-final-pass')
     })
 
-    it('reads the global clock when animatedTime is not declared', () => {
+    it('gives a body that reads time the layer clock and a Speed prop when none is declared', () => {
         const Pulse = defineShader({
             name: 'Pulse',
             role: 'generator',
             props: {},
             paint: wgsl`return vec4f(vec3f(0.5 + 0.5 * sin(time)), 1.0);`,
         })
+        expect(Pulse.animatedTime).toEqual({speed: 'speed'})
+        expect(Object.keys(Pulse.props)).toContain('speed')
         const {wgsl: out} = resolveTree([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'p', def: Pulse, parentId: 'root'},
         ])
         expect(out).toMatch(/fn pulsePaint\(time: f32\) -> vec4f/)
-        expect(out).toMatch(/pulsePaint\([^)]*_sys\.time\)/)
+        expect(out).not.toMatch(/pulsePaint\([^)]*_sys\.time\)/)
     })
 
     it('explicit inputs rename context values and splice literals', () => {
@@ -202,6 +204,55 @@ describe('wgsl filter effects', () => {
         expect(Declared.requiresChild).toBe(true)
     })
 
+    it('gather: inferred from a `childTexture` read inside a helper the body reaches', () => {
+        // The body never names childTexture; only `tap` (called through `ring`) samples it.
+        const HelperTap = defineShader({
+            name: 'HelperTap',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`
+                fn tap(q: vec2f) -> vec4f { return textureSampleLevel(childTexture, childSampler, q, 0.0); }
+                fn ring(q: vec2f) -> vec4f { return tap(q + vec2f(0.01, 0.0)) + tap(q - vec2f(0.01, 0.0)); }`,
+            effect: wgsl`return ring(uv) * 0.5 + child * 0.0;`,
+        })
+        expect(HelperTap.requiresRTT).toBe(true)
+        const {ir, wgsl: out} = resolveTree([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'h', def: HelperTap, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'h', metadata: {renderOrder: 0}},
+        ])
+        expect(ir.rttPasses.length).toBe(1)
+        // The texture and sampler are threaded from the entry through `ring` into `tap`.
+        expect(out).toMatch(/fn helperTapFilter\([^)]*childTexture: texture_2d<f32>[^)]*\) -> vec4f/)
+        expect(out).toMatch(/fn ring\(q: vec2f, [^)]*texture_2d<f32>[^)]*\) -> vec4f/)
+        expect(out).toMatch(/helperTapFilter\(uv, [^;]*rtt_0/)
+        expect(out).toMatch(/unpremultiplyAlpha\(helperTapFilter/)
+    })
+
+    it('a helper that is never called does not make a body a gather', () => {
+        const Unreached = defineShader({
+            name: 'UnreachedTap',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`fn tap(q: vec2f) -> vec4f { return textureSampleLevel(childTexture, childSampler, q, 0.0); }`,
+            effect: wgsl`return vec4f(1.0 - child.rgb, child.a);`,
+        })
+        expect(Unreached.requiresRTT).toBeFalsy()
+    })
+
+    it('a helper const named childTexture is the const, not the child (stays pointwise)', () => {
+        const Gray = defineShader({
+            name: 'ConstGray',
+            role: 'filter',
+            props: {},
+            helpers: wgsl`
+                const childTexture = 0.5;
+                fn gray() -> vec4f { return vec4f(childTexture); }`,
+            effect: wgsl`return gray();`,
+        })
+        expect(Gray.requiresRTT).toBeFalsy()
+    })
+
     it('a missing child returns transparent (the scaffold guard)', () => {
         const {wgsl: out} = resolveTree([
             {id: 'root', def: RootContainer, parentId: null},
@@ -216,9 +267,10 @@ describe('wgsl filter effects', () => {
 describe('wgsl word contract', () => {
     it('rejects an empty body and a body without a return', () => {
         expect(() => wgsl('')).toThrow(/non-empty/)
-        expect(() => wgsl('let x = 1.0;')).toThrow(/return/)
+        // The return rule is checked where the body is used (a kernel body has no return).
+        expect(() => defineShader({name: 'NoReturn', props: {}, paint: wgsl('let x = 1.0;')})).toThrow(/return/)
         // A `return` inside a comment does not count.
-        expect(() => wgsl('// return nothing\nlet x = 1.0;')).toThrow(/return/)
+        expect(() => defineShader({name: 'NoReturn2', props: {}, paint: wgsl('// return nothing\nlet x = 1.0;')})).toThrow(/return/)
     })
 
     it('identifier scan skips comments and member accesses', () => {
@@ -374,5 +426,173 @@ describe('a composition records whether it carries user-authored WGSL', () => {
             {id: 'gen', def: Generator, parentId: 'root'},
         ]).ir
         expect(libraryOnly.usesCustomWgsl).toBe(false)
+    })
+})
+
+describe('wgsl revision follows the prop declarations', () => {
+    const body = 'return vec4f(scale);'
+    const make = (props: Record<string, unknown>) => defineShader({name: 'Props', props: props as never, paint: wgsl`${body}`}).revision
+
+    it('changes when a prop is added, removed, retyped or reordered, even if the body is unchanged', () => {
+        const base = make({scale: {default: 2}, tint: {default: 0.5}})
+        expect(base).toBeDefined()
+        expect(make({scale: {default: 2}, tint: {default: 0.5}})).toBe(base)
+        expect(make({scale: {default: 2}, tint: {default: 0.5}, extra: {default: 1}})).not.toBe(base)
+        expect(make({scale: {default: 2}})).not.toBe(base)
+        expect(make({scale: {default: 2}, tint: {default: '#ff0000'}})).not.toBe(base)
+        expect(make({tint: {default: 0.5}, scale: {default: 2}})).not.toBe(base)
+    })
+})
+
+describe('wgsl bodies bind by scope, helpers thread only what is reached', () => {
+    const resolveOne = (def: GpuShaderDefinition) => resolveTree([
+        {id: 'root', def: RootContainer, parentId: null},
+        {id: 'x', def, parentId: 'root', metadata: {renderOrder: 0}},
+    ]).wgsl
+
+    it('a helper the body never calls adds no binding', () => {
+        const Unused = defineShader({
+            name: 'UnusedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; return vec4f(gain);`,
+        })
+        expect(resolveOne(Unused)).toMatch(/fn unusedHelperPaint\(\) -> vec4f/)
+    })
+
+    it('a reached helper gets the prop under a reserved name when the body shadows it', () => {
+        const Shadowed = defineShader({
+            name: 'ShadowedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; return vec4f(gain * readGain());`,
+        })
+        const out = resolveOne(Shadowed)
+        expect(out).toMatch(/fn shadowedHelperPaint\(_hp_gain: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('a threaded name never reuses a name the body spells itself', () => {
+        const Taken = defineShader({
+            name: 'TakenHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`let gain = 0.5; let _hp_gain = 0.25; return vec4f(gain * _hp_gain * readGain());`,
+        })
+        const out = resolveOne(Taken)
+        expect(out).toMatch(/fn takenHelperPaint\(_hp_gain_1: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain_1\)/)
+    })
+
+    it("a helper's threaded parameter does not clash with its own parameters", () => {
+        const Nested = defineShader({
+            name: 'NestedHelper',
+            role: 'generator',
+            props: {gain: {default: 1}},
+            helpers: wgsl`
+                fn readGain() -> f32 { return gain; }
+                fn outer(_hp_gain: f32) -> f32 { let gain = 2.0; return gain * _hp_gain * readGain(); }`,
+            paint: wgsl`return vec4f(outer(0.5));`,
+        })
+        const out = resolveOne(Nested)
+        expect(out).toMatch(/fn outer\(_hp_gain: f32, _hp_gain_1: f32\) -> f32/)
+        expect(out).toMatch(/readGain\(_hp_gain_1\)/)
+    })
+
+    it('a helper call inside a block that redeclares the prop still gets the prop', () => {
+        const Block = defineShader({
+            name: 'BlockShadow',
+            role: 'generator',
+            props: {gain: {default: 0.8}},
+            helpers: wgsl`fn readGain() -> f32 { return gain; }`,
+            paint: wgsl`
+                let base = gain;
+                {
+                    let gain = 0.2;
+                    return vec4f(base, readGain(), gain, 1.0);
+                }`,
+        })
+        const out = resolveOne(Block)
+        expect(out).toMatch(/fn blockShadowPaint\(gain: f32, _hp_gain: f32\) -> vec4f/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('a helper that reads a prop and redeclares it in a block passes the prop on from inside the block', () => {
+        const Inner = defineShader({
+            name: 'InnerShadow',
+            role: 'generator',
+            props: {gain: {default: 0.8}},
+            helpers: wgsl`
+                fn readGain() -> f32 { return gain; }
+                fn mixed() -> f32 { let base = gain; { let gain = 0.2; return base + gain + readGain(); } }`,
+            paint: wgsl`return vec4f(mixed());`,
+        })
+        const out = resolveOne(Inner)
+        expect(out).toMatch(/fn mixed\(_hp_gain: f32\) -> f32/)
+        expect(out).toMatch(/let gain = _hp_gain;/)
+        expect(out).toMatch(/readGain\(_hp_gain\)/)
+    })
+
+    it('an explicit input that the body also declares at its top level is refused', () => {
+        expect(() => defineShader({
+            name: 'OwnedInput',
+            role: 'generator',
+            props: {},
+            paint: wgsl({body: 'let gain = 0.2; return vec4f(gain);', inputs: {gain: 0.8}}),
+        })).toThrow(/input 'gain' is also declared by the body/)
+        expect(() => defineShader({
+            name: 'OwnedShapeInput',
+            props: {},
+            shape: wgsl({body: 'let gain = 0.2; return length(p) - gain;', inputs: {gain: 0.8}}),
+        })).toThrow(/input 'gain' is also declared by the body/)
+    })
+
+    it('a warp or shape prop named like a body value is refused', () => {
+        expect(() => defineShader({name: 'AspectWarp', props: {aspect: {default: 0.25}}, map: wgsl`return uv * aspect;`})).toThrow(/prop 'aspect' has the name of a value the map body is given/)
+        expect(() => defineShader({name: 'TimeShape', props: {time: {default: 1}}, shape: wgsl`return length(p) - 0.2;`})).toThrow(/prop 'time'/)
+    })
+
+    it('a body that declares its own time local does not get a clock', () => {
+        const Still = defineShader({
+            name: 'LocalTime',
+            role: 'generator',
+            props: {speed: {default: 'slow', ui: {type: 'select', options: [{value: 'slow', label: 'Slow'}, {value: 'fast', label: 'Fast'}]}}},
+            paint: wgsl`let time = 0.5; return vec4f(time);`,
+        })
+        expect(Still.animatedTime).toBeUndefined()
+    })
+
+    it('a for-header declaration does not hide the built-in after the loop', () => {
+        const Loop = defineShader({
+            name: 'LoopTime',
+            role: 'generator',
+            props: {},
+            animatedTime: {speed: 'speed'},
+            paint: wgsl`
+                var acc = 0.0;
+                for (var time = 0; time < 3; time++) { acc += f32(time); }
+                return vec4f(acc * time);`,
+        })
+        expect(resolveOne(Loop)).toMatch(/fn loopTimePaint\(time: f32\) -> vec4f/)
+    })
+
+    it('two definitions sharing one body text each link their own helpers', () => {
+        const body = wgsl`return shade();`
+        const Red = defineShader({name: 'SharedRed', role: 'generator', props: {}, helpers: 'fn shade() -> vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }', paint: body})
+        const Blue = defineShader({name: 'SharedBlue', role: 'generator', props: {}, helpers: 'fn shade() -> vec4f { return vec4f(0.0, 0.0, 1.0, 1.0); }', paint: body})
+        expect(resolveOne(Red)).toMatch(/vec4f\(1\.0, 0\.0, 0\.0, 1\.0\)/)
+        expect(resolveOne(Blue)).toMatch(/vec4f\(0\.0, 0\.0, 1\.0, 1\.0\)/)
+    })
+
+    it('an inferred clock refuses an authored speed that is not a number', () => {
+        expect(() => defineShader({
+            name: 'SelectSpeed',
+            role: 'generator',
+            props: {speed: {default: 'slow', ui: {type: 'select', options: [{value: 'slow', label: 'Slow'}, {value: 'fast', label: 'Fast'}]}}},
+            paint: wgsl`return vec4f(sin(time));`,
+        })).toThrow(/'speed' drives its clock and must be a number/)
     })
 })

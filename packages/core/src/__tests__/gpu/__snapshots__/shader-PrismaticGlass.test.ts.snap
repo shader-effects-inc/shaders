@@ -1,0 +1,886 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`PrismaticGlass (a) sphere3D default — the volumetric body > emits the 3D sampler, the derivative footprints, the spectral loop and both refractions > final-pass-sphere3D 1`] = `
+"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
+  let centerX = center.x;
+  let centerY = (1f - center.y);
+  let dxAc = ((uv.x - centerX) * aspect);
+  let dy = (uv.y - centerY);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dxAc * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dxAc * sinR));
+  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  color: vec4f,
+  _opacity: f32,
+}
+
+struct struct_2 {
+  center: vec2f,
+  scale: f32,
+  rotation: f32,
+  refraction: f32,
+  dispersion: f32,
+  backdrop: f32,
+  bevel: f32,
+  edgeSoftness: f32,
+  tintColor: vec4f,
+  absorption: f32,
+  reflections: f32,
+  innerFire: f32,
+  coating: f32,
+  keyColor: vec4f,
+  rimColor: vec4f,
+  lightAngle: f32,
+  caustics: f32,
+  speed: f32,
+  _opacity: f32,
+  _animTime: f32,
+  _vfOriginX: f32,
+  _vfOriginY: f32,
+  _vfSpanX: f32,
+  _vfSpanY: f32,
+  _vfActiveRes: f32,
+  _vfRBound: f32,
+  _saRadius: f32,
+  _saSides: f32,
+  _saRounding: f32,
+  _saInnerRatio: f32,
+  _saRotation: f32,
+  _saHeight: f32,
+  _saOffset: f32,
+  _saAperture: f32,
+}
+
+struct struct_3 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_bg: struct_1,
+  n_pg: struct_2,
+  _sys: struct_3,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn circleSdf(dx: f32, dy: f32, radius: f32) -> f32 {
+  return (sqrt(((dx * dx) + (dy * dy))) - radius);
+}
+
+fn analyticSdf_sphere3D(uv: vec2f, r: f32, n: f32, round_1: f32, inner: f32, rot: f32, h: f32, off: f32, ap: f32) -> vec4f {
+  let dx = (uv.x - 0.5f);
+  let dy = (uv.y - 0.5f);
+  let rotRad = (rot * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dx * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dx * sinR));
+  var dist = 0f;
+  dist = circleSdf(rdx, rdy, r);
+  return vec4f(dist, 0f, 0f, 1f);
+}
+
+fn beerLambert(thickness: f32, absorb: vec3f) -> vec3f {
+  return vec3f(exp(((thickness * absorb.x) * -1f)), exp(((thickness * absorb.y) * -1f)), exp(((thickness * absorb.z) * -1f)));
+}
+
+fn linearToSrgb(color: vec3f) -> vec3f {
+  let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
+  let b = (color * 12.92f);
+  let factor = (color <= vec3f(0.0031308000907301903));
+  return select(a, b, factor);
+}
+
+fn tone_linear(color: vec3f) -> vec3f {
+  return vec3f(color.x, color.y, color.z);
+}
+
+struct final_Input {
+  @location(0) uv: vec2f,
+}
+
+@fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
+  var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let child_1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv));
+  let wall_0 = child_1.rgb;
+  let sdfUV_6 = sdfSpaceUV(uniforms.n_pg.center, uniforms.n_pg.scale, uniforms.n_pg.rotation, uv, uniforms._sys.aspect);
+  let s0_5 = analyticSdf_sphere3D(sdfUV_6, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture);
+  let field_4 = s0_5.x;
+  let placement_9 = sdfUV_6;
+  let slopeFd0_10 = (analyticSdf_sphere3D(placement_9, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeFdX_8 = (((analyticSdf_sphere3D((placement_9 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_10) / 0.002);
+  let slopeFdY_11 = (((analyticSdf_sphere3D((placement_9 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_10) / 0.002);
+  let placeRot_12 = vec2f(cos((uniforms.n_pg.rotation * 0.017453292519943295)), sin((uniforms.n_pg.rotation * 0.017453292519943295)));
+  let slope_7 = vec2f((((vec2f(slopeFdX_8, slopeFdY_11)).x * placeRot_12.x) - ((vec2f(slopeFdX_8, slopeFdY_11)).y * placeRot_12.y)), (((vec2f(slopeFdX_8, slopeFdY_11)).x * placeRot_12.y) + ((vec2f(slopeFdX_8, slopeFdY_11)).y * placeRot_12.x)));
+  let pxShape_13 = (1.0 / (uniforms.n_pg.scale * uniforms._sys.viewportSize.y));
+  let edgePx_3 = (field_4 / max((length(slope_7) * pxShape_13), 1e-7));
+  let innerSlope_16 = ((-(slope_7)) * min(1.0, (6.0 / max(length((-(slope_7))), 0.00001))));
+  let rimward_17 = normalize(((-(slope_7)) + vec2f(0.000001, 0.0)));
+  let thicknessSlope_15 = mix(innerSlope_16, (rimward_17 * 6.0), smoothstep(-3.0, 0.0, edgePx_3));
+  let front_14 = normalize(vec3f(((vec2f(0.0, 0.0)).x - thicknessSlope_15.x), ((vec2f(0.0, 0.0)).y - thicknessSlope_15.y), -1.0));
+  let mirror_18 = reflect(vec3f(0.0, 0.0, 1.0), front_14);
+  let half_20 = max((-(field_4)), 0.0);
+  let thickness_19 = (half_20 * 2.0);
+  let inward_24 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / uniforms.n_pg.refraction));
+  let frontTravel_23 = (inward_24.xy * (thickness_19 / max(inward_24.z, 0.25)));
+  let aspect_25 = (uniforms._sys.viewportSize.x / uniforms._sys.viewportSize.y);
+  let lookupFront_22 = (uv + vec2f(((frontTravel_23.x * uniforms.n_pg.scale) / aspect_25), (frontTravel_23.y * uniforms.n_pg.scale)));
+  let maxStep_26 = (4.0 / uniforms._sys.viewportSize.y);
+  let lookupStepX_21 = ((dpdxFine(lookupFront_22) * min(1.0, (maxStep_26 / max(length(dpdxFine(lookupFront_22)), 1e-7)))) * 2.0);
+  let lookupStepY_27 = ((dpdyFine(lookupFront_22) * min(1.0, (maxStep_26 / max(length(dpdyFine(lookupFront_22)), 1e-7)))) * 2.0);
+  let envBlur_28 = min(length(fwidthFine(mirror_18)), 1.5);
+  let steady_29 = smoothstep(1.5, 4.0, length(thicknessSlope_15));
+  let spotJitter_30 = mix(vec2f(fract(((52.9829189 * fract((((((uv * uniforms._sys.viewportSize)).yx).x * 0.06711056) + ((((uv * uniforms._sys.viewportSize)).yx).y * 0.00583715)))) + (0.0 * 0.61803398875))), fract(((52.9829189 * fract(((((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).x * 0.06711056) + (((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).y * 0.00583715)))) + (0.0 * 0.61803398875)))), vec2f(0.5, 0.5), steady_29);
+  let keyDir_32 = vec2f(cos(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)), sin(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)));
+  let key_31 = normalize(vec3f((keyDir_32.x * 0.7), (keyDir_32.y * 0.7), -0.72));
+  var prismatic_2 = vec4f(0.0, 0.0, 0.0, 0.0);
+  if ((edgePx_3 < 1.75)) {
+  let exitAt_37 = (placement_9 + vec2f(((frontTravel_23.x * placeRot_12.x) - (frontTravel_23.y * (-(placeRot_12.y)))), ((frontTravel_23.x * (-(placeRot_12.y))) + (frontTravel_23.y * placeRot_12.x))));
+  let slopeExitFd0_38 = (analyticSdf_sphere3D(exitAt_37, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeExitFdX_36 = (((analyticSdf_sphere3D((exitAt_37 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_38) / 0.002);
+  let slopeExitFdY_39 = (((analyticSdf_sphere3D((exitAt_37 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_38) / 0.002);
+  let slopeExit_35 = vec2f((((vec2f(slopeExitFdX_36, slopeExitFdY_39)).x * placeRot_12.x) - ((vec2f(slopeExitFdX_36, slopeExitFdY_39)).y * placeRot_12.y)), (((vec2f(slopeExitFdX_36, slopeExitFdY_39)).x * placeRot_12.y) + ((vec2f(slopeExitFdX_36, slopeExitFdY_39)).y * placeRot_12.x)));
+  let exitSlope_34 = ((-(slopeExit_35)) * min(1.0, (6.0 / max(length((-(slopeExit_35))), 0.00001))));
+  let back_33 = normalize(vec3f(((vec2f(0.0, 0.0)).x + exitSlope_34.x), ((vec2f(0.0, 0.0)).y + exitSlope_34.y), -1.0));
+  let absorb_40 = ((vec3f(1.0) - uniforms.n_pg.tintColor.rgb) * (uniforms.n_pg.absorption * 3.0));
+  let spread_41 = (uniforms.n_pg.dispersion * 0.22);
+  let topRGB_42 = mix(uniforms.n_pg.keyColor.rgb, uniforms.n_pg.rimColor.rgb, 0.5);
+  let studioFloor_43 = vec3f(0.008);
+  let studioCeiling_44 = (((uniforms.n_pg.keyColor.rgb * 0.14) + vec3f(0.01)) * uniforms.n_pg.reflections);
+  let studioHorizon_45 = (topRGB_42 * (uniforms.n_pg.reflections * 0.09));
+  let studioP0_46 = key_31;
+  let studioPP0_48 = dot(studioP0_46, studioP0_46);
+  let studioLevel0_49 = vec3f(studioP0_46.z, 0.0, (-(studioP0_46.x)));
+  let studioT0_47 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP0_46 * (studioP0_46.x / studioPP0_48))), studioLevel0_49, (dot(studioLevel0_49, studioLevel0_49) > (studioPP0_48 * 1e-8))));
+  let studioB0_50 = cross(studioP0_46, studioT0_47);
+  let studioP1_51 = normalize(vec3f((keyDir_32.x * -0.8), -0.15, -0.58));
+  let studioPP1_53 = dot(studioP1_51, studioP1_51);
+  let studioLevel1_54 = vec3f(studioP1_51.z, 0.0, (-(studioP1_51.x)));
+  let studioT1_52 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP1_51 * (studioP1_51.x / studioPP1_53))), studioLevel1_54, (dot(studioLevel1_54, studioLevel1_54) > (studioPP1_53 * 1e-8))));
+  let studioB1_55 = cross(studioP1_51, studioT1_52);
+  let studioP2_56 = normalize(vec3f((keyDir_32.x * 0.9), 0.1, -0.42));
+  let studioPP2_58 = dot(studioP2_56, studioP2_56);
+  let studioLevel2_59 = vec3f(studioP2_56.z, 0.0, (-(studioP2_56.x)));
+  let studioT2_57 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP2_56 * (studioP2_56.x / studioPP2_58))), studioLevel2_59, (dot(studioLevel2_59, studioLevel2_59) > (studioPP2_58 * 1e-8))));
+  let studioB2_60 = cross(studioP2_56, studioT2_57);
+  let studioP3_61 = vec3f(0.0, -0.848, -0.53);
+  let studioPP3_63 = dot(studioP3_61, studioP3_61);
+  let studioLevel3_64 = vec3f(studioP3_61.z, 0.0, (-(studioP3_61.x)));
+  let studioT3_62 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP3_61 * (studioP3_61.x / studioPP3_63))), studioLevel3_64, (dot(studioLevel3_64, studioLevel3_64) > (studioPP3_63 * 1e-8))));
+  let studioB3_65 = cross(studioP3_61, studioT3_62);
+  let violetEndIor_69 = (uniforms.n_pg.refraction + (spread_41 * 0.5));
+  let violetEndT1_68 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / violetEndIor_69));
+  let violetEndPath_70 = (thickness_19 / max(violetEndT1_68.z, 0.25));
+  let violetEndT2_71 = refract(violetEndT1_68, back_33, violetEndIor_69);
+  let violetEndLand_67 = ((violetEndT1_68.xy * violetEndPath_70) + (violetEndT2_71.xy * (uniforms.n_pg.backdrop / max(violetEndT2_71.z, 0.2))));
+  let redEndIor_74 = (uniforms.n_pg.refraction + (spread_41 * -0.5));
+  let redEndT1_73 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / redEndIor_74));
+  let redEndPath_75 = (thickness_19 / max(redEndT1_73.z, 0.25));
+  let redEndT2_76 = refract(redEndT1_73, back_33, redEndIor_74);
+  let redEndLand_72 = ((redEndT1_73.xy * redEndPath_75) + (redEndT2_76.xy * (uniforms.n_pg.backdrop / max(redEndT2_76.z, 0.2))));
+  let jitter_66 = mix(fract(((52.9829189 * fract(((((uv * uniforms._sys.viewportSize)).x * 0.06711056) + (((uv * uniforms._sys.viewportSize)).y * 0.00583715)))) + (0.0 * 0.61803398875))), 0.5, max(steady_29, smoothstep(1.5, 6.0, length((vec2f(((((violetEndLand_67 - redEndLand_72)).x * uniforms.n_pg.scale) / aspect_25), (((violetEndLand_67 - redEndLand_72)).y * uniforms.n_pg.scale)) * uniforms._sys.viewportSize)))));
+  var spectrum_light_77 = vec3f(0.0);
+  var spectrum_weight_78 = vec3f(0.0);
+  for (var sample_79 = 0u; sample_79 < 8u; sample_79++) {
+  let bandT_82 = ((f32(sample_79) + jitter_66) / 8.0);
+  let spectralR_81 = cos(clamp(((bandT_82 - 0.12) * 3.6), -1.5707963, 1.5707963));
+  let spectralG_83 = cos(clamp(((bandT_82 - 0.47) * 4.4), -1.5707963, 1.5707963));
+  let spectralB_84 = cos(clamp(((bandT_82 - 0.83) * 3.8), -1.5707963, 1.5707963));
+  let bandW_80 = vec3f((spectralR_81 * spectralR_81), (spectralG_83 * spectralG_83), (spectralB_84 * spectralB_84));
+  let slabIor_89 = (uniforms.n_pg.refraction + (spread_41 * (bandT_82 - 0.5)));
+  let slabT1_88 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / slabIor_89));
+  let slabT2_87 = refract(slabT1_88, back_33, slabIor_89);
+  let slabExit_86 = select(slabT2_87, vec3f(0.0, 0.0, 1.0), (dot(slabT2_87, slabT2_87) < 0.000001));
+  let studioUp_85 = (-(slabExit_86.y));
+  let studioSpread_90 = (1.0 + ((envBlur_28 * envBlur_28) * 30.0));
+  let slabPath_92 = (thickness_19 / max(slabT1_88.z, 0.25));
+  let slabLand_91 = ((slabT1_88.xy * slabPath_92) + (slabT2_87.xy * (uniforms.n_pg.backdrop / max(slabT2_87.z, 0.2))));
+  let slabSq_93 = smoothstep(0.12, 0.5, slabT2_87.z);
+  let body_94 = beerLambert(slabPath_92, absorb_40);
+  let slabF0_96 = ((slabIor_89 - 1.0) / (slabIor_89 + 1.0));
+  let slabEsc_95 = select((1.0 - ((slabF0_96 * slabF0_96) + ((1.0 - (slabF0_96 * slabF0_96)) * pow((1.0 - abs(dot(slabT2_87, back_33))), 5.0)))), 0.0, (dot(slabT2_87, slabT2_87) < 0.000001));
+  let slabR1_100 = reflect(slabT1_88, back_33);
+  let slabOut_99 = refract(slabR1_100, (-(front_14)), slabIor_89);
+  let slabBounce_98 = normalize(select(slabOut_99, ((slabR1_100 - (front_14 * dot(slabR1_100, front_14))) + vec3f(0.0, 0.0, -0.0001)), (dot(slabOut_99, slabOut_99) < 0.000001)));
+  let studioUp_97 = (-(slabBounce_98.y));
+  let studioSpread_101 = (1.0 + (((envBlur_28 * 0.5) * (envBlur_28 * 0.5)) * 30.0));
+  let studioFacing_105 = dot(slabBounce_98, studioP0_46);
+  let studioQ_104 = (vec2f(dot(slabBounce_98, studioT0_47), dot(slabBounce_98, studioB0_50)) / max(studioFacing_105, 0.05));
+  let studioD_103 = (abs(studioQ_104) - vec2f(0.55, 0.3));
+  let studioEdge_102 = ((length(max(studioD_103, vec2f(0.0, 0.0))) + min(max(studioD_103.x, studioD_103.y), 0.0)) - 0.08);
+  let studioFeather_106 = (0.02 + (envBlur_28 * 0.5));
+  let studioFacing_110 = dot(slabBounce_98, studioP1_51);
+  let studioQ_109 = (vec2f(dot(slabBounce_98, studioT1_52), dot(slabBounce_98, studioB1_55)) / max(studioFacing_110, 0.05));
+  let studioD_108 = (abs(studioQ_109) - vec2f(0.055, 0.9));
+  let studioEdge_107 = ((length(max(studioD_108, vec2f(0.0, 0.0))) + min(max(studioD_108.x, studioD_108.y), 0.0)) - 0.0);
+  let studioFeather_111 = (0.015 + (envBlur_28 * 0.5));
+  let studioFacing_115 = dot(slabBounce_98, studioP2_56);
+  let studioQ_114 = (vec2f(dot(slabBounce_98, studioT2_57), dot(slabBounce_98, studioB2_60)) / max(studioFacing_115, 0.05));
+  let studioD_113 = (abs(studioQ_114) - vec2f(0.04, 0.9));
+  let studioEdge_112 = ((length(max(studioD_113, vec2f(0.0, 0.0))) + min(max(studioD_113.x, studioD_113.y), 0.0)) - 0.0);
+  let studioFeather_116 = (0.015 + (envBlur_28 * 0.5));
+  let studioFacing_120 = dot(slabBounce_98, studioP3_61);
+  let studioQ_119 = (vec2f(dot(slabBounce_98, studioT3_62), dot(slabBounce_98, studioB3_65)) / max(studioFacing_120, 0.05));
+  let studioD_118 = (abs(studioQ_119) - vec2f(1.05, 0.04));
+  let studioEdge_117 = ((length(max(studioD_118, vec2f(0.0, 0.0))) + min(max(studioD_118.x, studioD_118.y), 0.0)) - 0.0);
+  let studioFeather_121 = (0.015 + (envBlur_28 * 0.5));
+  spectrum_light_77 += (bandW_80 * (((mix(mix((mix(studioFloor_43, studioCeiling_44, smoothstep((-0.5 - envBlur_28), (0.8 + envBlur_28), studioUp_85)) + ((studioHorizon_45 / sqrt(studioSpread_90)) * exp((((studioUp_85 * studioUp_85) * -30.0) / studioSpread_90)))), wall_0, smoothstep((0.1 - envBlur_28), (0.45 + envBlur_28), slabExit_86.z)), (unpremultiplyAlpha(textureSampleLevel(rtt_0, linearClamp, ((uv + vec2f(((slabLand_91.x * uniforms.n_pg.scale) / aspect_25), (slabLand_91.y * uniforms.n_pg.scale))) + ((lookupStepX_21 * ((fract((spotJitter_30 + (vec2f(0.7548777, 0.5698403) * f32(sample_79)))) - vec2f(0.5, 0.5))).x) + (lookupStepY_27 * ((fract((spotJitter_30 + (vec2f(0.7548777, 0.5698403) * f32(sample_79)))) - vec2f(0.5, 0.5))).y))), 0.0))).rgb, slabSq_93) * body_94) * slabEsc_95) + (((((mix((mix(studioFloor_43, studioCeiling_44, smoothstep((-0.5 - (envBlur_28 * 0.5)), (0.8 + (envBlur_28 * 0.5)), studioUp_97)) + ((studioHorizon_45 / sqrt(studioSpread_101)) * exp((((studioUp_97 * studioUp_97) * -30.0) / studioSpread_101)))), wall_0, smoothstep((0.1 - (envBlur_28 * 0.5)), (0.45 + (envBlur_28 * 0.5)), slabBounce_98.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_102, 0.0), (1.0 - smoothstep((-(studioFeather_106)), studioFeather_106, studioEdge_102)), (studioFeather_106 > 0.0)) * step(0.0, studioFacing_105)) * (1.0 + (exp((dot(studioQ_104, studioQ_104) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_107, 0.0), (1.0 - smoothstep((-(studioFeather_111)), studioFeather_111, studioEdge_107)), (studioFeather_111 > 0.0)) * step(0.0, studioFacing_110)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_112, 0.0), (1.0 - smoothstep((-(studioFeather_116)), studioFeather_116, studioEdge_112)), (studioFeather_116 > 0.0)) * step(0.0, studioFacing_115)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_42 * (((select(step(studioEdge_117, 0.0), (1.0 - smoothstep((-(studioFeather_121)), studioFeather_121, studioEdge_117)), (studioFeather_121 > 0.0)) * step(0.0, studioFacing_120)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * ((1.0 - slabEsc_95) * ((body_94 * body_94) * uniforms.n_pg.innerFire)))));
+  spectrum_weight_78 += bandW_80;
+}
+  let f0_123 = (((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)) * ((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)));
+  let facing_124 = clamp((-(front_14.z)), 0.0, 1.0);
+  let fresnel_122 = (f0_123 + (pow((1.0 - facing_124), 5.0) * (1.0 - f0_123)));
+  let studioUp_125 = (-(mirror_18.y));
+  let studioSpread_126 = (1.0 + ((envBlur_28 * envBlur_28) * 30.0));
+  let studioFacing_130 = dot(mirror_18, studioP0_46);
+  let studioQ_129 = (vec2f(dot(mirror_18, studioT0_47), dot(mirror_18, studioB0_50)) / max(studioFacing_130, 0.05));
+  let studioD_128 = (abs(studioQ_129) - vec2f(0.55, 0.3));
+  let studioEdge_127 = ((length(max(studioD_128, vec2f(0.0, 0.0))) + min(max(studioD_128.x, studioD_128.y), 0.0)) - 0.08);
+  let studioFeather_131 = (0.02 + envBlur_28);
+  let studioFacing_135 = dot(mirror_18, studioP1_51);
+  let studioQ_134 = (vec2f(dot(mirror_18, studioT1_52), dot(mirror_18, studioB1_55)) / max(studioFacing_135, 0.05));
+  let studioD_133 = (abs(studioQ_134) - vec2f(0.055, 0.9));
+  let studioEdge_132 = ((length(max(studioD_133, vec2f(0.0, 0.0))) + min(max(studioD_133.x, studioD_133.y), 0.0)) - 0.0);
+  let studioFeather_136 = (0.015 + envBlur_28);
+  let studioFacing_140 = dot(mirror_18, studioP2_56);
+  let studioQ_139 = (vec2f(dot(mirror_18, studioT2_57), dot(mirror_18, studioB2_60)) / max(studioFacing_140, 0.05));
+  let studioD_138 = (abs(studioQ_139) - vec2f(0.04, 0.9));
+  let studioEdge_137 = ((length(max(studioD_138, vec2f(0.0, 0.0))) + min(max(studioD_138.x, studioD_138.y), 0.0)) - 0.0);
+  let studioFeather_141 = (0.015 + envBlur_28);
+  let studioFacing_145 = dot(mirror_18, studioP3_61);
+  let studioQ_144 = (vec2f(dot(mirror_18, studioT3_62), dot(mirror_18, studioB3_65)) / max(studioFacing_145, 0.05));
+  let studioD_143 = (abs(studioQ_144) - vec2f(1.05, 0.04));
+  let studioEdge_142 = ((length(max(studioD_143, vec2f(0.0, 0.0))) + min(max(studioD_143.x, studioD_143.y), 0.0)) - 0.0);
+  let studioFeather_146 = (0.015 + envBlur_28);
+  prismatic_2 = vec4f((((spectrum_light_77 / max(spectrum_weight_78, vec3f(0.0001))) * (1.0 - fresnel_122)) + ((((((mix((mix(studioFloor_43, studioCeiling_44, smoothstep((-0.5 - envBlur_28), (0.8 + envBlur_28), studioUp_125)) + ((studioHorizon_45 / sqrt(studioSpread_126)) * exp((((studioUp_125 * studioUp_125) * -30.0) / studioSpread_126)))), wall_0, smoothstep((0.1 - envBlur_28), (0.45 + envBlur_28), mirror_18.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_127, 0.0), (1.0 - smoothstep((-(studioFeather_131)), studioFeather_131, studioEdge_127)), (studioFeather_131 > 0.0)) * step(0.0, studioFacing_130)) * (1.0 + (exp((dot(studioQ_129, studioQ_129) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_132, 0.0), (1.0 - smoothstep((-(studioFeather_136)), studioFeather_136, studioEdge_132)), (studioFeather_136 > 0.0)) * step(0.0, studioFacing_135)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_137, 0.0), (1.0 - smoothstep((-(studioFeather_141)), studioFeather_141, studioEdge_137)), (studioFeather_141 > 0.0)) * step(0.0, studioFacing_140)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_42 * (((select(step(studioEdge_142, 0.0), (1.0 - smoothstep((-(studioFeather_146)), studioFeather_146, studioEdge_142)), (studioFeather_146 > 0.0)) * step(0.0, studioFacing_145)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * fresnel_122) * mix(vec3f(1.0), ((0.5 - (cos((vec3f(0.0015384615384615385, 0.001851851851851852, 0.0022222222222222222) * (((300.0 + ((0.5 + (sin((((half_20 * 18.0) + (placement_9.x * 4.0)) + ((uniforms.n_pg._animTime * 0.5) - (placement_9.y * 3.0)))) * 0.5)) * 220.0)) * sqrt(max((1.0 - ((1.0 - (facing_124 * facing_124)) / 1.7689000000000001)), 0.0))) * 16.713272898000003))) * 0.5)) * 2.0), uniforms.n_pg.coating))), 1.0);
+}
+  let softPx_148 = max(((uniforms.n_pg.edgeSoftness * 0.04) / pxShape_13), 0.75);
+  let coverage_147 = (1.0 - smoothstep((-(softPx_148)), 0.75, edgePx_3));
+  var composed_149 = vec4f(mix(wall_0, prismatic_2.rgb, coverage_147), mix(child_1.a, 1.0, coverage_147));
+  return vec4f(linearToSrgb(tone_linear(composed_149.rgb)), composed_149.a);
+}"
+`;
+
+exports[`PrismaticGlass (b) circleSDF — the flat rounded slab > emits the flat analytic sampler and no 3D tilt > final-pass-circleSDF 1`] = `
+"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
+  let centerX = center.x;
+  let centerY = (1f - center.y);
+  let dxAc = ((uv.x - centerX) * aspect);
+  let dy = (uv.y - centerY);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dxAc * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dxAc * sinR));
+  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  color: vec4f,
+  _opacity: f32,
+}
+
+struct struct_2 {
+  center: vec2f,
+  scale: f32,
+  rotation: f32,
+  refraction: f32,
+  dispersion: f32,
+  backdrop: f32,
+  bevel: f32,
+  edgeSoftness: f32,
+  tintColor: vec4f,
+  absorption: f32,
+  reflections: f32,
+  innerFire: f32,
+  coating: f32,
+  keyColor: vec4f,
+  rimColor: vec4f,
+  lightAngle: f32,
+  caustics: f32,
+  speed: f32,
+  _opacity: f32,
+  _animTime: f32,
+  _vfOriginX: f32,
+  _vfOriginY: f32,
+  _vfSpanX: f32,
+  _vfSpanY: f32,
+  _vfActiveRes: f32,
+  _vfRBound: f32,
+  _saRadius: f32,
+  _saSides: f32,
+  _saRounding: f32,
+  _saInnerRatio: f32,
+  _saRotation: f32,
+  _saHeight: f32,
+  _saOffset: f32,
+  _saAperture: f32,
+}
+
+struct struct_3 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_bg: struct_1,
+  n_pg: struct_2,
+  _sys: struct_3,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn circleSdf(dx: f32, dy: f32, radius: f32) -> f32 {
+  return (sqrt(((dx * dx) + (dy * dy))) - radius);
+}
+
+fn analyticSdf_circleSDF(uv: vec2f, r: f32, n: f32, round_1: f32, inner: f32, rot: f32, h: f32, off: f32, ap: f32) -> vec4f {
+  let dx = (uv.x - 0.5f);
+  let dy = (uv.y - 0.5f);
+  let rotRad = (rot * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dx * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dx * sinR));
+  var dist = 0f;
+  dist = circleSdf(rdx, rdy, r);
+  return vec4f(dist, 0f, 0f, 1f);
+}
+
+fn beerLambert(thickness: f32, absorb: vec3f) -> vec3f {
+  return vec3f(exp(((thickness * absorb.x) * -1f)), exp(((thickness * absorb.y) * -1f)), exp(((thickness * absorb.z) * -1f)));
+}
+
+fn linearToSrgb(color: vec3f) -> vec3f {
+  let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
+  let b = (color * 12.92f);
+  let factor = (color <= vec3f(0.0031308000907301903));
+  return select(a, b, factor);
+}
+
+fn tone_linear(color: vec3f) -> vec3f {
+  return vec3f(color.x, color.y, color.z);
+}
+
+struct final_Input {
+  @location(0) uv: vec2f,
+}
+
+@fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
+  var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let child_1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv));
+  let wall_0 = child_1.rgb;
+  let sdfUV_6 = sdfSpaceUV(uniforms.n_pg.center, uniforms.n_pg.scale, uniforms.n_pg.rotation, uv, uniforms._sys.aspect);
+  let s0_5 = analyticSdf_circleSDF(sdfUV_6, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture);
+  let field_4 = s0_5.x;
+  let placement_9 = sdfUV_6;
+  let slopeFd0_10 = (analyticSdf_circleSDF(placement_9, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeFdX_8 = (((analyticSdf_circleSDF((placement_9 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_10) / 0.002);
+  let slopeFdY_11 = (((analyticSdf_circleSDF((placement_9 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_10) / 0.002);
+  let placeRot_12 = vec2f(cos((uniforms.n_pg.rotation * 0.017453292519943295)), sin((uniforms.n_pg.rotation * 0.017453292519943295)));
+  let slope_7 = vec2f((((vec2f(slopeFdX_8, slopeFdY_11)).x * placeRot_12.x) - ((vec2f(slopeFdX_8, slopeFdY_11)).y * placeRot_12.y)), (((vec2f(slopeFdX_8, slopeFdY_11)).x * placeRot_12.y) + ((vec2f(slopeFdX_8, slopeFdY_11)).y * placeRot_12.x)));
+  let pxShape_13 = (1.0 / (uniforms.n_pg.scale * uniforms._sys.viewportSize.y));
+  let edgePx_3 = (field_4 / max((length(slope_7) * pxShape_13), 1e-7));
+  let slabW_18 = max(uniforms.n_pg.bevel, 0.005);
+  let slabU_17 = (1.0 - clamp((max((-(field_4)), 0.0) / slabW_18), 0.0, 1.0));
+  let slabRoot_19 = sqrt(max((1.0 - (slabU_17 * slabU_17)), 0.0001));
+  let slabSlope_16 = min((slabU_17 / slabRoot_19), 6.0);
+  let thicknessSlope_15 = ((normalize((slope_7 + vec2f(0.000001, 0.0))) * (-(slabSlope_16))) * min(1.0, (6.0 / max(length((normalize((slope_7 + vec2f(0.000001, 0.0))) * (-(slabSlope_16)))), 0.00001))));
+  let front_14 = normalize(vec3f(((vec2f(0.0, 0.0)).x - thicknessSlope_15.x), ((vec2f(0.0, 0.0)).y - thicknessSlope_15.y), -1.0));
+  let mirror_20 = reflect(vec3f(0.0, 0.0, 1.0), front_14);
+  let slabHalf_22 = (slabW_18 * slabRoot_19);
+  let thickness_21 = (slabHalf_22 * 2.0);
+  let inward_26 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / uniforms.n_pg.refraction));
+  let frontTravel_25 = (inward_26.xy * (thickness_21 / max(inward_26.z, 0.25)));
+  let aspect_27 = (uniforms._sys.viewportSize.x / uniforms._sys.viewportSize.y);
+  let lookupFront_24 = (uv + vec2f(((frontTravel_25.x * uniforms.n_pg.scale) / aspect_27), (frontTravel_25.y * uniforms.n_pg.scale)));
+  let maxStep_28 = (4.0 / uniforms._sys.viewportSize.y);
+  let lookupStepX_23 = ((dpdxFine(lookupFront_24) * min(1.0, (maxStep_28 / max(length(dpdxFine(lookupFront_24)), 1e-7)))) * 2.0);
+  let lookupStepY_29 = ((dpdyFine(lookupFront_24) * min(1.0, (maxStep_28 / max(length(dpdyFine(lookupFront_24)), 1e-7)))) * 2.0);
+  let envBlur_30 = min(length(fwidthFine(mirror_20)), 1.5);
+  let steady_31 = smoothstep(1.5, 4.0, length(thicknessSlope_15));
+  let spotJitter_32 = mix(vec2f(fract(((52.9829189 * fract((((((uv * uniforms._sys.viewportSize)).yx).x * 0.06711056) + ((((uv * uniforms._sys.viewportSize)).yx).y * 0.00583715)))) + (0.0 * 0.61803398875))), fract(((52.9829189 * fract(((((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).x * 0.06711056) + (((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).y * 0.00583715)))) + (0.0 * 0.61803398875)))), vec2f(0.5, 0.5), steady_31);
+  let keyDir_34 = vec2f(cos(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)), sin(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)));
+  let key_33 = normalize(vec3f((keyDir_34.x * 0.7), (keyDir_34.y * 0.7), -0.72));
+  var prismatic_2 = vec4f(0.0, 0.0, 0.0, 0.0);
+  if ((edgePx_3 < 1.75)) {
+  let exitAt_39 = (placement_9 + vec2f(((frontTravel_25.x * placeRot_12.x) - (frontTravel_25.y * (-(placeRot_12.y)))), ((frontTravel_25.x * (-(placeRot_12.y))) + (frontTravel_25.y * placeRot_12.x))));
+  let slopeExitFd0_40 = (analyticSdf_circleSDF(exitAt_39, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeExitFdX_38 = (((analyticSdf_circleSDF((exitAt_39 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_40) / 0.002);
+  let slopeExitFdY_41 = (((analyticSdf_circleSDF((exitAt_39 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_40) / 0.002);
+  let slopeExit_37 = vec2f((((vec2f(slopeExitFdX_38, slopeExitFdY_41)).x * placeRot_12.x) - ((vec2f(slopeExitFdX_38, slopeExitFdY_41)).y * placeRot_12.y)), (((vec2f(slopeExitFdX_38, slopeExitFdY_41)).x * placeRot_12.y) + ((vec2f(slopeExitFdX_38, slopeExitFdY_41)).y * placeRot_12.x)));
+  let sExit_44 = analyticSdf_circleSDF(exitAt_39, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture);
+  let slabExitW_45 = max(uniforms.n_pg.bevel, 0.005);
+  let slabExitU_43 = (1.0 - clamp((max((-(sExit_44.x)), 0.0) / slabExitW_45), 0.0, 1.0));
+  let slabExitRoot_46 = sqrt(max((1.0 - (slabExitU_43 * slabExitU_43)), 0.0001));
+  let slabExitSlope_42 = min((slabExitU_43 / slabExitRoot_46), 6.0);
+  let exitSlope_36 = ((normalize((slopeExit_37 + vec2f(0.000001, 0.0))) * (-(slabExitSlope_42))) * min(1.0, (6.0 / max(length((normalize((slopeExit_37 + vec2f(0.000001, 0.0))) * (-(slabExitSlope_42)))), 0.00001))));
+  let back_35 = normalize(vec3f(((vec2f(0.0, 0.0)).x + exitSlope_36.x), ((vec2f(0.0, 0.0)).y + exitSlope_36.y), -1.0));
+  let absorb_47 = ((vec3f(1.0) - uniforms.n_pg.tintColor.rgb) * (uniforms.n_pg.absorption * 3.0));
+  let spread_48 = (uniforms.n_pg.dispersion * 0.22);
+  let topRGB_49 = mix(uniforms.n_pg.keyColor.rgb, uniforms.n_pg.rimColor.rgb, 0.5);
+  let studioFloor_50 = vec3f(0.008);
+  let studioCeiling_51 = (((uniforms.n_pg.keyColor.rgb * 0.14) + vec3f(0.01)) * uniforms.n_pg.reflections);
+  let studioHorizon_52 = (topRGB_49 * (uniforms.n_pg.reflections * 0.09));
+  let studioP0_53 = key_33;
+  let studioPP0_55 = dot(studioP0_53, studioP0_53);
+  let studioLevel0_56 = vec3f(studioP0_53.z, 0.0, (-(studioP0_53.x)));
+  let studioT0_54 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP0_53 * (studioP0_53.x / studioPP0_55))), studioLevel0_56, (dot(studioLevel0_56, studioLevel0_56) > (studioPP0_55 * 1e-8))));
+  let studioB0_57 = cross(studioP0_53, studioT0_54);
+  let studioP1_58 = normalize(vec3f((keyDir_34.x * -0.8), -0.15, -0.58));
+  let studioPP1_60 = dot(studioP1_58, studioP1_58);
+  let studioLevel1_61 = vec3f(studioP1_58.z, 0.0, (-(studioP1_58.x)));
+  let studioT1_59 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP1_58 * (studioP1_58.x / studioPP1_60))), studioLevel1_61, (dot(studioLevel1_61, studioLevel1_61) > (studioPP1_60 * 1e-8))));
+  let studioB1_62 = cross(studioP1_58, studioT1_59);
+  let studioP2_63 = normalize(vec3f((keyDir_34.x * 0.9), 0.1, -0.42));
+  let studioPP2_65 = dot(studioP2_63, studioP2_63);
+  let studioLevel2_66 = vec3f(studioP2_63.z, 0.0, (-(studioP2_63.x)));
+  let studioT2_64 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP2_63 * (studioP2_63.x / studioPP2_65))), studioLevel2_66, (dot(studioLevel2_66, studioLevel2_66) > (studioPP2_65 * 1e-8))));
+  let studioB2_67 = cross(studioP2_63, studioT2_64);
+  let studioP3_68 = vec3f(0.0, -0.848, -0.53);
+  let studioPP3_70 = dot(studioP3_68, studioP3_68);
+  let studioLevel3_71 = vec3f(studioP3_68.z, 0.0, (-(studioP3_68.x)));
+  let studioT3_69 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP3_68 * (studioP3_68.x / studioPP3_70))), studioLevel3_71, (dot(studioLevel3_71, studioLevel3_71) > (studioPP3_70 * 1e-8))));
+  let studioB3_72 = cross(studioP3_68, studioT3_69);
+  let violetEndIor_76 = (uniforms.n_pg.refraction + (spread_48 * 0.5));
+  let violetEndT1_75 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / violetEndIor_76));
+  let violetEndPath_77 = (thickness_21 / max(violetEndT1_75.z, 0.25));
+  let violetEndT2_78 = refract(violetEndT1_75, back_35, violetEndIor_76);
+  let violetEndLand_74 = ((violetEndT1_75.xy * violetEndPath_77) + (violetEndT2_78.xy * (uniforms.n_pg.backdrop / max(violetEndT2_78.z, 0.2))));
+  let redEndIor_81 = (uniforms.n_pg.refraction + (spread_48 * -0.5));
+  let redEndT1_80 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / redEndIor_81));
+  let redEndPath_82 = (thickness_21 / max(redEndT1_80.z, 0.25));
+  let redEndT2_83 = refract(redEndT1_80, back_35, redEndIor_81);
+  let redEndLand_79 = ((redEndT1_80.xy * redEndPath_82) + (redEndT2_83.xy * (uniforms.n_pg.backdrop / max(redEndT2_83.z, 0.2))));
+  let jitter_73 = mix(fract(((52.9829189 * fract(((((uv * uniforms._sys.viewportSize)).x * 0.06711056) + (((uv * uniforms._sys.viewportSize)).y * 0.00583715)))) + (0.0 * 0.61803398875))), 0.5, max(steady_31, smoothstep(1.5, 6.0, length((vec2f(((((violetEndLand_74 - redEndLand_79)).x * uniforms.n_pg.scale) / aspect_27), (((violetEndLand_74 - redEndLand_79)).y * uniforms.n_pg.scale)) * uniforms._sys.viewportSize)))));
+  var spectrum_light_84 = vec3f(0.0);
+  var spectrum_weight_85 = vec3f(0.0);
+  for (var sample_86 = 0u; sample_86 < 8u; sample_86++) {
+  let bandT_89 = ((f32(sample_86) + jitter_73) / 8.0);
+  let spectralR_88 = cos(clamp(((bandT_89 - 0.12) * 3.6), -1.5707963, 1.5707963));
+  let spectralG_90 = cos(clamp(((bandT_89 - 0.47) * 4.4), -1.5707963, 1.5707963));
+  let spectralB_91 = cos(clamp(((bandT_89 - 0.83) * 3.8), -1.5707963, 1.5707963));
+  let bandW_87 = vec3f((spectralR_88 * spectralR_88), (spectralG_90 * spectralG_90), (spectralB_91 * spectralB_91));
+  let slabIor_96 = (uniforms.n_pg.refraction + (spread_48 * (bandT_89 - 0.5)));
+  let slabT1_95 = refract(vec3f(0.0, 0.0, 1.0), front_14, (1.0 / slabIor_96));
+  let slabT2_94 = refract(slabT1_95, back_35, slabIor_96);
+  let slabExit_93 = select(slabT2_94, vec3f(0.0, 0.0, 1.0), (dot(slabT2_94, slabT2_94) < 0.000001));
+  let studioUp_92 = (-(slabExit_93.y));
+  let studioSpread_97 = (1.0 + ((envBlur_30 * envBlur_30) * 30.0));
+  let slabPath_99 = (thickness_21 / max(slabT1_95.z, 0.25));
+  let slabLand_98 = ((slabT1_95.xy * slabPath_99) + (slabT2_94.xy * (uniforms.n_pg.backdrop / max(slabT2_94.z, 0.2))));
+  let slabSq_100 = smoothstep(0.12, 0.5, slabT2_94.z);
+  let body_101 = beerLambert(slabPath_99, absorb_47);
+  let slabF0_103 = ((slabIor_96 - 1.0) / (slabIor_96 + 1.0));
+  let slabEsc_102 = select((1.0 - ((slabF0_103 * slabF0_103) + ((1.0 - (slabF0_103 * slabF0_103)) * pow((1.0 - abs(dot(slabT2_94, back_35))), 5.0)))), 0.0, (dot(slabT2_94, slabT2_94) < 0.000001));
+  let slabR1_107 = reflect(slabT1_95, back_35);
+  let slabOut_106 = refract(slabR1_107, (-(front_14)), slabIor_96);
+  let slabBounce_105 = normalize(select(slabOut_106, ((slabR1_107 - (front_14 * dot(slabR1_107, front_14))) + vec3f(0.0, 0.0, -0.0001)), (dot(slabOut_106, slabOut_106) < 0.000001)));
+  let studioUp_104 = (-(slabBounce_105.y));
+  let studioSpread_108 = (1.0 + (((envBlur_30 * 0.5) * (envBlur_30 * 0.5)) * 30.0));
+  let studioFacing_112 = dot(slabBounce_105, studioP0_53);
+  let studioQ_111 = (vec2f(dot(slabBounce_105, studioT0_54), dot(slabBounce_105, studioB0_57)) / max(studioFacing_112, 0.05));
+  let studioD_110 = (abs(studioQ_111) - vec2f(0.55, 0.3));
+  let studioEdge_109 = ((length(max(studioD_110, vec2f(0.0, 0.0))) + min(max(studioD_110.x, studioD_110.y), 0.0)) - 0.08);
+  let studioFeather_113 = (0.02 + (envBlur_30 * 0.5));
+  let studioFacing_117 = dot(slabBounce_105, studioP1_58);
+  let studioQ_116 = (vec2f(dot(slabBounce_105, studioT1_59), dot(slabBounce_105, studioB1_62)) / max(studioFacing_117, 0.05));
+  let studioD_115 = (abs(studioQ_116) - vec2f(0.055, 0.9));
+  let studioEdge_114 = ((length(max(studioD_115, vec2f(0.0, 0.0))) + min(max(studioD_115.x, studioD_115.y), 0.0)) - 0.0);
+  let studioFeather_118 = (0.015 + (envBlur_30 * 0.5));
+  let studioFacing_122 = dot(slabBounce_105, studioP2_63);
+  let studioQ_121 = (vec2f(dot(slabBounce_105, studioT2_64), dot(slabBounce_105, studioB2_67)) / max(studioFacing_122, 0.05));
+  let studioD_120 = (abs(studioQ_121) - vec2f(0.04, 0.9));
+  let studioEdge_119 = ((length(max(studioD_120, vec2f(0.0, 0.0))) + min(max(studioD_120.x, studioD_120.y), 0.0)) - 0.0);
+  let studioFeather_123 = (0.015 + (envBlur_30 * 0.5));
+  let studioFacing_127 = dot(slabBounce_105, studioP3_68);
+  let studioQ_126 = (vec2f(dot(slabBounce_105, studioT3_69), dot(slabBounce_105, studioB3_72)) / max(studioFacing_127, 0.05));
+  let studioD_125 = (abs(studioQ_126) - vec2f(1.05, 0.04));
+  let studioEdge_124 = ((length(max(studioD_125, vec2f(0.0, 0.0))) + min(max(studioD_125.x, studioD_125.y), 0.0)) - 0.0);
+  let studioFeather_128 = (0.015 + (envBlur_30 * 0.5));
+  spectrum_light_84 += (bandW_87 * (((mix(mix((mix(studioFloor_50, studioCeiling_51, smoothstep((-0.5 - envBlur_30), (0.8 + envBlur_30), studioUp_92)) + ((studioHorizon_52 / sqrt(studioSpread_97)) * exp((((studioUp_92 * studioUp_92) * -30.0) / studioSpread_97)))), wall_0, smoothstep((0.1 - envBlur_30), (0.45 + envBlur_30), slabExit_93.z)), (unpremultiplyAlpha(textureSampleLevel(rtt_0, linearClamp, ((uv + vec2f(((slabLand_98.x * uniforms.n_pg.scale) / aspect_27), (slabLand_98.y * uniforms.n_pg.scale))) + ((lookupStepX_23 * ((fract((spotJitter_32 + (vec2f(0.7548777, 0.5698403) * f32(sample_86)))) - vec2f(0.5, 0.5))).x) + (lookupStepY_29 * ((fract((spotJitter_32 + (vec2f(0.7548777, 0.5698403) * f32(sample_86)))) - vec2f(0.5, 0.5))).y))), 0.0))).rgb, slabSq_100) * body_101) * slabEsc_102) + (((((mix((mix(studioFloor_50, studioCeiling_51, smoothstep((-0.5 - (envBlur_30 * 0.5)), (0.8 + (envBlur_30 * 0.5)), studioUp_104)) + ((studioHorizon_52 / sqrt(studioSpread_108)) * exp((((studioUp_104 * studioUp_104) * -30.0) / studioSpread_108)))), wall_0, smoothstep((0.1 - (envBlur_30 * 0.5)), (0.45 + (envBlur_30 * 0.5)), slabBounce_105.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_109, 0.0), (1.0 - smoothstep((-(studioFeather_113)), studioFeather_113, studioEdge_109)), (studioFeather_113 > 0.0)) * step(0.0, studioFacing_112)) * (1.0 + (exp((dot(studioQ_111, studioQ_111) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_114, 0.0), (1.0 - smoothstep((-(studioFeather_118)), studioFeather_118, studioEdge_114)), (studioFeather_118 > 0.0)) * step(0.0, studioFacing_117)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_119, 0.0), (1.0 - smoothstep((-(studioFeather_123)), studioFeather_123, studioEdge_119)), (studioFeather_123 > 0.0)) * step(0.0, studioFacing_122)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_49 * (((select(step(studioEdge_124, 0.0), (1.0 - smoothstep((-(studioFeather_128)), studioFeather_128, studioEdge_124)), (studioFeather_128 > 0.0)) * step(0.0, studioFacing_127)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * ((1.0 - slabEsc_102) * ((body_101 * body_101) * uniforms.n_pg.innerFire)))));
+  spectrum_weight_85 += bandW_87;
+}
+  let f0_130 = (((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)) * ((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)));
+  let facing_131 = clamp((-(front_14.z)), 0.0, 1.0);
+  let fresnel_129 = (f0_130 + (pow((1.0 - facing_131), 5.0) * (1.0 - f0_130)));
+  let studioUp_132 = (-(mirror_20.y));
+  let studioSpread_133 = (1.0 + ((envBlur_30 * envBlur_30) * 30.0));
+  let studioFacing_137 = dot(mirror_20, studioP0_53);
+  let studioQ_136 = (vec2f(dot(mirror_20, studioT0_54), dot(mirror_20, studioB0_57)) / max(studioFacing_137, 0.05));
+  let studioD_135 = (abs(studioQ_136) - vec2f(0.55, 0.3));
+  let studioEdge_134 = ((length(max(studioD_135, vec2f(0.0, 0.0))) + min(max(studioD_135.x, studioD_135.y), 0.0)) - 0.08);
+  let studioFeather_138 = (0.02 + envBlur_30);
+  let studioFacing_142 = dot(mirror_20, studioP1_58);
+  let studioQ_141 = (vec2f(dot(mirror_20, studioT1_59), dot(mirror_20, studioB1_62)) / max(studioFacing_142, 0.05));
+  let studioD_140 = (abs(studioQ_141) - vec2f(0.055, 0.9));
+  let studioEdge_139 = ((length(max(studioD_140, vec2f(0.0, 0.0))) + min(max(studioD_140.x, studioD_140.y), 0.0)) - 0.0);
+  let studioFeather_143 = (0.015 + envBlur_30);
+  let studioFacing_147 = dot(mirror_20, studioP2_63);
+  let studioQ_146 = (vec2f(dot(mirror_20, studioT2_64), dot(mirror_20, studioB2_67)) / max(studioFacing_147, 0.05));
+  let studioD_145 = (abs(studioQ_146) - vec2f(0.04, 0.9));
+  let studioEdge_144 = ((length(max(studioD_145, vec2f(0.0, 0.0))) + min(max(studioD_145.x, studioD_145.y), 0.0)) - 0.0);
+  let studioFeather_148 = (0.015 + envBlur_30);
+  let studioFacing_152 = dot(mirror_20, studioP3_68);
+  let studioQ_151 = (vec2f(dot(mirror_20, studioT3_69), dot(mirror_20, studioB3_72)) / max(studioFacing_152, 0.05));
+  let studioD_150 = (abs(studioQ_151) - vec2f(1.05, 0.04));
+  let studioEdge_149 = ((length(max(studioD_150, vec2f(0.0, 0.0))) + min(max(studioD_150.x, studioD_150.y), 0.0)) - 0.0);
+  let studioFeather_153 = (0.015 + envBlur_30);
+  prismatic_2 = vec4f((((spectrum_light_84 / max(spectrum_weight_85, vec3f(0.0001))) * (1.0 - fresnel_129)) + ((((((mix((mix(studioFloor_50, studioCeiling_51, smoothstep((-0.5 - envBlur_30), (0.8 + envBlur_30), studioUp_132)) + ((studioHorizon_52 / sqrt(studioSpread_133)) * exp((((studioUp_132 * studioUp_132) * -30.0) / studioSpread_133)))), wall_0, smoothstep((0.1 - envBlur_30), (0.45 + envBlur_30), mirror_20.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_134, 0.0), (1.0 - smoothstep((-(studioFeather_138)), studioFeather_138, studioEdge_134)), (studioFeather_138 > 0.0)) * step(0.0, studioFacing_137)) * (1.0 + (exp((dot(studioQ_136, studioQ_136) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_139, 0.0), (1.0 - smoothstep((-(studioFeather_143)), studioFeather_143, studioEdge_139)), (studioFeather_143 > 0.0)) * step(0.0, studioFacing_142)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_144, 0.0), (1.0 - smoothstep((-(studioFeather_148)), studioFeather_148, studioEdge_144)), (studioFeather_148 > 0.0)) * step(0.0, studioFacing_147)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_49 * (((select(step(studioEdge_149, 0.0), (1.0 - smoothstep((-(studioFeather_153)), studioFeather_153, studioEdge_149)), (studioFeather_153 > 0.0)) * step(0.0, studioFacing_152)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * fresnel_129) * mix(vec3f(1.0), ((0.5 - (cos((vec3f(0.0015384615384615385, 0.001851851851851852, 0.0022222222222222222) * (((300.0 + ((0.5 + (sin((((slabHalf_22 * 18.0) + (placement_9.x * 4.0)) + ((uniforms.n_pg._animTime * 0.5) - (placement_9.y * 3.0)))) * 0.5)) * 220.0)) * sqrt(max((1.0 - ((1.0 - (facing_131 * facing_131)) / 1.7689000000000001)), 0.0))) * 16.713272898000003))) * 0.5)) * 2.0), uniforms.n_pg.coating))), 1.0);
+}
+  let softPx_155 = max(((uniforms.n_pg.edgeSoftness * 0.04) / pxShape_13), 0.75);
+  let coverage_154 = (1.0 - smoothstep((-(softPx_155)), 0.75, edgePx_3));
+  var composed_156 = vec4f(mix(wall_0, prismatic_2.rgb, coverage_154), mix(child_1.a, 1.0, coverage_154));
+  return vec4f(linearToSrgb(tone_linear(composed_156.rgb)), composed_156.a);
+}"
+`;
+
+exports[`PrismaticGlass (c) caustics on — the cast shadow and caustic > adds the four cast taps and the shadow/light terms > final-pass-caustics 1`] = `
+"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
+  let centerX = center.x;
+  let centerY = (1f - center.y);
+  let dxAc = ((uv.x - centerX) * aspect);
+  let dy = (uv.y - centerY);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dxAc * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dxAc * sinR));
+  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  color: vec4f,
+  _opacity: f32,
+}
+
+struct struct_2 {
+  center: vec2f,
+  scale: f32,
+  rotation: f32,
+  refraction: f32,
+  dispersion: f32,
+  backdrop: f32,
+  bevel: f32,
+  edgeSoftness: f32,
+  tintColor: vec4f,
+  absorption: f32,
+  reflections: f32,
+  innerFire: f32,
+  coating: f32,
+  keyColor: vec4f,
+  rimColor: vec4f,
+  lightAngle: f32,
+  caustics: f32,
+  speed: f32,
+  _opacity: f32,
+  _animTime: f32,
+  _vfOriginX: f32,
+  _vfOriginY: f32,
+  _vfSpanX: f32,
+  _vfSpanY: f32,
+  _vfActiveRes: f32,
+  _vfRBound: f32,
+  _saRadius: f32,
+  _saSides: f32,
+  _saRounding: f32,
+  _saInnerRatio: f32,
+  _saRotation: f32,
+  _saHeight: f32,
+  _saOffset: f32,
+  _saAperture: f32,
+}
+
+struct struct_3 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_bg: struct_1,
+  n_pg: struct_2,
+  _sys: struct_3,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn circleSdf(dx: f32, dy: f32, radius: f32) -> f32 {
+  return (sqrt(((dx * dx) + (dy * dy))) - radius);
+}
+
+fn analyticSdf_sphere3D(uv: vec2f, r: f32, n: f32, round_1: f32, inner: f32, rot: f32, h: f32, off: f32, ap: f32) -> vec4f {
+  let dx = (uv.x - 0.5f);
+  let dy = (uv.y - 0.5f);
+  let rotRad = (rot * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dx * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dx * sinR));
+  var dist = 0f;
+  dist = circleSdf(rdx, rdy, r);
+  return vec4f(dist, 0f, 0f, 1f);
+}
+
+fn beerLambert(thickness: f32, absorb: vec3f) -> vec3f {
+  return vec3f(exp(((thickness * absorb.x) * -1f)), exp(((thickness * absorb.y) * -1f)), exp(((thickness * absorb.z) * -1f)));
+}
+
+fn linearToSrgb(color: vec3f) -> vec3f {
+  let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
+  let b = (color * 12.92f);
+  let factor = (color <= vec3f(0.0031308000907301903));
+  return select(a, b, factor);
+}
+
+fn tone_linear(color: vec3f) -> vec3f {
+  return vec3f(color.x, color.y, color.z);
+}
+
+struct final_Input {
+  @location(0) uv: vec2f,
+}
+
+@fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
+  var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
+  let child_1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv));
+  let sdfUV_7 = sdfSpaceUV(uniforms.n_pg.center, uniforms.n_pg.scale, uniforms.n_pg.rotation, uv, uniforms._sys.aspect);
+  let placement_6 = sdfUV_7;
+  let keyDir_10 = vec2f(cos(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)), sin(((uniforms.n_pg.lightAngle + (sin((uniforms.n_pg._animTime * 0.25)) * 17.0)) * 0.017453292519943295)));
+  let key_9 = normalize(vec3f((keyDir_10.x * 0.7), (keyDir_10.y * 0.7), -0.72));
+  let placeRot_11 = vec2f(cos((uniforms.n_pg.rotation * 0.017453292519943295)), sin((uniforms.n_pg.rotation * 0.017453292519943295)));
+  let castOffset_8 = vec2f((((((-(key_9.xy)) * ((uniforms.n_pg.backdrop + 0.12) / (-(key_9.z))))).x * placeRot_11.x) - ((((-(key_9.xy)) * ((uniforms.n_pg.backdrop + 0.12) / (-(key_9.z))))).y * (-(placeRot_11.y)))), (((((-(key_9.xy)) * ((uniforms.n_pg.backdrop + 0.12) / (-(key_9.z))))).x * (-(placeRot_11.y))) + ((((-(key_9.xy)) * ((uniforms.n_pg.backdrop + 0.12) / (-(key_9.z))))).y * placeRot_11.x)));
+  let castRel_5 = ((placement_6 - castOffset_8) - vec2f(0.5, 0.5));
+  let castReach_13 = length(castOffset_8);
+  let castDir_12 = select(vec2f(1.0, 0.0), (castOffset_8 / castReach_13), (castReach_13 > 0.0));
+  let castQ_4 = (castRel_5 - (castDir_12 * (dot(castRel_5, castDir_12) * (1.0 - (-(key_9.z))))));
+  let castIn_3 = (-((analyticSdf_sphere3D((vec2f(0.5, 0.5) + castQ_4), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x));
+  let castShadow_2 = (smoothstep(-0.04, 0.04, castIn_3) * (0.28 + ((1.0 - smoothstep(0.0, 0.17, castIn_3)) * 0.42)));
+  let castFs_17 = (vec3f(mix(1.0, 0.17, clamp(((uniforms.n_pg.refraction - 1.0) * 1.4), 0.0, 0.9))) * (vec3f(1.0) + (vec3f(0.35, 0.0, -0.35) * (uniforms.n_pg.dispersion * 0.6))));
+  let castDepth_16 = (-(vec3f((analyticSdf_sphere3D((vec2f(0.5, 0.5) + (castQ_4 / castFs_17.x)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x, (analyticSdf_sphere3D((vec2f(0.5, 0.5) + (castQ_4 / castFs_17.y)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x, (analyticSdf_sphere3D((vec2f(0.5, 0.5) + (castQ_4 / castFs_17.z)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x)));
+  let castCore_15 = smoothstep(vec3f(-0.025), vec3f(0.24), castDepth_16);
+  let castLight_14 = ((((castCore_15 * castCore_15) * castCore_15) * 0.09) / (castFs_17 * castFs_17));
+  let wall_0 = ((child_1.rgb * (1.0 - (castShadow_2 * min(uniforms.n_pg.caustics, 1.0)))) + ((uniforms.n_pg.keyColor.rgb * castLight_14) * uniforms.n_pg.caustics));
+  let s0_21 = analyticSdf_sphere3D(sdfUV_7, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture);
+  let field_20 = s0_21.x;
+  let slopeFd0_24 = (analyticSdf_sphere3D(placement_6, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeFdX_23 = (((analyticSdf_sphere3D((placement_6 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_24) / 0.002);
+  let slopeFdY_25 = (((analyticSdf_sphere3D((placement_6 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeFd0_24) / 0.002);
+  let slope_22 = vec2f((((vec2f(slopeFdX_23, slopeFdY_25)).x * placeRot_11.x) - ((vec2f(slopeFdX_23, slopeFdY_25)).y * placeRot_11.y)), (((vec2f(slopeFdX_23, slopeFdY_25)).x * placeRot_11.y) + ((vec2f(slopeFdX_23, slopeFdY_25)).y * placeRot_11.x)));
+  let pxShape_26 = (1.0 / (uniforms.n_pg.scale * uniforms._sys.viewportSize.y));
+  let edgePx_19 = (field_20 / max((length(slope_22) * pxShape_26), 1e-7));
+  let innerSlope_29 = ((-(slope_22)) * min(1.0, (6.0 / max(length((-(slope_22))), 0.00001))));
+  let rimward_30 = normalize(((-(slope_22)) + vec2f(0.000001, 0.0)));
+  let thicknessSlope_28 = mix(innerSlope_29, (rimward_30 * 6.0), smoothstep(-3.0, 0.0, edgePx_19));
+  let front_27 = normalize(vec3f(((vec2f(0.0, 0.0)).x - thicknessSlope_28.x), ((vec2f(0.0, 0.0)).y - thicknessSlope_28.y), -1.0));
+  let mirror_31 = reflect(vec3f(0.0, 0.0, 1.0), front_27);
+  let half_33 = max((-(field_20)), 0.0);
+  let thickness_32 = (half_33 * 2.0);
+  let inward_37 = refract(vec3f(0.0, 0.0, 1.0), front_27, (1.0 / uniforms.n_pg.refraction));
+  let frontTravel_36 = (inward_37.xy * (thickness_32 / max(inward_37.z, 0.25)));
+  let aspect_38 = (uniforms._sys.viewportSize.x / uniforms._sys.viewportSize.y);
+  let lookupFront_35 = (uv + vec2f(((frontTravel_36.x * uniforms.n_pg.scale) / aspect_38), (frontTravel_36.y * uniforms.n_pg.scale)));
+  let maxStep_39 = (4.0 / uniforms._sys.viewportSize.y);
+  let lookupStepX_34 = ((dpdxFine(lookupFront_35) * min(1.0, (maxStep_39 / max(length(dpdxFine(lookupFront_35)), 1e-7)))) * 2.0);
+  let lookupStepY_40 = ((dpdyFine(lookupFront_35) * min(1.0, (maxStep_39 / max(length(dpdyFine(lookupFront_35)), 1e-7)))) * 2.0);
+  let envBlur_41 = min(length(fwidthFine(mirror_31)), 1.5);
+  let steady_42 = smoothstep(1.5, 4.0, length(thicknessSlope_28));
+  let spotJitter_43 = mix(vec2f(fract(((52.9829189 * fract((((((uv * uniforms._sys.viewportSize)).yx).x * 0.06711056) + ((((uv * uniforms._sys.viewportSize)).yx).y * 0.00583715)))) + (0.0 * 0.61803398875))), fract(((52.9829189 * fract(((((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).x * 0.06711056) + (((((uv * uniforms._sys.viewportSize)).yx + vec2f(5.3, 11.9))).y * 0.00583715)))) + (0.0 * 0.61803398875)))), vec2f(0.5, 0.5), steady_42);
+  var prismatic_18 = vec4f(0.0, 0.0, 0.0, 0.0);
+  if ((edgePx_19 < 1.75)) {
+  let exitAt_48 = (placement_6 + vec2f(((frontTravel_36.x * placeRot_11.x) - (frontTravel_36.y * (-(placeRot_11.y)))), ((frontTravel_36.x * (-(placeRot_11.y))) + (frontTravel_36.y * placeRot_11.x))));
+  let slopeExitFd0_49 = (analyticSdf_sphere3D(exitAt_48, uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x;
+  let slopeExitFdX_47 = (((analyticSdf_sphere3D((exitAt_48 + vec2f(0.002, 0.0)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_49) / 0.002);
+  let slopeExitFdY_50 = (((analyticSdf_sphere3D((exitAt_48 + vec2f(0.0, 0.002)), uniforms.n_pg._saRadius, uniforms.n_pg._saSides, uniforms.n_pg._saRounding, uniforms.n_pg._saInnerRatio, uniforms.n_pg._saRotation, uniforms.n_pg._saHeight, uniforms.n_pg._saOffset, uniforms.n_pg._saAperture)).x - slopeExitFd0_49) / 0.002);
+  let slopeExit_46 = vec2f((((vec2f(slopeExitFdX_47, slopeExitFdY_50)).x * placeRot_11.x) - ((vec2f(slopeExitFdX_47, slopeExitFdY_50)).y * placeRot_11.y)), (((vec2f(slopeExitFdX_47, slopeExitFdY_50)).x * placeRot_11.y) + ((vec2f(slopeExitFdX_47, slopeExitFdY_50)).y * placeRot_11.x)));
+  let exitSlope_45 = ((-(slopeExit_46)) * min(1.0, (6.0 / max(length((-(slopeExit_46))), 0.00001))));
+  let back_44 = normalize(vec3f(((vec2f(0.0, 0.0)).x + exitSlope_45.x), ((vec2f(0.0, 0.0)).y + exitSlope_45.y), -1.0));
+  let absorb_51 = ((vec3f(1.0) - uniforms.n_pg.tintColor.rgb) * (uniforms.n_pg.absorption * 3.0));
+  let spread_52 = (uniforms.n_pg.dispersion * 0.22);
+  let topRGB_53 = mix(uniforms.n_pg.keyColor.rgb, uniforms.n_pg.rimColor.rgb, 0.5);
+  let studioFloor_54 = vec3f(0.008);
+  let studioCeiling_55 = (((uniforms.n_pg.keyColor.rgb * 0.14) + vec3f(0.01)) * uniforms.n_pg.reflections);
+  let studioHorizon_56 = (topRGB_53 * (uniforms.n_pg.reflections * 0.09));
+  let studioP0_57 = key_9;
+  let studioPP0_59 = dot(studioP0_57, studioP0_57);
+  let studioLevel0_60 = vec3f(studioP0_57.z, 0.0, (-(studioP0_57.x)));
+  let studioT0_58 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP0_57 * (studioP0_57.x / studioPP0_59))), studioLevel0_60, (dot(studioLevel0_60, studioLevel0_60) > (studioPP0_59 * 1e-8))));
+  let studioB0_61 = cross(studioP0_57, studioT0_58);
+  let studioP1_62 = normalize(vec3f((keyDir_10.x * -0.8), -0.15, -0.58));
+  let studioPP1_64 = dot(studioP1_62, studioP1_62);
+  let studioLevel1_65 = vec3f(studioP1_62.z, 0.0, (-(studioP1_62.x)));
+  let studioT1_63 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP1_62 * (studioP1_62.x / studioPP1_64))), studioLevel1_65, (dot(studioLevel1_65, studioLevel1_65) > (studioPP1_64 * 1e-8))));
+  let studioB1_66 = cross(studioP1_62, studioT1_63);
+  let studioP2_67 = normalize(vec3f((keyDir_10.x * 0.9), 0.1, -0.42));
+  let studioPP2_69 = dot(studioP2_67, studioP2_67);
+  let studioLevel2_70 = vec3f(studioP2_67.z, 0.0, (-(studioP2_67.x)));
+  let studioT2_68 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP2_67 * (studioP2_67.x / studioPP2_69))), studioLevel2_70, (dot(studioLevel2_70, studioLevel2_70) > (studioPP2_69 * 1e-8))));
+  let studioB2_71 = cross(studioP2_67, studioT2_68);
+  let studioP3_72 = vec3f(0.0, -0.848, -0.53);
+  let studioPP3_74 = dot(studioP3_72, studioP3_72);
+  let studioLevel3_75 = vec3f(studioP3_72.z, 0.0, (-(studioP3_72.x)));
+  let studioT3_73 = normalize(select((vec3f(1.0, 0.0, 0.0) - (studioP3_72 * (studioP3_72.x / studioPP3_74))), studioLevel3_75, (dot(studioLevel3_75, studioLevel3_75) > (studioPP3_74 * 1e-8))));
+  let studioB3_76 = cross(studioP3_72, studioT3_73);
+  let violetEndIor_80 = (uniforms.n_pg.refraction + (spread_52 * 0.5));
+  let violetEndT1_79 = refract(vec3f(0.0, 0.0, 1.0), front_27, (1.0 / violetEndIor_80));
+  let violetEndPath_81 = (thickness_32 / max(violetEndT1_79.z, 0.25));
+  let violetEndT2_82 = refract(violetEndT1_79, back_44, violetEndIor_80);
+  let violetEndLand_78 = ((violetEndT1_79.xy * violetEndPath_81) + (violetEndT2_82.xy * (uniforms.n_pg.backdrop / max(violetEndT2_82.z, 0.2))));
+  let redEndIor_85 = (uniforms.n_pg.refraction + (spread_52 * -0.5));
+  let redEndT1_84 = refract(vec3f(0.0, 0.0, 1.0), front_27, (1.0 / redEndIor_85));
+  let redEndPath_86 = (thickness_32 / max(redEndT1_84.z, 0.25));
+  let redEndT2_87 = refract(redEndT1_84, back_44, redEndIor_85);
+  let redEndLand_83 = ((redEndT1_84.xy * redEndPath_86) + (redEndT2_87.xy * (uniforms.n_pg.backdrop / max(redEndT2_87.z, 0.2))));
+  let jitter_77 = mix(fract(((52.9829189 * fract(((((uv * uniforms._sys.viewportSize)).x * 0.06711056) + (((uv * uniforms._sys.viewportSize)).y * 0.00583715)))) + (0.0 * 0.61803398875))), 0.5, max(steady_42, smoothstep(1.5, 6.0, length((vec2f(((((violetEndLand_78 - redEndLand_83)).x * uniforms.n_pg.scale) / aspect_38), (((violetEndLand_78 - redEndLand_83)).y * uniforms.n_pg.scale)) * uniforms._sys.viewportSize)))));
+  var spectrum_light_88 = vec3f(0.0);
+  var spectrum_weight_89 = vec3f(0.0);
+  for (var sample_90 = 0u; sample_90 < 8u; sample_90++) {
+  let bandT_93 = ((f32(sample_90) + jitter_77) / 8.0);
+  let spectralR_92 = cos(clamp(((bandT_93 - 0.12) * 3.6), -1.5707963, 1.5707963));
+  let spectralG_94 = cos(clamp(((bandT_93 - 0.47) * 4.4), -1.5707963, 1.5707963));
+  let spectralB_95 = cos(clamp(((bandT_93 - 0.83) * 3.8), -1.5707963, 1.5707963));
+  let bandW_91 = vec3f((spectralR_92 * spectralR_92), (spectralG_94 * spectralG_94), (spectralB_95 * spectralB_95));
+  let slabIor_100 = (uniforms.n_pg.refraction + (spread_52 * (bandT_93 - 0.5)));
+  let slabT1_99 = refract(vec3f(0.0, 0.0, 1.0), front_27, (1.0 / slabIor_100));
+  let slabT2_98 = refract(slabT1_99, back_44, slabIor_100);
+  let slabExit_97 = select(slabT2_98, vec3f(0.0, 0.0, 1.0), (dot(slabT2_98, slabT2_98) < 0.000001));
+  let studioUp_96 = (-(slabExit_97.y));
+  let studioSpread_101 = (1.0 + ((envBlur_41 * envBlur_41) * 30.0));
+  let slabPath_103 = (thickness_32 / max(slabT1_99.z, 0.25));
+  let slabLand_102 = ((slabT1_99.xy * slabPath_103) + (slabT2_98.xy * (uniforms.n_pg.backdrop / max(slabT2_98.z, 0.2))));
+  let slabSq_104 = smoothstep(0.12, 0.5, slabT2_98.z);
+  let body_105 = beerLambert(slabPath_103, absorb_51);
+  let slabF0_107 = ((slabIor_100 - 1.0) / (slabIor_100 + 1.0));
+  let slabEsc_106 = select((1.0 - ((slabF0_107 * slabF0_107) + ((1.0 - (slabF0_107 * slabF0_107)) * pow((1.0 - abs(dot(slabT2_98, back_44))), 5.0)))), 0.0, (dot(slabT2_98, slabT2_98) < 0.000001));
+  let slabR1_111 = reflect(slabT1_99, back_44);
+  let slabOut_110 = refract(slabR1_111, (-(front_27)), slabIor_100);
+  let slabBounce_109 = normalize(select(slabOut_110, ((slabR1_111 - (front_27 * dot(slabR1_111, front_27))) + vec3f(0.0, 0.0, -0.0001)), (dot(slabOut_110, slabOut_110) < 0.000001)));
+  let studioUp_108 = (-(slabBounce_109.y));
+  let studioSpread_112 = (1.0 + (((envBlur_41 * 0.5) * (envBlur_41 * 0.5)) * 30.0));
+  let studioFacing_116 = dot(slabBounce_109, studioP0_57);
+  let studioQ_115 = (vec2f(dot(slabBounce_109, studioT0_58), dot(slabBounce_109, studioB0_61)) / max(studioFacing_116, 0.05));
+  let studioD_114 = (abs(studioQ_115) - vec2f(0.55, 0.3));
+  let studioEdge_113 = ((length(max(studioD_114, vec2f(0.0, 0.0))) + min(max(studioD_114.x, studioD_114.y), 0.0)) - 0.08);
+  let studioFeather_117 = (0.02 + (envBlur_41 * 0.5));
+  let studioFacing_121 = dot(slabBounce_109, studioP1_62);
+  let studioQ_120 = (vec2f(dot(slabBounce_109, studioT1_63), dot(slabBounce_109, studioB1_66)) / max(studioFacing_121, 0.05));
+  let studioD_119 = (abs(studioQ_120) - vec2f(0.055, 0.9));
+  let studioEdge_118 = ((length(max(studioD_119, vec2f(0.0, 0.0))) + min(max(studioD_119.x, studioD_119.y), 0.0)) - 0.0);
+  let studioFeather_122 = (0.015 + (envBlur_41 * 0.5));
+  let studioFacing_126 = dot(slabBounce_109, studioP2_67);
+  let studioQ_125 = (vec2f(dot(slabBounce_109, studioT2_68), dot(slabBounce_109, studioB2_71)) / max(studioFacing_126, 0.05));
+  let studioD_124 = (abs(studioQ_125) - vec2f(0.04, 0.9));
+  let studioEdge_123 = ((length(max(studioD_124, vec2f(0.0, 0.0))) + min(max(studioD_124.x, studioD_124.y), 0.0)) - 0.0);
+  let studioFeather_127 = (0.015 + (envBlur_41 * 0.5));
+  let studioFacing_131 = dot(slabBounce_109, studioP3_72);
+  let studioQ_130 = (vec2f(dot(slabBounce_109, studioT3_73), dot(slabBounce_109, studioB3_76)) / max(studioFacing_131, 0.05));
+  let studioD_129 = (abs(studioQ_130) - vec2f(1.05, 0.04));
+  let studioEdge_128 = ((length(max(studioD_129, vec2f(0.0, 0.0))) + min(max(studioD_129.x, studioD_129.y), 0.0)) - 0.0);
+  let studioFeather_132 = (0.015 + (envBlur_41 * 0.5));
+  spectrum_light_88 += (bandW_91 * (((mix(mix((mix(studioFloor_54, studioCeiling_55, smoothstep((-0.5 - envBlur_41), (0.8 + envBlur_41), studioUp_96)) + ((studioHorizon_56 / sqrt(studioSpread_101)) * exp((((studioUp_96 * studioUp_96) * -30.0) / studioSpread_101)))), wall_0, smoothstep((0.1 - envBlur_41), (0.45 + envBlur_41), slabExit_97.z)), (unpremultiplyAlpha(textureSampleLevel(rtt_0, linearClamp, ((uv + vec2f(((slabLand_102.x * uniforms.n_pg.scale) / aspect_38), (slabLand_102.y * uniforms.n_pg.scale))) + ((lookupStepX_34 * ((fract((spotJitter_43 + (vec2f(0.7548777, 0.5698403) * f32(sample_90)))) - vec2f(0.5, 0.5))).x) + (lookupStepY_40 * ((fract((spotJitter_43 + (vec2f(0.7548777, 0.5698403) * f32(sample_90)))) - vec2f(0.5, 0.5))).y))), 0.0))).rgb, slabSq_104) * body_105) * slabEsc_106) + (((((mix((mix(studioFloor_54, studioCeiling_55, smoothstep((-0.5 - (envBlur_41 * 0.5)), (0.8 + (envBlur_41 * 0.5)), studioUp_108)) + ((studioHorizon_56 / sqrt(studioSpread_112)) * exp((((studioUp_108 * studioUp_108) * -30.0) / studioSpread_112)))), wall_0, smoothstep((0.1 - (envBlur_41 * 0.5)), (0.45 + (envBlur_41 * 0.5)), slabBounce_109.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_113, 0.0), (1.0 - smoothstep((-(studioFeather_117)), studioFeather_117, studioEdge_113)), (studioFeather_117 > 0.0)) * step(0.0, studioFacing_116)) * (1.0 + (exp((dot(studioQ_115, studioQ_115) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_118, 0.0), (1.0 - smoothstep((-(studioFeather_122)), studioFeather_122, studioEdge_118)), (studioFeather_122 > 0.0)) * step(0.0, studioFacing_121)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_123, 0.0), (1.0 - smoothstep((-(studioFeather_127)), studioFeather_127, studioEdge_123)), (studioFeather_127 > 0.0)) * step(0.0, studioFacing_126)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_53 * (((select(step(studioEdge_128, 0.0), (1.0 - smoothstep((-(studioFeather_132)), studioFeather_132, studioEdge_128)), (studioFeather_132 > 0.0)) * step(0.0, studioFacing_131)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * ((1.0 - slabEsc_106) * ((body_105 * body_105) * uniforms.n_pg.innerFire)))));
+  spectrum_weight_89 += bandW_91;
+}
+  let f0_134 = (((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)) * ((uniforms.n_pg.refraction - 1.0) / (uniforms.n_pg.refraction + 1.0)));
+  let facing_135 = clamp((-(front_27.z)), 0.0, 1.0);
+  let fresnel_133 = (f0_134 + (pow((1.0 - facing_135), 5.0) * (1.0 - f0_134)));
+  let studioUp_136 = (-(mirror_31.y));
+  let studioSpread_137 = (1.0 + ((envBlur_41 * envBlur_41) * 30.0));
+  let studioFacing_141 = dot(mirror_31, studioP0_57);
+  let studioQ_140 = (vec2f(dot(mirror_31, studioT0_58), dot(mirror_31, studioB0_61)) / max(studioFacing_141, 0.05));
+  let studioD_139 = (abs(studioQ_140) - vec2f(0.55, 0.3));
+  let studioEdge_138 = ((length(max(studioD_139, vec2f(0.0, 0.0))) + min(max(studioD_139.x, studioD_139.y), 0.0)) - 0.08);
+  let studioFeather_142 = (0.02 + envBlur_41);
+  let studioFacing_146 = dot(mirror_31, studioP1_62);
+  let studioQ_145 = (vec2f(dot(mirror_31, studioT1_63), dot(mirror_31, studioB1_66)) / max(studioFacing_146, 0.05));
+  let studioD_144 = (abs(studioQ_145) - vec2f(0.055, 0.9));
+  let studioEdge_143 = ((length(max(studioD_144, vec2f(0.0, 0.0))) + min(max(studioD_144.x, studioD_144.y), 0.0)) - 0.0);
+  let studioFeather_147 = (0.015 + envBlur_41);
+  let studioFacing_151 = dot(mirror_31, studioP2_67);
+  let studioQ_150 = (vec2f(dot(mirror_31, studioT2_68), dot(mirror_31, studioB2_71)) / max(studioFacing_151, 0.05));
+  let studioD_149 = (abs(studioQ_150) - vec2f(0.04, 0.9));
+  let studioEdge_148 = ((length(max(studioD_149, vec2f(0.0, 0.0))) + min(max(studioD_149.x, studioD_149.y), 0.0)) - 0.0);
+  let studioFeather_152 = (0.015 + envBlur_41);
+  let studioFacing_156 = dot(mirror_31, studioP3_72);
+  let studioQ_155 = (vec2f(dot(mirror_31, studioT3_73), dot(mirror_31, studioB3_76)) / max(studioFacing_156, 0.05));
+  let studioD_154 = (abs(studioQ_155) - vec2f(1.05, 0.04));
+  let studioEdge_153 = ((length(max(studioD_154, vec2f(0.0, 0.0))) + min(max(studioD_154.x, studioD_154.y), 0.0)) - 0.0);
+  let studioFeather_157 = (0.015 + envBlur_41);
+  prismatic_18 = vec4f((((spectrum_light_88 / max(spectrum_weight_89, vec3f(0.0001))) * (1.0 - fresnel_133)) + ((((((mix((mix(studioFloor_54, studioCeiling_55, smoothstep((-0.5 - envBlur_41), (0.8 + envBlur_41), studioUp_136)) + ((studioHorizon_56 / sqrt(studioSpread_137)) * exp((((studioUp_136 * studioUp_136) * -30.0) / studioSpread_137)))), wall_0, smoothstep((0.1 - envBlur_41), (0.45 + envBlur_41), mirror_31.z)) + (uniforms.n_pg.keyColor.rgb * (((select(step(studioEdge_138, 0.0), (1.0 - smoothstep((-(studioFeather_142)), studioFeather_142, studioEdge_138)), (studioFeather_142 > 0.0)) * step(0.0, studioFacing_141)) * (1.0 + (exp((dot(studioQ_140, studioQ_140) * -6.0)) * 1.4))) * (uniforms.n_pg.reflections * 2.6)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_143, 0.0), (1.0 - smoothstep((-(studioFeather_147)), studioFeather_147, studioEdge_143)), (studioFeather_147 > 0.0)) * step(0.0, studioFacing_146)) * 1.0) * (uniforms.n_pg.reflections * 2.2)))) + (uniforms.n_pg.rimColor.rgb * (((select(step(studioEdge_148, 0.0), (1.0 - smoothstep((-(studioFeather_152)), studioFeather_152, studioEdge_148)), (studioFeather_152 > 0.0)) * step(0.0, studioFacing_151)) * 1.0) * (uniforms.n_pg.reflections * 1.2)))) + (topRGB_53 * (((select(step(studioEdge_153, 0.0), (1.0 - smoothstep((-(studioFeather_157)), studioFeather_157, studioEdge_153)), (studioFeather_157 > 0.0)) * step(0.0, studioFacing_156)) * 1.0) * (uniforms.n_pg.reflections * 1.4)))) * fresnel_133) * mix(vec3f(1.0), ((0.5 - (cos((vec3f(0.0015384615384615385, 0.001851851851851852, 0.0022222222222222222) * (((300.0 + ((0.5 + (sin((((half_33 * 18.0) + (placement_6.x * 4.0)) + ((uniforms.n_pg._animTime * 0.5) - (placement_6.y * 3.0)))) * 0.5)) * 220.0)) * sqrt(max((1.0 - ((1.0 - (facing_135 * facing_135)) / 1.7689000000000001)), 0.0))) * 16.713272898000003))) * 0.5)) * 2.0), uniforms.n_pg.coating))), 1.0);
+}
+  let softPx_159 = max(((uniforms.n_pg.edgeSoftness * 0.04) / pxShape_26), 0.75);
+  let coverage_158 = (1.0 - smoothstep((-(softPx_159)), 0.75, edgePx_19));
+  var composed_160 = vec4f(mix(wall_0, prismatic_18.rgb, coverage_158), mix(child_1.a, 1.0, coverage_158));
+  return vec4f(linearToSrgb(tone_linear(composed_160.rgb)), composed_160.a);
+}"
+`;

@@ -1,4 +1,4 @@
-import {defineStd, p, crosses} from "@coreroot/std"
+import {defineShader, p, crosses} from "@coreroot/std"
 import {progressiveBlur} from "@coreroot/std/effects/blurs"
 
 import {transformAngle} from "@coreroot/utilities/transformations"
@@ -13,7 +13,7 @@ export interface ComponentProps {
     jitter: number
 }
 
-export const componentDefinition = defineStd<ComponentProps>({
+export const componentDefinition = defineShader<ComponentProps>({
     name: "ProgressiveBlur",
     role: 'filter',
     species: 'custom',
@@ -31,7 +31,7 @@ export const componentDefinition = defineStd<ComponentProps>({
         angle: {
             default: 0,
             transform: transformAngle,
-            description: 'Direction of the blur gradient (in degrees)',
+            description: 'Direction the blur grows toward, in degrees: 0 right, 90 down, 180 left, 270 up',
             ui: {type: ['range', 'map'], min: 0, max: 360, step: 1, label: 'Angle', group: 'Effect'}
         },
         center: {

@@ -21,6 +21,11 @@ function getShaderEntries() {
         'utilities/transformations/index': resolve(utilsDir, 'transformations.ts'),
         // The public authoring surface (`shaders/std`): defineShader, wgsl, the vocabulary.
         'std/index': resolve(__dirname, 'src/std/index.ts'),
+        // The WGSL library (`shaders/std/wgsl`): functions a body lists in `inputs` and calls by name.
+        'std/wgsl': resolve(__dirname, 'src/std/library/index.ts'),
+        // The document reader (`shaders/std/document`): parse a component's TypeScript into its IR
+        // without running it. Server/CLI only; never on an app's runtime path.
+        'std/document': resolve(__dirname, 'src/std/document/index.ts'),
     }
     shaderDirs.forEach(dir => {
         const shaderPath = resolve(shaderDir, dir.name, 'index.ts')
@@ -78,7 +83,17 @@ function generateExports() {
             types: './dist/std/index.d.ts',
             import: './dist/std/index.js',
             require: './dist/std/index.js',
-        }
+        },
+        './std/wgsl': {
+            types: './dist/std/library/index.d.ts',
+            import: './dist/std/wgsl.js',
+            require: './dist/std/wgsl.js',
+        },
+        './std/document': {
+            types: './dist/std/document/index.d.ts',
+            import: './dist/std/document.js',
+            require: './dist/std/document.js',
+        },
     }
 
     shaderDirs.forEach(dir => {
@@ -266,11 +281,15 @@ export default defineConfig({
             formats: ['es'],
             fileName: (_format, entryName) => `${entryName}.js`,
         },
-        rollupOptions: {},
         rolldownOptions: {
+            // Vite 8 / Rolldown 1.x merges each shader's module into its entry chunk; keep the
+            // rolldown-vite 7 layout (shared per-shader chunks + thin entry re-exports) instead.
+            experimental: { chunkOptimization: false },
             output: {
                 exports: 'named',
                 format: 'es',
+                // Rolldown 1.x keeps JSDoc in the JS output; rolldown-vite 7 dropped it (types carry the docs).
+                comments: { legal: true, annotation: true, jsdoc: false },
                 entryFileNames: (chunkInfo) => {
                     const path = chunkInfo.name.replace('src/', '');
                     return `${path}.js`;
@@ -298,6 +317,8 @@ export default defineConfig({
         }),
         dts({
             include: ['src'],
+            // vite-plugin-dts 5 no longer reads the WebGPU globals from vite-env.d.ts
+            compilerOptions: { types: ['@webgpu/types', 'node'] },
             beforeWriteFile: (filePath, content) => ({
                 filePath: filePath.replace('/src/', '/'),
                 content,

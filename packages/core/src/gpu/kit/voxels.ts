@@ -46,6 +46,7 @@ import {
     is3dShapeType, isSvg3dShapeType,
     type BakedSdf, type VolumetricFieldLayout, type VolumetricFieldSetup, type ShapeFrameParams,
 } from './sdf3d'
+import {isSvgShape} from '../../utilities/svgShape'
 
 export type VoxelStyle = 'cube' | 'sphere' | 'rounded'
 export type VoxelGridSpace = 'shape' | 'view'
@@ -753,7 +754,7 @@ export function createVoxelFieldComputeNode(
     const extraPad = () => voxel * HALF_DIAGONAL + 0.01
 
     let setup: VolumetricFieldSetup
-    if (shapeSdfUrl) {
+    if (isSvgShape(shapeSdfUrl, cfg)) {
         const getCfg = isSvg3dShapeType(shapeType)
             ? spec.getShapeConfig
             : () => ({
@@ -788,6 +789,7 @@ export function createVoxelFieldComputeNode(
     const compute = createVolumetricFieldCompute(root, setup.layout, kernel, params.onCleanup, {
         paramsUniform: setup.marchParamsBuffer,
         sdfSourceTexture: setup.sdfSourceTexture,
+        svgOutlineBuffers: setup.svgOutlineBuffers,
         extraBindGroups: [voxBindGroup],
     })
     const fieldTexture = params.registerComputeTexture(compute.fieldTexture)
@@ -800,6 +802,7 @@ export function createVoxelFieldComputeNode(
         field: compute.fieldTexture,
         params: setup.marchParamsBuffer.buffer,
         ...(setup.sdfSourceTexture ? {sdfSource: setup.sdfSourceTexture} : {}),
+        ...(setup.svgOutlineBuffers ?? {}),
     } as never)
     const bake = createGuardedCompute(root, (wx: number, iy: number, iz: number) => {
         'use gpu'

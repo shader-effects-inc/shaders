@@ -1,6 +1,7 @@
 // Shared "where am I and what's configured" resolution for install/update.
 import { consola } from 'consola'
 import { defaultOutDir, detectProject, type DetectedProject } from './detect'
+import { defaultPublicDir } from './media'
 import { findConfigFile, readConfig, setConfigField } from './configFile'
 import type { ShadersFramework } from '../config'
 
@@ -10,6 +11,8 @@ export interface ProjectContext {
   framework: ShadersFramework
   project: string | null
   outDir: string
+  /** The site's public folder (shader media is downloaded into its shaders/ folder) */
+  publicDir: string
 }
 
 /** True when a shaders.config exists for the project containing `cwd`. */
@@ -44,5 +47,8 @@ export async function resolveProjectContext(cwd: string): Promise<ProjectContext
     }
   }
 
-  return { detected, configFile, framework, project: config.project, outDir }
+  // Not persisted here: written to the config the first time a shader's media is downloaded
+  const publicDir = config.publicDir ?? defaultPublicDir(detected.framework)
+
+  return { detected, configFile, framework, project: config.project, outDir, publicDir }
 }

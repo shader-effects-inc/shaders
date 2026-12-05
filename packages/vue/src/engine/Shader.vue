@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {onMounted, ref, shallowRef, onBeforeUnmount, provide, inject, watch, computed, useId, toValue, type Ref} from 'vue'
-import {shaderRendererGPU, rootPassthrough, debugWarn} from 'shaders-core'
+import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable} from 'shaders-core'
 import type {GpuFailureReason} from 'shaders-core'
 import {isExternalUser, startTelemetry} from 'shaders-core/telemetry'
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations'
@@ -25,6 +25,9 @@ interface Props {
   // Shared wall-clock time origin (a performance.now() timestamp). Pass the same
   // value to several Shaders so their time-based animations stay in sync.
   timeOrigin?: number | null
+  // Keep the drawing buffer no larger than the browser window (the default). Hosts that
+  // show the canvas through their own zoom and manage resolution pass false.
+  capToViewport?: boolean | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -34,7 +37,8 @@ const props = withDefaults(defineProps<Props>(), {
   toneMapping: 'linear',
   isPreview: false,
   gpu: null,
-  timeOrigin: null
+  timeOrigin: null,
+  capToViewport: null
 })
 
 // A parent may provide one shared device to a whole subtree. An explicit `gpu`
@@ -47,6 +51,11 @@ const resolveGpu = (): SharedGpu | null => props.gpu ?? injectedGpu ?? null
 // A parent may provide one shared time origin to a subtree; an explicit prop wins.
 const injectedTimeOrigin = inject<number | null>('shaderTimeOrigin', null)
 const resolveTimeOrigin = (): number | null => props.timeOrigin ?? injectedTimeOrigin ?? null
+
+// A parent may turn the window-size buffer cap off for a subtree (an infinite canvas that
+// zooms its tiles and sets their resolution itself); an explicit prop wins.
+const injectedCapToViewport = inject<boolean | null>('shaderCapToViewport', null)
+const resolveCapToViewport = (): boolean => props.capToViewport ?? injectedCapToViewport ?? true
 
 // An optional custom IntersectionObserver root. When a parent provides one (e.g.
 // the Projects infinite canvas providing its viewport container), on-screen
@@ -76,24 +85,35 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 // Unique ID for this root component
 const rootId = ref('shader-root-' + useId().replace(/[^a-zA-Z0-9_]/g, ''))
 
-// Get raw renderer instance
-const rendererInstance = shallowRef(shaderRendererGPU())
-
-// Wire up onReady callback to emit event
-rendererInstance.value.setOnReady(() => emit('ready'))
-
 // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
 // renderer has already released everything — a canvas that never drew is transparent — so we
 // latch it here so none of the re-entry points below (visibility observer, colorSpace /
 // toneMapping watchers) try again, and surface it as an event for hosts wanting a fallback.
 const gpuUnavailable = ref<GpuFailureReason | null>(null)
-rendererInstance.value.setOnUnavailable((reason: GpuFailureReason) => {
+const handleUnavailable = (reason: GpuFailureReason) => {
   gpuUnavailable.value = reason
+  // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+  markShaderCanvasUnavailable(canvasRef.value)
   emit('unavailable', reason)
-})
+}
 
 // Reactive signal to trigger child component re-registration
 const rendererResetSignal = ref(0)
+
+// Renderer instance, wrapped with device-loss recovery (shared with every host, see core
+// gpu/recovery.ts): a lost device is cleaned up and re-initialized through the same path a
+// toneMapping change takes, and a layer that keeps crashing the GPU is switched off.
+const rendererInstance = shallowRef(withGpuRecovery(shaderRendererGPU(), {
+  rebuild: () => initializeRenderer().then(() => {
+    keepHostPause()
+    rendererResetSignal.value++
+  }),
+  onGiveUp: handleUnavailable
+}))
+
+// Wire up onReady callback to emit event
+rendererInstance.value.setOnReady(() => emit('ready'))
+rendererInstance.value.setOnUnavailable(handleUnavailable)
 
 // Telemetry collector reference for cleanup
 let telemetryCollector: any = null
@@ -107,12 +127,12 @@ provide('shaderParentId', rootId.value)
 provide('shaderRendererResetSignal', rendererResetSignal)
 
 // Provide all registration and update functions for child components
-provide('shaderNodeRegister', (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domCanvas: HTMLCanvasElement | undefined = undefined) => {
+provide('shaderNodeRegister', (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domElement: HTMLElement | undefined = undefined) => {
   // If fragmentNodeFunc is null, the component is being unmounted, so remove it
   if (fragmentNodeFunc === null) {
     rendererInstance.value.removeNode(id)
   } else {
-    rendererInstance.value.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domCanvas)
+    rendererInstance.value.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domElement)
   }
 })
 
@@ -144,6 +164,7 @@ const initializeRenderer = async () => {
         enablePerformanceTracking: props.enablePerformanceTracking,
         colorSpace: props.colorSpace,
         toneMapping: props.toneMapping,
+        capToViewport: resolveCapToViewport(),
         ...(sharedGpu ? {gpu: sharedGpu} : {}),
         ...(sharedTimeOrigin != null ? {timeOrigin: sharedTimeOrigin} : {})
       })
@@ -171,7 +192,9 @@ const initializeRenderer = async () => {
       shouldSendTelemetry = isExternalUser()
     }
 
-    if (shouldSendTelemetry && !telemetryCollector) {
+    // A poll chain may still be waiting from an earlier initialization (a device-loss
+    // rebuild can land mid-poll); a second chain would orphan the first one's collector.
+    if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
       startTelemetryWhenReady()
     }
   } catch (error) {
@@ -222,6 +245,14 @@ let visibilityObserver: IntersectionObserver | null = null
 // without the visibility observer fighting them.
 let externallyPaused = false
 
+// initialize() starts the frame loop; a re-initialization (device-loss rebuild, toneMapping
+// change) must not undo a pause() the host made before it, nor the visibility observer's
+// stop when the shader went off-screen while the rebuild was pending (the observer won't
+// fire again until visibility changes).
+function keepHostPause(): void {
+  if ((externallyPaused || !wasVisible) && rendererInstance.value.isInitialized()) rendererInstance.value.stopAnimation()
+}
+
 const setupVisibilityObserver = () => {
   if (!containerRef.value || visibilityObserver) return
 
@@ -269,11 +300,12 @@ onMounted(async () => {
     const isVisible = rect.width > 0 && rect.height > 0
 
     if (isVisible) {
-      // Canvas is visible, initialize immediately
+      // Canvas is visible, initialize immediately. Mark it visible first: a rebuild or
+      // toneMapping re-init landing during the await reads it (keepHostPause).
+      wasVisible = true
       await initializeRenderer()
       // Increment signal for initial registration (though children should already be registering)
       rendererResetSignal.value++
-      wasVisible = true
     } else {
       // Canvas is hidden, set up observer for when it becomes visible
       wasVisible = false
@@ -287,6 +319,12 @@ onMounted(async () => {
 // Watch for colorSpace changes and update the renderer
 // Skip the initial execution since colorSpace is set during initialization
 let isFirstRun = true
+// Performance tracking can switch at runtime (a multi-tile editor tracks only the tile it
+// shows stats for); no re-init needed
+watch(() => props.enablePerformanceTracking, (enabled) => {
+  rendererInstance.value?.setPerformanceTracking?.(!!enabled)
+})
+
 watch(() => props.colorSpace, (newColorSpace) => {
   if (isFirstRun) {
     isFirstRun = false
@@ -310,6 +348,7 @@ watch(() => props.toneMapping, () => {
   if (rendererInstance.value.isInitialized()) {
     rendererInstance.value.cleanup()
     void initializeRenderer().then(() => {
+      keepHostPause()
       rendererResetSignal.value++
     })
   }
@@ -467,6 +506,9 @@ const getPerformanceStats = () => {
   return rendererInstance.value.getPerformanceStats()
 }
 
+/** GPU time per frame of this shader as it renders now (null when the device can't time passes). */
+const profileGpu = (options?: { frames?: number }) => rendererInstance.value.profileGpu(options)
+
 // Live resolved value of a mouse-position driver (for UI readback — e.g. showing the
 // dynamically-driven X/Y in an editor). Returns null when the prop has no active driver.
 const getLiveDriverValue = (nodeId: string, propName: string) => {
@@ -620,6 +662,7 @@ defineExpose({
   captureImage,
   captureScreenshot,
   getPerformanceStats,
+  profileGpu,
   getLiveDriverValue,
   getLiveScalarValue,
   beginRecordingResolution,
@@ -631,9 +674,19 @@ defineExpose({
   /** Non-null once the GPU has permanently failed; the canvas stays transparent. */
   getFailureReason: () => gpuUnavailable.value,
   renderSyntheticFrame,
+  /** Drive the pointer from a script (captures that show a click or a drag); see the core renderer. */
+  beginScriptedInput: () => rendererInstance.value.beginScriptedInput(),
+  /** Why the current structure isn't drawing (a layer that failed to build or compile), or null. */
+  getCompositionError: () => rendererInstance.value?.getCompositionError?.() ?? null,
   captureFrameBitmap,
   startAnimation: () => rendererInstance.value.startAnimation(),
-  stopAnimation: () => rendererInstance.value.stopAnimation()
+  stopAnimation: () => rendererInstance.value.stopAnimation(),
+  /**
+   * Hand the clock to the caller (frame-locked export): no animation loop and no on-demand
+   * repaints while locked, so only renderSyntheticFrame advances time. Locking restarts the
+   * clocks at 0. See the core renderer's setFrameLocked.
+   */
+  setFrameLocked: (locked: boolean) => rendererInstance.value.setFrameLocked(locked)
 })
 
 onBeforeUnmount(() => {
@@ -655,6 +708,7 @@ onBeforeUnmount(() => {
     visibilityObserver = null
   }
 
+  rendererInstance.value.disposeRecovery()
   rendererInstance.value.cleanup()
 })
 </script>

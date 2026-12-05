@@ -1000,8 +1000,8 @@ fragment).*
 - **Signature:** Expr builder `(params, compose: (blurred, sharp) => Expr, options?: {blurredKey?, sharpKey?}) → Expr`
 - **Use when:** the fragment of a compute-backed blur. **Do NOT hand-roll:** the
   `if (!blurred || !sharp) → sharp passthrough` fallback or the `unpremultiplyAlpha` tail.
-- **Used by:** `Blur` / `ProgressiveBlur` (`vec4(blurred.rgb, sharp.a)`), `TiltShift` (mix by the
-  focus-line amount), `ChannelBlur` (per-channel mix), `Glow` (bloom add).
+- **Used by:** `Blur` / `ProgressiveBlur` (`blurred` as is: colour and alpha blur together), `TiltShift`
+  (mix by the focus-line amount), `ChannelBlur` (per-channel mix, widest-channel alpha), `Glow` (bloom add).
 - **Traps:** **The fallback is not optional politeness** — it is what makes the GPU-free resolve gates,
   and every `compute → null` bypass (like Glow's `size === 0`), produce valid WGSL. `compose` receives
   `(blurred, sharp)` and the sharp sample is created first, matching the pre-existing emission order.
@@ -2080,6 +2080,8 @@ Read `ImageTexture` and `Text`.
   - `decodeImageSource` returns TWO size pairs. The raster pair sizes the texture; the natural pair goes
     to `registerNaturalSize`. For an SVG they differ by up to 64× and conflating them makes a 32px logo
     claim a 2048px layout slot.
+  - An SVG is spotted by a `.svg` URL, a `data:image/svg+xml` URL, or an `image/svg+xml` fetched blob
+    (extensionless asset URLs). `createImageBitmap` can't decode SVG, so a miss renders black.
   - Call `close()` on the decoded source once written — and on the dispose-during-await path too.
 
 ### createVideoElementSource

@@ -1,5 +1,5 @@
 import type {GpuComputeNode, GpuFragmentParams, GpuShaderDefinition, KitTexture} from "@coreroot/gpu/porters"
-import {defineStd, recompileWhen} from "@coreroot/std"
+import {defineShader, recompileWhen} from "@coreroot/std"
 import {shapedSurface} from "@coreroot/std/paint/materials"
 import {blur, effects} from "@coreroot/gpu/kit"
 import {transformPosition, transformColor, transformBoolean} from "@coreroot/utilities/transformations"
@@ -113,7 +113,7 @@ export interface ComponentProps {
     shapeType: string
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "Glass",
     role: 'shapeEffect',
     species: 'custom',
@@ -143,7 +143,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
     props: {
         origin: {
             default: 'center',
-            description: "Reference edge the center position is measured from (center default). Lets you pin the shape relative to a corner or the canvas centre.",
+            description: "Which point of the shape's box the center position pins: top-left, top-center, top-right, center-left, center (default), center-right, bottom-left, bottom-center or bottom-right. A center with a unit (%, px) is a gap measured in from that edge, or an offset from the canvas centre on a centred axis; a plain 0-1 number or a uv value stays an absolute canvas position.",
             ui: { type: 'origin', label: 'Origin', group: 'Position' }
         },
         center: {
@@ -192,7 +192,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         ...glassShellProps({
             thickness: {
                 transform: (v: number) => v * 0.5,
-                description: 'Glass depth — how far inward from the edge the refraction extends',
+                description: 'Glass depth. On flat shapes, how far in from the edge the refraction reaches. On 3D shapes it only sets how quickly refraction fades in at the rim, so it changes little there; use refraction and innerZoom for depth',
             },
         }),
         aberration: {
@@ -243,7 +243,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         shapeSdfUrl: {
             default: '',
             compileTime: true,
-            description: 'URL to a pre-generated SDF .bin file — when non-empty, activates SVG mode and triggers a shader recompile'
+            description: 'Legacy: URL of a pre-generated SDF .bin for an SVG shape. SVG shapes are generated in real time from the svgUrl in shape; this is only the fallback for older presets'
         },
         shapeType: {
             default: '',

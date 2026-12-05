@@ -2,7 +2,7 @@
 //
 // The file is ours and tiny, so it's read with a regex per string field
 // rather than executing it (no TS loader in the CLI bundle). Anything that
-// isn't a plain string literal for framework/project/outDir is ignored.
+// isn't a plain string literal for framework/project/outDir/publicDir is ignored.
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ShadersConfig, ShadersFramework } from '../config'
@@ -10,10 +10,13 @@ import type { ShadersConfig, ShadersFramework } from '../config'
 const CONFIG_FILENAMES = ['shaders.config.ts', 'shaders.config.mts', 'shaders.config.js', 'shaders.config.mjs']
 const FRAMEWORKS: ShadersFramework[] = ['react', 'vue', 'svelte', 'solid']
 
-const FIELD_COMMENTS: Record<'framework' | 'project' | 'outDir', (value: string) => string> = {
+type ConfigField = 'framework' | 'project' | 'outDir' | 'publicDir'
+
+const FIELD_COMMENTS: Record<ConfigField, (value: string) => string> = {
   framework: value => `Components are imported from 'shaders/${value}'`,
   project: () => 'Shaders project this codebase is connected to',
-  outDir: () => 'Where `npx shaders install` writes component files'
+  outDir: () => 'Where `npx shaders install` writes component files',
+  publicDir: () => 'Your site\'s public folder: shader media is downloaded into its shaders/ folder'
 }
 
 export async function findConfigFile(dir: string): Promise<string | null> {
@@ -33,6 +36,7 @@ export interface ConfigValues {
   framework: ShadersFramework | null
   project: string | null
   outDir: string | null
+  publicDir: string | null
 }
 
 function readField(source: string, key: string): string | null {
@@ -46,7 +50,8 @@ export async function readConfig(file: string): Promise<ConfigValues> {
   return {
     framework: FRAMEWORKS.includes(framework as ShadersFramework) ? framework as ShadersFramework : null,
     project: readField(source, 'project'),
-    outDir: readField(source, 'outDir')
+    outDir: readField(source, 'outDir'),
+    publicDir: readField(source, 'publicDir')
   }
 }
 
@@ -56,7 +61,7 @@ export function renderConfig(config: ShadersConfig): string {
     ``,
     `export default defineConfig({`
   ]
-  for (const key of ['framework', 'project', 'outDir'] as const) {
+  for (const key of ['framework', 'project', 'outDir', 'publicDir'] as const) {
     const value = config[key]
     if (!value) continue
     lines.push(`  // ${FIELD_COMMENTS[key](value)}`, `  ${key}: '${value}',`)
@@ -77,7 +82,7 @@ export async function writeConfigFile(dir: string, config: ShadersConfig, usesTy
  * defineConfig object. Returns false when the file has no recognisable
  * anchor (heavily hand-edited) so the caller can tell the user instead.
  */
-export async function setConfigField(file: string, key: 'framework' | 'project' | 'outDir', value: string): Promise<boolean> {
+export async function setConfigField(file: string, key: ConfigField, value: string): Promise<boolean> {
   const source = await readFile(file, 'utf8')
   const fieldRe = new RegExp(`(\\b${key}\\s*:\\s*)(['"\`])[^'"\`]*\\2`)
   let next: string
@@ -85,7 +90,7 @@ export async function setConfigField(file: string, key: 'framework' | 'project' 
     next = source.replace(fieldRe, `$1'${value}'`)
   } else {
     // Anchor on the last existing known field line
-    const anchorRe = /^([ \t]*)(framework|project|outDir)\s*:\s*['"`][^'"`]*['"`],?[ \t]*$/gm
+    const anchorRe = /^([ \t]*)(framework|project|outDir|publicDir)\s*:\s*['"`][^'"`]*['"`],?[ \t]*$/gm
     let anchor: RegExpExecArray | null = null
     for (let m = anchorRe.exec(source); m; m = anchorRe.exec(source)) anchor = m
     if (!anchor) return false

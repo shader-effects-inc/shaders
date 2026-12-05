@@ -44,8 +44,7 @@ async function copyFrameworkBuilds() {
     { name: 'react', source: 'packages/react/dist', target: 'react', hasCodegen: true },
     { name: 'svelte', source: 'packages/svelte/dist', target: 'svelte', hasCodegen: true },
     { name: 'solid', source: 'packages/solid/dist', target: 'solid', hasCodegen: true },
-    { name: 'js', source: 'packages/js/dist', target: 'js', hasCodegen: true },
-    { name: 'partner', source: 'packages/partner/dist', target: 'partner', hasCodegen: false }
+    { name: 'js', source: 'packages/js/dist', target: 'js', hasCodegen: true }
   ]
 
   for (const framework of frameworks) {
@@ -449,6 +448,16 @@ async function updatePackageExports() {
     if (deprecated.length) deprecatedNamesMap[shader] = deprecated
   }
 
+  // The CDN bundles carry the std authoring API too: point their types at the combined declarations
+  for (const binding of ['react', 'js']) {
+    if (await fs.pathExists(path.join(distDir, binding, 'bundle.d.ts'))) {
+      pkg.exports[`./${binding}/bundle`] = {
+        types: `./dist/${binding}/bundle.d.ts`,
+        import: `./dist/${binding}/bundle.js`
+      }
+    }
+  }
+
   // Add core main export
   pkg.exports['./core'] = {
     types: './dist/core/index.d.ts',
@@ -475,6 +484,22 @@ async function updatePackageExports() {
     }
   }
 
+  // The WGSL library and the document reader (parse a component's TypeScript into its IR).
+  if (await fs.pathExists(path.join(distDir, 'core/std/wgsl.js'))) {
+    pkg.exports['./std/wgsl'] = {
+      types: './dist/core/std/library/index.d.ts',
+      import: './dist/core/std/wgsl.js',
+      require: './dist/core/std/wgsl.js'
+    }
+  }
+  if (await fs.pathExists(path.join(distDir, 'core/std/document.js'))) {
+    pkg.exports['./std/document'] = {
+      types: './dist/core/std/document/index.d.ts',
+      import: './dist/core/std/document.js',
+      require: './dist/core/std/document.js'
+    }
+  }
+
   // Add telemetry export if it exists
   if (await fs.pathExists(path.join(distDir, 'core/telemetry'))) {
     pkg.exports['./core/telemetry'] = {
@@ -498,12 +523,6 @@ async function updatePackageExports() {
     }
   }
 
-  // Add partner SDK export
-  pkg.exports['./partner'] = {
-    types: './dist/partner/index.d.ts',
-    import: './dist/partner/index.js',
-  }
-
   // Build typesVersions for moduleResolution: "node" compatibility
   // This enables type resolution for older TypeScript configurations that don't read the exports field
   const typesVersions: Record<string, string[]> = {
@@ -511,6 +530,7 @@ async function updatePackageExports() {
     'vue': ['./dist/vue/index.d.ts'],
     'vue/codegen': ['./dist/vue/codegen.d.ts'],
     'react': ['./dist/react/index.d.ts'],
+    'react/bundle': ['./dist/react/bundle.d.ts'],
     'react/codegen': ['./dist/react/codegen.d.ts'],
     'svelte': ['./dist/svelte/index.d.ts'],
     'svelte/codegen': ['./dist/svelte/codegen.d.ts'],
@@ -518,16 +538,17 @@ async function updatePackageExports() {
     'solid/codegen': ['./dist/solid/codegen.d.ts'],
     // Integration packages
     'js': ['./dist/js/index.d.ts'],
+    'js/bundle': ['./dist/js/bundle.d.ts'],
     'js/codegen': ['./dist/js/codegen.d.ts'],
     // Core exports
     'core': ['./dist/core/index.d.ts'],
     'core/telemetry': ['./dist/core/telemetry/index.d.ts'],
     'std': ['./dist/core/std/index.d.ts'],
+    'std/wgsl': ['./dist/core/std/library/index.d.ts'],
+    'std/document': ['./dist/core/std/document/index.d.ts'],
     // Registry
     'registry': ['./dist/registry.d.ts'],
     'config': ['./dist/config.d.ts'],
-    // Partner SDK
-    'partner': ['./dist/partner/index.d.ts'],
   }
 
   // Add each shader to typesVersions (+ deprecated-name aliases → the canonical types)
@@ -590,6 +611,40 @@ export type { ShaderMetadata } from './registry'
 }
 
 /**
+ * The entry for a CDN bundle: a framework binding plus the `shaders/std`
+ * authoring API, in one module graph so both share one engine and one TypeGPU.
+ * The binding's re-exports of the shader registry (registerShader, …) come
+ * from the same core module as std's, so esbuild sees no conflict.
+ */
+function cdnEntry(bindingEntry: string): esbuild.StdinOptions {
+  return {
+    contents: `export * from '${bindingEntry}'\nexport * from './core/std/index.js'\n`,
+    resolveDir: distDir,
+    sourcefile: 'cdn-entry.js',
+    loader: 'js',
+  }
+}
+
+/**
+ * Declarations for a CDN bundle, mirroring `cdnEntry`: the binding's types plus the
+ * `shaders/std` authoring API, so `import { defineShader } from 'shaders/js/bundle'` type-checks.
+ * Both re-export the shader registry from the same core module, so `export *` doesn't conflict.
+ */
+async function writeBundleTypes(binding: 'react' | 'js') {
+  await fs.writeFile(
+    path.join(distDir, binding, 'bundle.d.ts'),
+    `export * from './index.js'\nexport * from '../core/std/index.js'\n`
+  )
+}
+
+async function assertStdBuilt(step: string) {
+  const stdEntry = path.join(distDir, 'core/std/index.js')
+  if (!await fs.pathExists(stdEntry)) {
+    throw new Error(`${step}: std entry not found at ${stdEntry}`)
+  }
+}
+
+/**
  * Build a single-file ESM bundle of `shaders/react` for CDN consumption
  * (Framer code components, etc.). The published `./react` entry point is a
  * thin re-export of ~100 sibling shader modules — efficient for tree-shaking
@@ -597,6 +652,13 @@ export type { ShaderMetadata } from './registry'
  * HTTP request per shader. This pre-bundled artifact bakes everything into
  * one file and externalizes React so Framer (and anyone else with their own
  * React) can serve it directly via jsdelivr/unpkg.
+ *
+ * The bundle also carries the `shaders/std` authoring API (defineShader, wgsl,
+ * the std vocabulary) so custom components work from a CDN. It can't be a
+ * separate file: a second bundle would hold its own copy of TypeGPU, whose
+ * private symbols don't match across copies, so definitions built by one copy
+ * fail to render in the other. Files that import the same bundle URL share one
+ * module instance. Adds ~37 KB gzipped.
  *
  * Output: `dist/react/bundle.js` — minified, ~2 MB, version-pinned via the
  * usual npm tarball mechanics. Consumed via:
@@ -609,11 +671,12 @@ async function bundleReactForFramer() {
   if (!await fs.pathExists(entry)) {
     throw new Error(`bundleReactForFramer: entry not found at ${entry}`)
   }
+  await assertStdBuilt('bundleReactForFramer')
 
   const pkgVersion = (await fs.readJSON(path.join(packageDir, 'package.json'))).version
 
   const result = await esbuild.build({
-    entryPoints: [entry],
+    stdin: cdnEntry('./react/index.js'),
     bundle: true,
     format: 'esm',
     platform: 'browser',
@@ -630,12 +693,14 @@ async function bundleReactForFramer() {
   })
 
   const sizeBytes = result.metafile ? Object.values(result.metafile.outputs)[0]?.bytes ?? 0 : 0
+  await writeBundleTypes('react')
   console.log(`  ✓ Bundled react/bundle.js (${(sizeBytes / 1024).toFixed(0)} KB minified)`)
 }
 
 /**
  * Build a single-file ESM bundle of `shaders/js` for direct CDN consumption
- * (WordPress, plain HTML, no bundler required).
+ * (WordPress, plain HTML, no bundler required). Includes the `shaders/std`
+ * authoring API for the same reason as the React bundle above.
  *
  * Output: `dist/js/bundle.js` — minified, version-pinned via the package banner.
  * CDN URL:
@@ -648,11 +713,12 @@ async function bundleJsForCDN() {
   if (!await fs.pathExists(entry)) {
     throw new Error(`bundleJsForCDN: entry not found at ${entry}`)
   }
+  await assertStdBuilt('bundleJsForCDN')
 
   const pkgVersion = (await fs.readJSON(path.join(packageDir, 'package.json'))).version
 
   const result = await esbuild.build({
-    entryPoints: [entry],
+    stdin: cdnEntry('./js/index.js'),
     bundle: true,
     format: 'esm',
     platform: 'browser',
@@ -668,6 +734,7 @@ async function bundleJsForCDN() {
   })
 
   const sizeBytes = result.metafile ? Object.values(result.metafile.outputs)[0]?.bytes ?? 0 : 0
+  await writeBundleTypes('js')
   console.log(`  ✓ Bundled js/bundle.js (${(sizeBytes / 1024).toFixed(0)} KB minified)`)
 }
 

@@ -62,6 +62,95 @@ function reduceBoundingBoxForExport(bb: any): Record<string, any> | null {
   return Object.keys(out).length > 0 ? out : null
 }
 
+/** How one custom component is written into exported code. */
+export interface CustomComponentExport {
+  /** The variable its definition is imported as, e.g. Halo. */
+  identifier: string
+  /** The module it is imported from, relative to the exported file, e.g. ./custom/Halo. */
+  from: string
+  /** The definition's name (what preset JSON calls it), e.g. Halo_1a2b3c4d. */
+  name: string
+  /** Prop defaults, so props still at their default are left out like library props are. They
+   *  replace (not merge with) any library defaults for the type, and a prop not listed here is
+   *  always written out, even when it holds the definition's default. */
+  defaults?: Record<string, any>
+}
+
+export interface GeneratePresetCodeOptions {
+  /** Custom components by layer type (Custom:…). Every custom layer in the preset needs one. */
+  customComponents?: Record<string, CustomComponentExport>
+  /** Layer ids to write into the code even when nothing else refers to them (e.g. layers a
+   *  keyframe animation drives, so the code that plays it can find them). */
+  keepIds?: string[]
+}
+
+// Set at the start of each (synchronous) generatePresetCode call by setCustomExports.
+let customExports: Record<string, CustomComponentExport> = {}
+
+/** A custom export as the generated file binds it: `identifier` is the local name, `imported` the module's export. */
+type BoundCustomExport = CustomComponentExport & { imported: string }
+
+/** Names a custom import may not take: the library imports, the bindings the generated code declares itself and the globals it reads (document). */
+const RESERVED_BINDINGS = ['Shader', 'CustomShader', 'createShader', 'shader', 'ShaderEffect', 'document']
+
+// The bindings for the current customExports, resolved by setCustomExports.
+let boundExports = new Map<string, BoundCustomExport>()
+
+/** Point the generator at one call's custom components and bind them, so every call sees its own configuration. */
+function setCustomExports(components: Record<string, CustomComponentExport> | undefined) {
+  customExports = components ?? {}
+  boundExports = bindCustomExports(customExports)
+}
+
+/**
+ * Give every distinct definition (module + export) its own local name: its identifier, or a
+ * numbered alias (Halo2) when another definition, a library import or a generated binding
+ * already uses it. Repeated references to one definition share a binding.
+ */
+function bindCustomExports(components: Record<string, CustomComponentExport>): Map<string, BoundCustomExport> {
+  const taken = new Set([...RESERVED_BINDINGS, ...Object.keys(shaderMetadata)])
+  const byDefinition = new Map<string, string>()
+  const byType = new Map<string, BoundCustomExport>()
+  for (const type of Object.keys(components).sort()) {
+    const custom = components[type]
+    const key = custom.from + '\0' + custom.identifier
+    let binding = byDefinition.get(key)
+    if (!binding) {
+      binding = custom.identifier
+      for (let n = 2; taken.has(binding); n++) binding = custom.identifier + n
+      taken.add(binding)
+      byDefinition.set(key, binding)
+    }
+    byType.set(type, { ...custom, identifier: binding, imported: custom.identifier })
+  }
+  return byType
+}
+
+function customExportFor(type: string): BoundCustomExport | null {
+  const bound = boundExports.get(type)
+  if (bound) return bound
+  if (type.startsWith('Custom:')) {
+    throw new Error('generatePresetCode: "' + type + '" is a custom component; pass options.customComponents["' + type + '"] to say where its definition is imported from')
+  }
+  return null
+}
+
+function defaultsFor(type: string): Record<string, any> {
+  return customExports[type]?.defaults ?? shaderMetadata[type] ?? {}
+}
+
+/** One import line per custom definition used, sorted by local name. */
+function customImportLines(types: Iterable<string>): string[] {
+  const byBinding = new Map<string, BoundCustomExport>()
+  for (const type of types) {
+    const custom = customExportFor(type)
+    if (custom) byBinding.set(custom.identifier, custom)
+  }
+  return [...byBinding.values()]
+    .sort((a, b) => a.identifier.localeCompare(b.identifier))
+    .map(custom => "import { " + (custom.imported === custom.identifier ? custom.identifier : custom.imported + " as " + custom.identifier) + " } from '" + custom.from + "'")
+}
+
 // @ts-ignore
 const shaderMetadata: Record<string, Record<string, any>> = {
   "AngularBlur": {
@@ -2130,6 +2219,33 @@ const shaderMetadata: Record<string, Record<string, any>> = {
     "saturation": 0.95,
     "speed": 0.1
   },
+  "PrismaticGlass": {
+    "opacity": 1,
+    "blendMode": "normal",
+    "origin": "center",
+    "center": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "scale": 1,
+    "rotation": 0,
+    "refraction": 1.6,
+    "dispersion": 0.75,
+    "backdrop": 0.3,
+    "bevel": 0.12,
+    "edgeSoftness": 0.25,
+    "tintColor": "#ffffff",
+    "absorption": 1,
+    "reflections": 1,
+    "innerFire": 1.2,
+    "coating": 0.3,
+    "keyColor": "#fff3e4",
+    "rimColor": "#9ec2ff",
+    "lightAngle": 225,
+    "caustics": 0,
+    "speed": 1,
+    "shape": "{\"type\":\"sphere3D\",\"radius\":0.35}"
+  },
   "ProgressiveBlur": {
     "opacity": 1,
     "blendMode": "normal",
@@ -3208,7 +3324,7 @@ function shouldIncludeProp(key: string, value: any, componentType: string, props
   if (key === 'absolute' && !value) return false
 
   // Get component-specific defaults from metadata
-  const componentDefaults = shaderMetadata[componentType] || {}
+  const componentDefaults = defaultsFor(componentType)
 
   // Skip if this prop matches its default value
   if (componentDefaults.hasOwnProperty(key)) {
@@ -3233,7 +3349,8 @@ function generateComponentObject(config: ComponentConfig, allComponents: Compone
   lines.push(`${indent}{`)
 
   // Type
-  lines.push(`${indent}  type: '${config.type}',`)
+  // A custom component is named by its definition's name; the definition is passed in options.components
+  lines.push(`${indent}  type: '${customExportFor(config.type)?.name ?? config.type}',`)
 
   // Always include ID for JS (needed for shader.update())
   if (config.id) {
@@ -3327,13 +3444,29 @@ function roundPresetForExport(preset: PresetConfig): PresetConfig {
   return { components: preset.components.map(mapComp) }
 }
 
-export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear' | 'srgb', toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal'): string {
+export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear' | 'srgb', toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal', options: GeneratePresetCodeOptions = {}): string {
+  setCustomExports(options.customComponents)
   preset = roundPresetForExport(preset)
   const componentsStr = preset.components
     .map(config => generateComponentObject(config, preset.components, '    '))
     .join(',\n')
 
+  // Custom components the preset names by type, handed to createShader so it can resolve them
+  const types = new Set<string>()
+  const collect = (components: ComponentConfig[]) => {
+    for (const config of components) {
+      types.add(config.type)
+      if (config.children) collect(config.children)
+    }
+  }
+  collect(preset.components)
+  const customImports = customImportLines(types)
+  const customIdentifiers = [...new Set([...types].map(type => customExportFor(type)?.identifier).filter(Boolean))].sort()
+
   const optionsLines: string[] = []
+  if (customIdentifiers.length > 0) {
+    optionsLines.push(`  components: [${customIdentifiers.join(', ')}],`)
+  }
   if (colorSpace && colorSpace !== 'p3-linear') {
     optionsLines.push(`  colorSpace: '${colorSpace}',`)
   }
@@ -3344,7 +3477,7 @@ export function generatePresetCode(preset: PresetConfig, colorSpace?: 'p3-linear
     ? `, {\n${optionsLines.join('\n')}\n}`
     : ''
 
-  return `import { createShader } from 'shaders/js'
+  return `${["import { createShader } from 'shaders/js'", ...customImports].join('\n')}
 
 const shader = await createShader(document.getElementById("canvas"), {
   components: [
@@ -3490,6 +3623,7 @@ export const availableComponents = [
   'Polygon',
   'Posterize',
   'Prism',
+  'PrismaticGlass',
   'ProgressiveBlur',
   'RadialGradient',
   'RadialWipe',

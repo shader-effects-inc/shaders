@@ -23,6 +23,9 @@ import {mixColorsVariants, mixColorsLinear} from './colorMixing'
 import {call, floatE, vec4} from '../composer'
 import type {Expr, GpuFragmentParams, KitTexture, GpuMediaTexture} from '../contract'
 import type {SurfacePatternMode} from './sdf3d'
+import {generateSvgSdfField, type SvgSdfField} from './svgSdfGenerate'
+import type {SvgOutline} from './svgOutline'
+import {isMobileGpuViewport} from '../../utilities/device'
 
 // Must match generateSdf.ts OUTPUT_SIZE (baked SVG SDF field resolution).
 export const SVG_SDF_SIZE = 512
@@ -447,7 +450,14 @@ export function fillStrokeColor(mask: Expr, fill: Expr, stroke: Expr, colorSpace
 export async function loadSdfFromUrl(url: string, sdfData: Float32Array): Promise<void> {
     const response = await fetch(url, {mode: 'cors'})
     if (!response.ok) throw new Error(`SDF fetch failed: HTTP ${response.status}`)
-    const buffer = await response.arrayBuffer()
+    decodeSdfBin(await response.arrayBuffer(), sdfData)
+}
+
+/** Byte sizes of a legacy 512² `.bin` field (compact Uint16, or raw Float32). */
+export const SDF_BIN_BYTES = [SVG_SDF_SIZE * SVG_SDF_SIZE * 2, SVG_SDF_SIZE * SVG_SDF_SIZE * 4]
+
+/** Decode a legacy `.bin` field (512², signed distance in field UV) into `sdfData`. */
+export function decodeSdfBin(buffer: ArrayBuffer, sdfData: Float32Array): void {
     const pixelCount = SVG_SDF_SIZE * SVG_SDF_SIZE
 
     if (buffer.byteLength === pixelCount * 2) {
@@ -492,10 +502,66 @@ export async function loadSdfFromUrl(url: string, sdfData: Float32Array): Promis
  * `params.onCleanup`. Returned as `{kitTexture, texture}` so the FLAT sampler samples `kitTexture`
  * in the fragment while the SVG-3D setup binds the raw `texture` into its compute march kernel.
  */
+// ─── Generated SVG fields (no .bin) ────
+//
+// When the shape config carries the SVG itself (`svgUrl`, written by the shape picker alongside
+// `shapeSdfUrl`), the field is generated on the GPU from the SVG (`svgSdfGenerate.ts`) at a finer
+// resolution than the 512² `.bin`; the `.bin` stays the fallback when the SVG can't be fetched or
+// decoded. Both builders below hand out that one texture (`.r` distance, `.g/.b` the baked slope),
+// so every consumer binds it exactly like the data texture it replaces.
+
+/** Generated-field resolution: 2048² on desktop (~2.5 ms GPU), 1024² on phones. */
+export function generatedSvgSdfSize(): number {
+    return isMobileGpuViewport() ? 1024 : 2048
+}
+
+/** The SVG URL a shape config carries, or '' (string or object config). */
+export function svgUrlOf(params: GpuFragmentParams): string {
+    const cfg = parseShapeConfigValue(params.getCpuValue?.('shape'))
+    return typeof cfg.svgUrl === 'string' ? cfg.svgUrl : ''
+}
+
+/** A generated field for this node's SVG shape (`generateSvgSdfField` picks the source), or null
+ *  when it has neither an SVG URL nor a `.bin`, or there is no GPU. */
+function generatedSvgField(params: GpuFragmentParams, shapeSdfUrl: string): SvgSdfField | null {
+    const root = params.gpu?.root
+    const svgUrl = svgUrlOf(params)
+    if (!(root as {device?: unknown} | undefined)?.device || (!svgUrl && !shapeSdfUrl)) return null
+    const field = generateSvgSdfField(root as never, {svgUrl, sdfUrl: shapeSdfUrl}, generatedSvgSdfSize(), decodeSdfBin, SVG_SDF_SIZE, SDF_BIN_BYTES)
+    params.onCleanup(() => field.destroy())
+    field.ready.then((source) => {
+        if (source !== 'svg') debugWarn(`[SDF] Could not generate from the SVG; ${source === 'bin' ? 'using the .bin fallback' : 'no field'}:`, svgUrl)
+    })
+    return field
+}
+
+/** A generated field dressed as the data texture it replaces. */
+function asMediaTexture(params: GpuFragmentParams, field: SvgSdfField): GpuMediaTexture {
+    const root = params.gpu!.root as unknown as {unwrap: (t: unknown) => GPUTexture}
+    return {
+        texture: field.texture,
+        width: field.size,
+        height: field.size,
+        write: () => {},
+        unwrap: () => root.unwrap(field.texture),
+        generateMipmaps: () => {},
+        destroy: () => field.destroy(),
+    }
+}
+
 export function createSdfDataTexture(
     params: GpuFragmentParams,
     shapeSdfUrl: string,
-): {kitTexture: KitTexture; texture: GpuMediaTexture; getVersion: () => number} {
+): {kitTexture: KitTexture; texture: GpuMediaTexture; getVersion: () => number; outline?: Promise<SvgOutline | null>} {
+    const generated = generatedSvgField(params, shapeSdfUrl)
+    if (generated) {
+        return {
+            kitTexture: params.registerMediaTexture(() => generated.texture),
+            texture: asMediaTexture(params, generated),
+            getVersion: generated.getVersion,
+            outline: generated.outline,
+        }
+    }
     const count = SVG_SDF_SIZE * SVG_SDF_SIZE
     // CPU field mirror (used to re-encode after the async load); half-encoded upload buffer.
     const sdfData = new Float32Array(count).fill(0.5)
@@ -541,12 +607,15 @@ export function createSdfDataTexture(
  * the returned vec4 is the signed distance (RedFormat → `.r`, matching what the effects read).
  * Returns `(uv) => sample` for use exactly like the analytic sampler.
  */
-export function createSvgSdfSampler(params: GpuFragmentParams, shapeSdfUrl: string): (uv: Expr) => Expr {
+export function createSvgSdfSampler(params: GpuFragmentParams, shapeSdfUrl: string): SvgSdfSampler {
     const {kitTexture} = createSdfDataTexture(params, shapeSdfUrl)
     // Explicit-LOD: material bodies tap the field inside `guarded` branches (non-uniform flow),
     // where implicit-derivative textureSample is a WGSL validation error. Single mip → identical.
-    return (uv: Expr) => kitTexture.sampleLevel(uv)
+    return Object.assign((uv: Expr) => kitTexture.sampleLevel(uv), {kitTexture})
 }
+
+/** An SVG-SDF sampler that also carries the field texture it reads (`.r` = signed distance). */
+export type SvgSdfSampler = ((uv: Expr) => Expr) & {kitTexture: KitTexture}
 
 /**
  * Flat SVG-SDF sampler with BAKED forward-difference gradients. An `rgba16float` field: `.r` =
@@ -557,7 +626,13 @@ export function createSvgSdfSampler(params: GpuFragmentParams, shapeSdfUrl: stri
  * channels, so this uses a `createMediaTexture` (`rgba16float`) — `createDataTexture` is
  * single-channel only.
  */
-export function createSvgSdfSamplerWithGradients(params: GpuFragmentParams, shapeSdfUrl: string): (uv: Expr) => Expr {
+export function createSvgSdfSamplerWithGradients(params: GpuFragmentParams, shapeSdfUrl: string): SvgSdfSampler {
+    // The generated field already carries the baked slope in `.g/.b`.
+    const generated = generatedSvgField(params, shapeSdfUrl)
+    if (generated) {
+        const kitTexture = params.registerMediaTexture(() => generated.texture)
+        return Object.assign((uv: Expr) => kitTexture.sampleLevel(uv), {kitTexture})
+    }
     const size = SVG_SDF_SIZE
     const count = size * size
     const sdfData = new Float32Array(count).fill(0.5)
@@ -631,7 +706,7 @@ export function createSvgSdfSamplerWithGradients(params: GpuFragmentParams, shap
     })
 
     const kitTexture = params.registerMediaTexture(() => texture.texture)
-    return (uv: Expr) => kitTexture.sampleLevel(uv)
+    return Object.assign((uv: Expr) => kitTexture.sampleLevel(uv), {kitTexture})
 }
 
 // ─── Compile-time analytic 2D SDF sampler ─
