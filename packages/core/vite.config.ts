@@ -3,6 +3,7 @@ import dts from 'vite-plugin-dts'
 import typegpu from 'unplugin-typegpu/vite'
 import {externalizeDeps} from 'vite-plugin-externalize-deps'
 import {resolve} from 'path'
+import {fileURLToPath} from 'node:url'
 import fs from 'fs'
 import * as path from "node:path";
 
@@ -21,6 +22,11 @@ function getShaderEntries() {
         'utilities/transformations/index': resolve(utilsDir, 'transformations.ts'),
         // The public authoring surface (`shaders/std`): defineShader, wgsl, the vocabulary.
         'std/index': resolve(__dirname, 'src/std/index.ts'),
+        // The WGSL library (`shaders/std/wgsl`): functions a body lists in `inputs` and calls by name.
+        'std/wgsl': resolve(__dirname, 'scripts/wgsl-entry.ts'),
+        // The document reader (`shaders/std/document`): parse a component's TypeScript into its IR
+        // without running it. Server/CLI only; never on an app's runtime path.
+        'std/document': resolve(__dirname, 'src/std/document/index.ts'),
     }
     shaderDirs.forEach(dir => {
         const shaderPath = resolve(shaderDir, dir.name, 'index.ts')
@@ -78,7 +84,17 @@ function generateExports() {
             types: './dist/std/index.d.ts',
             import: './dist/std/index.js',
             require: './dist/std/index.js',
-        }
+        },
+        './std/wgsl': {
+            types: './dist/std/library/index.d.ts',
+            import: './dist/std/wgsl.js',
+            require: './dist/std/wgsl.js',
+        },
+        './std/document': {
+            types: './dist/std/document/index.d.ts',
+            import: './dist/std/document.js',
+            require: './dist/std/document.js',
+        },
     }
 
     shaderDirs.forEach(dir => {
@@ -266,22 +282,29 @@ export default defineConfig({
             formats: ['es'],
             fileName: (_format, entryName) => `${entryName}.js`,
         },
-        rollupOptions: {},
         rolldownOptions: {
             output: {
+                // Keep unrelated GPU helpers and std namespaces out of the same shared chunk:
+                // consumers can then drop whole unused modules, including their initializers.
+                preserveModules: true,
+                preserveModulesRoot: 'src',
                 exports: 'named',
                 format: 'es',
-                entryFileNames: (chunkInfo) => {
-                    const path = chunkInfo.name.replace('src/', '');
-                    return `${path}.js`;
-                }
+                // Rolldown 1.x keeps JSDoc in the JS output; rolldown-vite 7 dropped it (types carry the docs).
+                comments: { legal: true, annotation: true, jsdoc: false },
+                // Strip through the last node_modules (including pnpm's store path). npm pack
+                // would otherwise omit the internal dependencies from the published package.
+                entryFileNames: ({name}) => `${name.replace(/^(?:.*\/)?node_modules\//, '_vendor/')}.js`,
             }
         }
     },
     resolve: {
         conditions: ['import', 'module', 'node'],
         alias: {
-            '@coreroot': path.resolve(__dirname, './src')
+            '@coreroot': path.resolve(__dirname, './src'),
+            // The source entry registers color spaces via side-effect imports, which our
+            // sideEffects: false would drop. Keep those registrations in Color.js's ESM bundle.
+            'colorjs.io': fileURLToPath(import.meta.resolve('colorjs.io/dist/color.js')),
         }
     },
     plugins: [
@@ -298,6 +321,8 @@ export default defineConfig({
         }),
         dts({
             include: ['src'],
+            // vite-plugin-dts 5 no longer reads the WebGPU globals from vite-env.d.ts
+            compilerOptions: { types: ['@webgpu/types', 'node'] },
             beforeWriteFile: (filePath, content) => ({
                 filePath: filePath.replace('/src/', '/'),
                 content,

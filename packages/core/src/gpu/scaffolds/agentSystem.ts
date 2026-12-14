@@ -121,11 +121,17 @@ export interface AgentFrame {
     aspect: number
     pointerX: number
     pointerY: number
+    /**
+     * Whether a real pointer has landed yet. Until then the renderer parks `pointer` at the
+     * centre (0.5, 0.5), so a shader whose cursor exerts a force should switch it off while this
+     * is false, or the flock reacts to a cursor nobody is holding.
+     */
+    pointerSeen: boolean
 }
 
 /** The subset of the renderer's frame params an agent simulation reads. */
 export interface AgentFrameParams {
-    pointer?: {x: number; y: number}
+    pointer?: {x: number; y: number; seen?: boolean}
     deltaTime?: number
     dimensions?: {width: number; height: number}
 }
@@ -150,6 +156,8 @@ export function readAgentFrame(frameParams: unknown, fallbackAspect = 16 / 9): A
         aspect: h > 0 ? (fp?.dimensions?.width ?? 0) / h : fallbackAspect,
         pointerX: fp?.pointer?.x ?? 0.5,
         pointerY: fp?.pointer?.y ?? 0.5,
+        // A host that passes a pointer without the flag is treated as a real pointer.
+        pointerSeen: fp?.pointer ? (fp.pointer.seen ?? true) : false,
     }
 }
 

@@ -1,5 +1,5 @@
 import React, {useRef, useEffect, useId, createContext, useMemo, useState} from 'react';
-import {shaderRendererGPU, rootPassthrough, debugWarn} from 'shaders-core';
+import {shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable} from 'shaders-core';
 import type {GpuFailureReason} from 'shaders-core';
 import {isExternalUser, startTelemetry} from 'shaders-core/telemetry';
 import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
@@ -9,7 +9,7 @@ declare const __SHADERS_VERSION__: string;
 // Define the context value type
 export interface ShaderContextValue {
     shaderParentId: string;
-    shaderNodeRegister: (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any, componentDefinition?: any, domCanvas?: HTMLCanvasElement) => void;
+    shaderNodeRegister: (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any, componentDefinition?: any, domElement?: HTMLElement) => void;
     shaderUniformUpdate: (nodeId: string, uniformName: string, value: any) => void;
     shaderMetadataUpdate: (nodeId: string, metadata: any) => void;
     shaderColorSpace: 'p3-linear' | 'srgb';
@@ -60,12 +60,6 @@ export const Shader: React.FC<ShaderProps> = ({
     const reactId = useId();
     const rootId = useMemo(() => 'shader-root-' + reactId.replace(/[^a-zA-Z0-9_]/g, ''), [reactId]);
 
-    // Get renderer instance
-    const rendererRef = useRef<any>(null);
-    if (rendererRef.current === null) {
-        rendererRef.current = shaderRendererGPU();
-    }
-
     // Keep the callback refs fresh every render so we never invoke a stale closure
     const onReadyRef = useRef(onReady);
     onReadyRef.current = onReady;
@@ -77,6 +71,29 @@ export const Shader: React.FC<ShaderProps> = ({
     // so we latch it here so none of the re-entry points below (visibility observer,
     // colorSpace/toneMapping effects) try again.
     const gpuUnavailableRef = useRef<GpuFailureReason | null>(null);
+    const handleUnavailable = (reason: GpuFailureReason) => {
+        gpuUnavailableRef.current = reason;
+        // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+        markShaderCanvasUnavailable(canvasRef.current);
+        try {
+            onUnavailableRef.current?.(reason);
+        } catch (err) {
+            debugWarn('[Shaders] onUnavailable callback threw:', err);
+        }
+    };
+
+    // Device-loss recovery (shared with every host, see core gpu/recovery.ts): on a lost
+    // device the renderer is cleaned up and re-initialized through the same path a
+    // colorSpace change takes, and a layer that keeps crashing the GPU is switched off.
+    // `rebuild` goes through a ref so it always runs the latest render's initializeRenderer.
+    const rebuildRef = useRef<() => Promise<void> | void>(() => {});
+    const rendererRef = useRef<any>(null);
+    if (rendererRef.current === null) {
+        rendererRef.current = withGpuRecovery(shaderRendererGPU(), {
+            rebuild: () => rebuildRef.current(),
+            onGiveUp: handleUnavailable,
+        });
+    }
 
     // Register the onReady bridge in an effect (not during render) to avoid
     // mutating renderer state as a side-effect of rendering.
@@ -94,7 +111,7 @@ export const Shader: React.FC<ShaderProps> = ({
 
     // Define stable callback functions
     const nodeRegister = useMemo(() => {
-        return (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domCanvas?: HTMLCanvasElement) => {
+        return (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domElement?: HTMLElement) => {
             // Handle node removal (cleanup)
             if (fragmentNodeFunc === null) {
                 try {
@@ -107,7 +124,7 @@ export const Shader: React.FC<ShaderProps> = ({
 
             try {
                 // Handle normal node registration
-                rendererRef.current.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domCanvas);
+                rendererRef.current.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domElement);
             } catch (err) {
                 console.error("Error registering node:", err, {id, parentId, metadata});
             }
@@ -151,6 +168,8 @@ export const Shader: React.FC<ShaderProps> = ({
     // Track whether the component has been initialized (Strict Mode protection)
     const isInitializedRef = useRef(false);
     const isInitializingRef = useRef(false);
+    /** The initialization in flight, so a rebuild requested meanwhile can wait for it to settle. */
+    const initializationRef = useRef<Promise<void> | null>(null);
     const isCleanedUpRef = useRef(false);
     const wasVisibleRef = useRef(false);
     const visibilityObserverRef = useRef<IntersectionObserver | null>(null);
@@ -195,26 +214,26 @@ export const Shader: React.FC<ShaderProps> = ({
     // Never rejects. `initialize()` resolves even when WebGPU is unavailable (it reports via
     // setOnUnavailable and leaves the canvas transparent), and the remaining steps are
     // guarded so a failure here can never surface as an unhandled promise rejection.
-    const initializeRenderer = async () => {
+    const initializeRenderer = (): Promise<void> => {
         const canvas = canvasRef.current;
         if (!canvas || isInitializedRef.current || isInitializingRef.current || gpuUnavailableRef.current) {
-            return;
+            return Promise.resolve();
         }
+        const run = runInitialization(canvas).finally(() => {
+            if (initializationRef.current === run) initializationRef.current = null;
+        });
+        initializationRef.current = run;
+        return run;
+    };
 
+    const runInitialization = async (canvas: HTMLCanvasElement) => {
         isInitializingRef.current = true;
 
         try {
             const renderer = rendererRef.current;
 
             // Subscribe before initialize so a start-up failure is caught on the first attempt.
-            renderer.setOnUnavailable((reason: GpuFailureReason) => {
-                gpuUnavailableRef.current = reason;
-                try {
-                    onUnavailableRef.current?.(reason);
-                } catch (err) {
-                    debugWarn('[Shaders] onUnavailable callback threw:', err);
-                }
-            });
+            renderer.setOnUnavailable(handleUnavailable);
 
             // Check if renderer is already initialized to avoid double initialization
             if (!renderer.isInitialized()) {
@@ -229,6 +248,13 @@ export const Shader: React.FC<ShaderProps> = ({
             // re-check synchronously here too — nothing below is worth doing against a
             // renderer that has already given up.
             if (renderer.getFailureReason()) {
+                isInitializingRef.current = false;
+                return;
+            }
+            // A cleanup() while it was starting (a device lost mid-start, which recovery answers
+            // with cleanup + rebuild) aborts the start without failing it: nothing is initialized,
+            // and the rebuild waiting on this run starts over once it settles.
+            if (!renderer.isInitialized()) {
                 isInitializingRef.current = false;
                 return;
             }
@@ -255,7 +281,7 @@ export const Shader: React.FC<ShaderProps> = ({
                 shouldSendTelemetryRef.current = isExternalUser()
             }
 
-            if (shouldSendTelemetryRef.current && !telemetryCollectorRef.current) {
+            if (shouldSendTelemetryRef.current && !telemetryCollectorRef.current && !telemetryStartTimeoutRef.current) {
                 startTelemetryWhenReady();
             }
 
@@ -263,6 +289,22 @@ export const Shader: React.FC<ShaderProps> = ({
             debugWarn('[Shaders] renderer initialization failed:', err);
             isInitializingRef.current = false;
         }
+    };
+
+    // The renderer lost its device and has been cleaned up: initialize again; the reset
+    // signal bump at the end of initializeRenderer re-registers every mounted layer.
+    rebuildRef.current = async () => {
+        if (isCleanedUpRef.current) return;
+        // A loss during start-up aborted the initialization in flight: let it settle first, or
+        // this rebuild would be swallowed by its in-progress guard and leave the canvas blank
+        const inFlight = initializationRef.current;
+        if (inFlight) await inFlight;
+        if (isCleanedUpRef.current) return;
+        isInitializedRef.current = false;
+        await initializeRenderer();
+        // Off-screen while the rebuild ran: the visibility observer won't fire again until that
+        // changes, so stop the loop it would have stopped
+        if (!wasVisibleRef.current && rendererRef.current?.isInitialized()) rendererRef.current.stopAnimation();
     };
 
     // Setup visibility observer for container hide/show detection

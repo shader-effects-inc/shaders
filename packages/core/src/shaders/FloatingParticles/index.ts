@@ -1,6 +1,6 @@
 import type {GpuFragmentParams, Expr} from "@coreroot/gpu/porters"
 import {call, makeCpuValueGetter, readAgentFrame, resolveRenderRes, SIZE_REF_RES} from "@coreroot/gpu/porters"
-import {defineStd} from "@coreroot/std"
+import {defineShader} from "@coreroot/std"
 import {agentSim, renderAgents, force, drift, integrator, agentFrame, pointSlot} from "@coreroot/std/sim/agents"
 import {tgpu, d, agents, constants} from "@coreroot/gpu/kit"
 import {transformColor} from "@coreroot/utilities/transformations"
@@ -124,7 +124,7 @@ export interface ComponentProps {
     cursorStrength: number
 }
 
-export const componentDefinition = defineStd<ComponentProps>({
+export const componentDefinition = defineShader<ComponentProps>({
     name: "FloatingParticles",
     role: 'simulation',
     species: 'custom',
@@ -226,7 +226,7 @@ export const componentDefinition = defineStd<ComponentProps>({
             const g = makeCpuValueGetter(getCpuValue)
             let localTime = 0
             return (frameParams) => {
-                const {dt, aspect, pointerX, pointerY} = readAgentFrame(frameParams)
+                const {dt, aspect, pointerX, pointerY, pointerSeen} = readAgentFrame(frameParams)
                 localTime += dt
                 const domainX = Math.max(aspect, 0.01)
 
@@ -251,7 +251,8 @@ export const componentDefinition = defineStd<ComponentProps>({
                     bodyR,
                     cursorX, cursorY,
                     cursorRadSq: cursorRadius * cursorRadius,
-                    cursorForce: Math.min(Math.max(g('cursorStrength', 0), 0), 1) * CURSOR_FORCE_K,
+                    // Off until a real pointer lands; before then the renderer parks it at the centre.
+                    cursorForce: pointerSeen ? Math.min(Math.max(g('cursorStrength', 0), 0), 1) * CURSOR_FORCE_K : 0,
                     dragMul: agentFrame.expDecay(CURSOR_DRAG, dt),
                 })
 

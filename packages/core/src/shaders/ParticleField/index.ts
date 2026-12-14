@@ -1,6 +1,6 @@
 import type {GpuShaderDefinition} from "@coreroot/gpu/porters"
 import {makeCpuValueGetter, readAgentFrame, resolveRenderRes} from "@coreroot/gpu/porters"
-import {defineStd} from "@coreroot/std"
+import {defineShader} from "@coreroot/std"
 import {agentSim, renderAgents, force, channel, integrator, agentFrame} from "@coreroot/std/sim/agents"
 import {tgpu, d, agents, constants} from "@coreroot/gpu/kit"
 
@@ -174,7 +174,7 @@ const cursorModeOptions = [
     {value: 'pull', label: 'Pull'},
 ]
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "ParticleField",
     role: 'simulation',
     species: 'custom',
@@ -337,7 +337,9 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
 
                 const cursorMode = (getCpuValue('cursorMode') as string) || 'push'
                 const cursorSign = cursorMode === 'pull' ? -1 : 1
-                const cursorStrength = cursorMode === 'none' ? 0 : g('cursorStrength', 0.5)
+                // No cursor until a real pointer lands: the renderer parks it at the centre before
+                // then, which would push the middle of the field away at rest.
+                const cursorStrength = cursorMode === 'none' || !frame.pointerSeen ? 0 : g('cursorStrength', 0.5)
                 const cursorRadius = g('cursorRadius', 0.22)
 
                 // Camera rotation rows (Rz·Ry·Rx, y-down conjugation) — the shared camera recipe.

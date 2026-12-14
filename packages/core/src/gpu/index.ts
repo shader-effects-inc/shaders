@@ -21,22 +21,24 @@
  *
  * SSR-safe: no window/navigator access at import time.
  */
-import type {TgpuRoot} from 'typegpu'
+import type {TgpuBindGroup, TgpuRoot} from 'typegpu'
 import * as d from 'typegpu/data'
 
 import {acquireRoot, configureCanvasContext, type RootContext} from './root'
 import {debugError, getGpuUnusableReason, isGpuUnavailableError, markGpuUnusable, type GpuFailureReason, authorError} from './support'
-import {createUniformStore, updateFieldValue, FieldHandle, ArrayFieldHandle, type UniformStore, type NodeHandles, type FieldInit} from './uniformStore'
+import {createUniformStore, updateFieldValue, FieldHandle, ArrayFieldHandle, UNIFORM_ENTRY_KEY, nodeKey, schemaSignature, type UniformStore, type NodeHandles, type FieldInit} from './uniformStore'
 import {SystemUniforms} from './kit/coords'
 import {getAnimatedTimeState} from './kit/time'
-import {colorStopsTransform, listPropTransform, transformColorSpace, colorToRGBA, setColorSpaceModeGpu} from './transforms'
+import {colorStopsTransform, listPropTransform, transformColorSpace, colorToRGBA, setColorSpaceModeGpu, affineScalarTransform} from './transforms'
 import {resolveListItems, packList, listFieldName, listCountName, listDriverPath, parseListDriverPath, isPositionDriver, listHasDrivers} from '../utilities/listProps'
 import {packStops, packConvertedStops, type ColorStop} from './kit/colorStops'
-import {composeNodeTree, collectStructuralHashInputs, type CompositionIR, type ComposeOptions} from './composer'
+import {composeNodeTree, collectStructuralHashInputs, structuralNodeOrder, LayerBuildError, type CompositionIR, type ComposeOptions} from './composer'
 import {createPipelineCache, structuralHash, type PipelineCache} from './pipelineCache'
-import {createPassManager, type PassManager} from './passManager'
+import {createPassManager, settleAll, type PassManager} from './passManager'
+import {explainCustomWgslErrors} from './wgslDiagnostics'
+import {acquireShared, registerShared, releaseShared, type SharedEntry} from './sharedPipelines'
 import {createTextureManager, type TextureManager, type RenderTexture} from './textures'
-import {createComputeDispatcher, type ComputeDispatcher} from './compute'
+import {collectComputePipelines, createComputeDispatcher, type ComputeDispatcher} from './compute'
 import {needsTransformation, boundingBoxToUVParams, screenUVToBoxLocal} from './kit/uvTransform'
 import {
     applySpring,
@@ -72,6 +74,9 @@ import {getSdfContentBounds, isSdfContentBoundsScanned} from '../utilities/sdfBo
 import {computeTreeLayout, type LayoutNodeView} from '../utilities/layout'
 import {onNaturalSizeChange} from '../utilities/naturalSize'
 import {PerformanceTracker, type PerformanceStats} from '../performanceTracker'
+import {canTimeGpu, createGpuFrameTimer, type GpuFrameTimer} from './gpuTimer'
+import {svgShapeBoundsUrl, svgUrlOfShape} from '../utilities/svgShape'
+import {meshUrlOfShape} from '../utilities/meshShape'
 import type {
     NodeMetadata,
     PropDriver,
@@ -103,6 +108,8 @@ export type {GpuFailureReason, WebGPUSupportInfo} from './support'
  * canvas. Out-of-memory and internal errors are fatal on the FIRST occurrence.
  */
 const MAX_UNCAPTURED_VALIDATION_ERRORS = 32
+/** Uncaptured validation errors count toward MAX_UNCAPTURED_VALIDATION_ERRORS within this window. */
+const VALIDATION_ERROR_WINDOW_MS = 5000
 
 /**
  * Consecutive frames that may throw before we give up. One-off exceptions (a texture that
@@ -121,6 +128,57 @@ const MAX_CONSECUTIVE_RENDER_ERRORS = 5
  * packed struct field (see uniformStore.FieldHandle). The framework templates produce this
  * shape.
  */
+/** A pointer driven by a script (see `beginScriptedInput`). Positions are uv, y down. */
+export interface ScriptedInput {
+    /** Put the pointer at (x, y), over the canvas. */
+    move(x: number, y: number): void
+    /** Press at (x, y): a click, as `events('click')` and `pointerDown` see it. */
+    press(x: number, y: number): void
+    /** Let the press go (`pointerDown` back to 0). */
+    release(): void
+    /** Take the pointer off the canvas. */
+    leave(): void
+    /** Hand the pointer back to the mouse, as it was before the script. */
+    end(): void
+}
+
+/** An open `beginScriptedInput` session: the pointer it restores at the end, and its presses. */
+interface ScriptSession {
+    open: boolean
+    saved: {pointerX: number; pointerY: number; pointerActive: boolean; pointerSeen: boolean; down: boolean}
+    presses: Set<object>
+}
+
+/** What a shader costs the GPU (see `profileGpu`). Times are milliseconds of GPU work per frame. */
+export interface GpuProfile {
+    /** Median GPU time per frame. */
+    msPerFrame: number
+    /** 90th percentile: the slow frames. */
+    p90: number
+    max: number
+    /** Frames measured. */
+    frames: number
+    /**
+     * Passes (compute dispatches + render passes) in one frame. Frames can differ (a layer that
+     * only recomputes when its input changes adds passes to some frames): this is the most any
+     * measured frame used.
+     */
+    passes: number
+    /**
+     * The most passes any measured frame left past the timer's slots (64). When above 0 the
+     * profile is PARTIAL: at least one sample, and so `msPerFrame`, `p90`, `max` and
+     * `passTimes`, leaves out that frame's passes beyond the first 64.
+     */
+    untimedPasses: number
+    /** Each pass's median GPU time, slowest first. Labels name the component and the pass
+     *  (`Galaxy · starfield: splat`, `Glass · render to texture`, `final composite`); passes
+     *  sharing a label are summed within a frame. */
+    passTimes: {label: string; ms: number; count: number}[]
+    /** The canvas size it was measured at, in device pixels. */
+    width: number
+    height: number
+}
+
 export interface GpuUniformInput {
     /** Current value (raw, or dimensionally-resolved for shape props). The store transforms it. */
     value: unknown
@@ -166,6 +224,14 @@ export interface GpuInitializeOptions {
     /** Shared wall-clock time origin (performance.now ms) for synced multi-renderer animation. */
     timeOrigin?: number
     /**
+     * Keep the drawing buffer no larger than the browser window (default true): a canvas on a
+     * page can't usefully exceed the screen. Pass false when the host shows the canvas through
+     * its own zoom (a design tool's infinite canvas) and governs resolution itself with
+     * setResolutionScale; there a frame wider than the window would otherwise be rendered at
+     * a fraction of its size and stretched back up. The GPU's texture limit always applies.
+     */
+    capToViewport?: boolean
+    /**
      * REJECTED. This renderer is WebGPU-only and throws a descriptive error if a context is
      * passed. Present only to give a clear error, not for use.
      */
@@ -194,6 +260,12 @@ interface MouseDriverState {
     liveScalar?: number
 }
 
+/** CPU state for an `auto-animate` driver. */
+interface AutoAnimateState {
+    /** The value the last driver step resolved, in the prop's own units (before its transform). */
+    liveScalar?: number
+}
+
 /** Resolved map/mouse remap bounds (plain numbers), refreshed on metadata + resize. */
 interface MapValues {
     inputMin: number
@@ -210,7 +282,7 @@ interface GpuNodeInfo {
     definition: GpuShaderDefinition
     metadata: NodeMetadata
     uniforms: GpuUniformsMap
-    domCanvas?: HTMLCanvasElement
+    domElement?: HTMLElement
 
     // Declarative flags copied from the definition (fast reads on the hot path).
     requiresRTT: boolean
@@ -226,7 +298,7 @@ interface GpuNodeInfo {
 
     // Persistent CPU driver state (survives recompose).
     mouseDriverState: Record<string, MouseDriverState>
-    autoAnimateState: Record<string, {}>
+    autoAnimateState: Record<string, AutoAnimateState>
     mapValues: Record<string, MapValues>
 
     /** Live per-field handles from the CURRENTLY BOUND composition's store (props + synthetic). */
@@ -239,7 +311,7 @@ interface QueuedRegistration {
     parentId: string | null
     metadata: NodeMetadata | null
     uniforms: GpuUniformsMap
-    domCanvas?: HTMLCanvasElement
+    domElement?: HTMLElement
 }
 
 /** A fully-built composition cached in the pipeline cache (own store + own passManager). */
@@ -261,6 +333,19 @@ interface BuiltComposition {
     validationFrames: number
     /** The GPU validation message that broke this composition, when it did. */
     broken?: string
+    /**
+     * Its pipelines have compiled (in the background, see buildComposition). Until then it is
+     * neither bound nor drawn: drawing a pipeline mid-`initAsync` throws, and building it
+     * synchronously instead is the main-thread stall async compile removes.
+     */
+    compiled: boolean
+    /** The background compile, while it runs. */
+    compiling?: Promise<void>
+    /** The shared pipelines it draws with (see sharedPipelines.ts), and whether it built them. */
+    shared?: SharedEntry
+    sharedOwner?: boolean
+    /** It borrowed pipelines that turned out not to be shareable: rebuild it on its own. */
+    unshared?: boolean
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -349,6 +434,18 @@ function shapeConfigUsesMouse(raw: unknown): boolean {
     return false
 }
 
+/** Stable per-element token for the structural hash (capturesDOM wrappers; see extraHashInputs). */
+const domElementTokens = new WeakMap<HTMLElement, number>()
+let nextDomElementToken = 1
+function domElementToken(element: HTMLElement): number {
+    let token = domElementTokens.get(element)
+    if (token === undefined) {
+        token = nextDomElementToken++
+        domElementTokens.set(element, token)
+    }
+    return token
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════════════
 // shaderRendererGPU
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -417,6 +514,7 @@ export function shaderRendererGPU() {
     let shouldAnimate = true
     let isVisible = false
     let forceFullFrameRate = false
+    let capToViewport = true
     let lastRenderTime = 0
     // Host-imposed on-screen frame interval cap (ms), 0 = default 60 FPS.
     // See setFrameRateCap — a multi-tile canvas demotes tiny tiles with this.
@@ -447,6 +545,16 @@ export function shaderRendererGPU() {
      * instead of animating content in from off-screen.
      */
     let pointerSeen = false
+    /** True while a capture drives the pointer from a script: the real mouse is ignored. */
+    let scriptedInput = false
+    /** The open `beginScriptedInput` session, the only one whose calls still act. */
+    let activeScript: ScriptSession | null = null
+    /** True while renderSyntheticFrame renders (the clock follows the synthetic delta). */
+    let syntheticFrame = false
+    /** True from a synthetic frame's driver step to its draw: other draws wait (see renderFrameInternal). */
+    let syntheticFramePending = false
+    /** A draw that arrived while a synthetic frame was pending, to request once it has drawn. */
+    let deferredDraw = false
     let cachedCanvasRect: DOMRect | null = null
     let mouseListenersNeeded = false
     let globalEventUnregister: (() => void) | null = null
@@ -471,6 +579,8 @@ export function shaderRendererGPU() {
     let firstRenderPending = false
     let onDeviceLostCallback: ((reason: string) => void) | null = null
     let deviceLostFired = false
+    /** Told which user-WGSL nodes a composition that failed GPU validation carried (gpu/recovery.ts). */
+    let onCompositionBrokenCallback: ((nodeIds: string[], message: string) => void) | null = null
 
     // ── Fatal-failure state (WebGPU unavailable / device unusable) ──────────────────────
     /**
@@ -488,17 +598,55 @@ export function shaderRendererGPU() {
     let uncapturedErrorDevice: GPUDevice | null = null
     let uncapturedErrorHandler: ((event: Event) => void) | null = null
     let uncapturedValidationErrors = 0
+    /**
+     * Structural hashes whose composition failed to BUILD (a layer threw while composing), with
+     * why. Remembered so a broken structure is reported once and not rebuilt every frame (which
+     * used to throw per frame and, after a few, stop the renderer for good); a structural change
+     * (a fixed component, a removed layer) has a new hash and is tried afresh.
+     */
+    const buildFailures = new Map<string, string>()
+    let validationWindowStart = 0
     let consecutiveRenderErrors = 0
 
     // ── Performance ─────────────────────────────────────────────────────────────────────
     const performanceTracker = new PerformanceTracker()
+    /** GPU pass timing, created on the first profileGpu call and live only while it runs. */
+    let gpuTimer: GpuFrameTimer | null = null
+    let profiling = false
+    /**
+     * The timer the frame being drawn writes its timestamps to: set only around profileGpu's own
+     * draws, so an on-demand draw landing while a profile awaits readback isn't counted in it.
+     */
+    let frameTimer: GpuFrameTimer | undefined
 
     // ── Reusable per-frame params (avoids per-frame allocation) ─────────────────────────
     const frameParams = {
         deltaTime: 0,
         pointer: {x: -10, y: -10, seen: false},
         pointerActive: false,
+        /** True while the primary button / a touch is held on this canvas (hover alone is false). */
+        pointerDown: false,
+        /** The most recent presses on this canvas, oldest first (uv, y down; `time` in seconds, `elapsed` clock). */
+        clicks: [] as {x: number; y: number; time: number}[],
+        /** The renderer's elapsed clock in seconds, the one `clicks[].time` is measured on. */
+        elapsed: 0,
+        /** One up per frame drawn (see RenderCallbackParams.frameId). */
+        frameId: 0,
         dimensions: {width: 0, height: 0},
+    }
+    /** How many presses `frameParams.clicks` keeps. Inputs that queue events cap themselves lower. */
+    const MAX_CLICK_LOG = 32
+    /** Log a press at the pointer; returns its entry in `frameParams.clicks`. */
+    const recordPress = (): {x: number; y: number; time: number} => {
+        frameParams.pointerDown = true
+        const press = {x: pointerX, y: pointerY, time: globalElapsedTime}
+        frameParams.clicks.push(press)
+        if (frameParams.clicks.length > MAX_CLICK_LOG) {
+            const dropped = frameParams.clicks.splice(0, frameParams.clicks.length - MAX_CLICK_LOG)
+            // A script tracks only its presses still in the log (the ones end() has to drop)
+            if (activeScript) for (const c of dropped) activeScript.presses.delete(c)
+        }
+        return press
     }
 
     // ── Frame loop (RAF; throttle decision lives in renderFrameInternal) ────────────────
@@ -545,7 +693,7 @@ export function shaderRendererGPU() {
         for (const [k, u] of Object.entries(node.uniforms)) {
             snap[k] = u._rawDimensional !== undefined ? u._rawDimensional : u.value
         }
-        subscribeSdfBoundsReresolve(node, snap.shapeSdfUrl)
+        subscribeSdfBoundsReresolve(node, svgShapeBoundsUrl(snap.shapeSdfUrl, snap.shape))
         return boxHalfExtentsUV(decl, snap, pxResWidth(), pxResHeight())
     }
 
@@ -935,6 +1083,19 @@ export function shaderRendererGPU() {
         return mv
     }
 
+    /**
+     * A driven scalar in the prop's own units → the value its GPU field holds. A static value goes
+     * through the prop's transform in the uniform store; a driver writes `_map_<prop>_*` bounds and
+     * `_smoothed_<prop>` directly, so apply the same transform here when it is affine (Ascii
+     * spacing `0.1 + v * 1.4`, Glass thickness, FilmStock halation, Repeater degrees → radians).
+     * Mapping between transformed bounds equals transforming the mapped value for an affine map.
+     * `mapValues` and `liveScalar` stay in prop units (the editor readout, compileTimeWhen).
+     */
+    const drivenToField = (node: GpuNodeInfo, prop: string, value: number): number => {
+        const affine = affineScalarTransform(node.uniforms[prop]?.transform)
+        return affine ? affine.offset + affine.scale * value : value
+    }
+
     const ensureMouseState = (node: GpuNodeInfo, prop: string, driver: MousePositionConfig | MouseMapConfig): MouseDriverState => {
         let s = node.mouseDriverState[prop]
         if (s) return s
@@ -1072,18 +1233,18 @@ export function shaderRendererGPU() {
                     const mv = node.mapValues[prop]
                     inits.push({name: `_map_${prop}_inputMin`, schema: d.f32, initial: mv.inputMin})
                     inits.push({name: `_map_${prop}_inputMax`, schema: d.f32, initial: mv.inputMax})
-                    inits.push({name: `_map_${prop}_outputMin`, schema: d.f32, initial: mv.outputMin})
-                    inits.push({name: `_map_${prop}_outputMax`, schema: d.f32, initial: mv.outputMax})
+                    inits.push({name: `_map_${prop}_outputMin`, schema: d.f32, initial: drivenToField(node, prop, mv.outputMin)})
+                    inits.push({name: `_map_${prop}_outputMax`, schema: d.f32, initial: drivenToField(node, prop, mv.outputMax)})
                     inits.push({name: `_map_${prop}_curve`, schema: d.f32, initial: mv.curve})
                 } else if (driver.type === 'mouse-position') {
+                    // The driver's last output, so a composition built mid-animation (a structure
+                    // the same driver step selected) draws its first frame where the old one was
                     const s = node.mouseDriverState[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.vec2f, initial: [s.currentX, 1 - s.currentY]})
-                } else if (driver.type === 'mouse') {
+                    const live = liveSmoothedPoint(node, prop)
+                    inits.push({name: `_smoothed_${prop}`, schema: d.vec2f, initial: live ?? [s.currentX, 1 - s.currentY]})
+                } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
                     const mv = node.mapValues[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: mv.outputMin})
-                } else if (driver.type === 'auto-animate') {
-                    const mv = node.mapValues[prop]
-                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: mv.outputMin})
+                    inits.push({name: `_smoothed_${prop}`, schema: d.f32, initial: drivenToField(node, prop, liveSmoothedScalar(node, prop) ?? mv.outputMin)})
                 }
             }
         }
@@ -1207,6 +1368,26 @@ export function shaderRendererGPU() {
     const listsUseMouse = (node: GpuNodeInfo): boolean =>
         Object.values(node.uniforms).some((u) => u._listSpec && listHasDrivers(u._rawList, u._listSpec))
 
+    /**
+     * The value the last driver step resolved for a mouse / auto-animate scalar, in the prop's own
+     * units (pass it through drivenToField for the `_smoothed_<prop>` field), or undefined before
+     * the driver's first step. Seeds a composition bound after that step
+     * (a fresh build or a cache hit), whose own field would otherwise hold a stale value until
+     * the next step.
+     */
+    const liveSmoothedScalar = (node: GpuNodeInfo, prop: string): number | undefined => {
+        const driver = node.metadata.maps?.[prop]
+        if (driver?.type === 'mouse') return node.mouseDriverState[prop]?.liveScalar
+        if (driver?.type === 'auto-animate') return node.autoAnimateState[prop]?.liveScalar
+        return undefined
+    }
+
+    /** {@link liveSmoothedScalar} for a mouse-position driver, as the field's post-flip vec2. */
+    const liveSmoothedPoint = (node: GpuNodeInfo, prop: string): [number, number] | undefined => {
+        const s = node.mouseDriverState[prop]
+        return s?.liveX === undefined || s.liveY === undefined ? undefined : [s.liveX, 1 - s.liveY]
+    }
+
     /** Re-drive a node's synthetic fields from current metadata/state (used on bind + resize). */
     const writeNodeSynthetic = (node: GpuNodeInfo): void => {
         writeSyntheticScalar(node, '_opacity', node.metadata.opacity ?? 1)
@@ -1235,9 +1416,16 @@ export function shaderRendererGPU() {
                     const mv = node.mapValues[prop]
                     writeSyntheticScalar(node, `_map_${prop}_inputMin`, mv.inputMin)
                     writeSyntheticScalar(node, `_map_${prop}_inputMax`, mv.inputMax)
-                    writeSyntheticScalar(node, `_map_${prop}_outputMin`, mv.outputMin)
-                    writeSyntheticScalar(node, `_map_${prop}_outputMax`, mv.outputMax)
+                    writeSyntheticScalar(node, `_map_${prop}_outputMin`, drivenToField(node, prop, mv.outputMin))
+                    writeSyntheticScalar(node, `_map_${prop}_outputMax`, drivenToField(node, prop, mv.outputMax))
                     writeSyntheticScalar(node, `_map_${prop}_curve`, mv.curve)
+                } else if (driver.type === 'mouse-position') {
+                    const live = liveSmoothedPoint(node, prop)
+                    const h = node._liveHandles?.[`_smoothed_${prop}`]
+                    if (live && h instanceof FieldHandle) h.setComponents(live[0], live[1])
+                } else if (driver.type === 'mouse' || driver.type === 'auto-animate') {
+                    const live = liveSmoothedScalar(node, prop)
+                    if (live !== undefined) writeSyntheticScalar(node, `_smoothed_${prop}`, drivenToField(node, prop, live))
                 }
             }
         }
@@ -1273,7 +1461,7 @@ export function shaderRendererGPU() {
         definition: node.definition,
         metadata: node.metadata,
         handles,
-        domCanvas: node.domCanvas,
+        domElement: node.domElement,
     })
 
     const buildRegistryView = (
@@ -1302,6 +1490,7 @@ export function shaderRendererGPU() {
             store: {
                 gpuAccessor: (h, layoutVar) => (store ? store.gpuAccessor(h as never, layoutVar) : ''),
                 layout: store?.layout,
+                keyOf: (id) => (store ? store.keyOf(id) : nodeKey(id)),
             },
         }
     }
@@ -1351,7 +1540,7 @@ export function shaderRendererGPU() {
             const driver = node?.metadata.maps?.[prop]
             if (!node || !driver || driver.type !== 'map') return undefined
             const mv = ensureMapValues(node, prop, driver)
-            return {inputMin: mv.inputMin, inputMax: mv.inputMax, outputMin: mv.outputMin, outputMax: mv.outputMax, curve: mv.curve}
+            return {inputMin: mv.inputMin, inputMax: mv.inputMax, outputMin: drivenToField(node, prop, mv.outputMin), outputMax: drivenToField(node, prop, mv.outputMax), curve: mv.curve}
         },
         // Back GpuFragmentParams.getCpuValue for a DRIVEN prop read by a compute hook — the driver
         // resolves CPU-side each frame (updateMouseDrivers / updateAutoAnimate) but writes only the
@@ -1415,9 +1604,21 @@ export function shaderRendererGPU() {
      *     prop is also compileTimeWhen, so this covers it too (redundant with the count above, and
      *     equally count-keyed since `_lastCompiledValue` only moves on a count change).
      */
-    const extraHashInputs = (): string[] => {
+    /**
+     * `alias` + `order`: the id-free variant for the share key (see shareKeyFor). Ids become
+     * tree positions, nodes are visited in tree order, and map sources (custom ids) become the
+     * position of the node they resolve to.
+     */
+    const extraHashInputs = (alias?: (id: string) => string, order?: readonly string[]): string[] => {
         const parts: string[] = []
-        for (const [id, node] of nodes) {
+        const visiting: Iterable<[string, GpuNodeInfo]> = order
+            ? order.flatMap((nid) => {
+                const n = nodes.get(nid)
+                return n ? [[nid, n] as [string, GpuNodeInfo]] : []
+            })
+            : nodes
+        for (const [rawId, node] of visiting) {
+            const id = alias ? alias(rawId) : rawId
             const m = node.metadata
             // opacity<1 is a COMPILE-TIME branch for every node, not just the analytic ones: the
             // sibling loop skips the blend entirely for a first child at opacity 1 (`needsRTT`), and
@@ -1426,10 +1627,22 @@ export function shaderRendererGPU() {
             // composition that never reads `_opacity` — the slider would do nothing. Same-bucket
             // edits (0.9 → 0.5) keep an identical fingerprint and stay a pure uniform patch.
             parts.push(`aopac:${id}:${(m.opacity ?? 1) < 1}`)
+            // A capturesDOM node's HTML wrapper is baked into its composition (the HTMLInCanvas
+            // capture host closes over it at build time). Frameworks register before the wrapper
+            // exists and re-register once it mounts (or remounts as a new element); without its
+            // identity here that re-registration hashes identically and the pipeline cache hands
+            // back the composition that has nothing to capture.
+            if (node.domElement) parts.push(`dom:${id}:${domElementToken(node.domElement)}`)
             // `stopCount` is the synthetic field expandColorStops adds only for a colorStops shader,
             // so its presence marks one; its value is the exact compile-time branch input.
             const sc = node.uniforms.stopCount?.value
             if (typeof sc === 'number') parts.push(`stops:${id}:${sc > 1 ? sc : 0}`)
+            // A custom SVG shape's identity (see updateUniformValue): its field is built per URL.
+            const svgUrl = node.uniforms.shape ? svgUrlOfShape(node.uniforms.shape.value) : ''
+            if (svgUrl) parts.push(`svg:${id}:${svgUrl}`)
+            // A 3D model shape's identity: its field producer is built per model URL.
+            const meshUrl = node.uniforms.shape ? meshUrlOfShape(node.uniforms.shape.value) : ''
+            if (meshUrl) parts.push(`mesh:${id}:${meshUrl}`)
             // compileTimeWhen props: fold in the value the current compile bucket was keyed to.
             for (const [prop, u] of Object.entries(node.uniforms)) {
                 if (!u.compileTimeWhen) continue
@@ -1454,7 +1667,13 @@ export function shaderRendererGPU() {
                     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
                     .map(([p, dr]) => {
                         const cfg = dr as {type: string; source?: string; channel?: string; axis?: string}
-                        return `${p}=${cfg.type}:${cfg.source ?? ''}:${cfg.channel ?? ''}:${cfg.axis ?? ''}`
+                        const source = alias && cfg.source
+                            ? (() => {
+                                const resolved = findNodeByCustomId(cfg.source!)
+                                return resolved ? `@${alias(resolved)}` : `?${cfg.source}`
+                            })()
+                            : cfg.source ?? ''
+                        return `${p}=${cfg.type}:${source}:${cfg.channel ?? ''}:${cfg.axis ?? ''}`
                     })
                     .join(',')
                 parts.push(`mapfp:${id}:${fp}`)
@@ -1468,6 +1687,38 @@ export function shaderRendererGPU() {
         const reg = buildRegistryView(null, null)
         const base = collectStructuralHashInputs(reg, composeOptions())
         return structuralHash([...base, ...extraHashInputs()])
+    }
+
+    /**
+     * Every registered node in tree order (the order the hash visits them), then any node not
+     * under the root. A node's index here names its uniform struct member (`n_<index>`), so the
+     * generated code doesn't depend on layer ids or on the order layers registered in.
+     */
+    const nodeOrder = (): string[] => {
+        const inTree = structuralNodeOrder(buildRegistryView(null, null))
+        const placed = new Set(inTree)
+        for (const id of nodes.keys()) if (!placed.has(id)) inTree.push(id)
+        return inTree
+    }
+
+    /**
+     * The key other renderers on this device share compiled pipelines under
+     * (sharedPipelines.ts): the structural hash inputs with every layer id replaced by its
+     * position, so two shaders an agent built separately but identically match, not only
+     * duplicates. Kept as full text, never digested: a collision here would hand one shader
+     * another's program, and there are far more structures across a canvas than in one
+     * renderer's cache. `layout` is the store's schema signature: a borrower binds its own
+     * buffer through the owner's layout, so the two must lay their data out identically even
+     * if something that shapes the fields slipped past the structural inputs.
+     */
+    const shareKeyFor = (order: readonly string[], layout: string): string => {
+        const position = new Map(order.map((id, i) => [id, i]))
+        const alias = (id: string): string => {
+            const i = position.get(id)
+            return i === undefined ? `?${id}` : String(i)
+        }
+        const base = collectStructuralHashInputs(buildRegistryView(null, null), composeOptions(), alias)
+        return ['share', ...base, ...extraHashInputs(alias, order), `layout:${layout}`].join('\u0001')
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────
@@ -1491,25 +1742,73 @@ export function shaderRendererGPU() {
         if (!root || !textureManager || !dispatcher) throw new Error('[gpu] buildComposition before init')
         const store = createUniformStore(root, {systemSchema: SystemUniforms as never})
         const handlesById = new Map<string, NodeHandles>()
-        for (const [id, node] of nodes) {
-            handlesById.set(id, store.defineNode(id, buildFieldInits(node)))
-        }
+        // Positional member names in tree order: see nodeOrder
+        const order = nodeOrder()
+        order.forEach((id, i) => {
+            handlesById.set(id, store.defineNode(id, buildFieldInits(nodes.get(id)!), `n_${i}`))
+        })
         store.defineSystem()
         store.finalize()
+        const shareKey = shareKeyFor(order, schemaSignature(store.schema))
 
         const registry = buildRegistryView(store, handlesById)
-        const ir = composeNodeTree(registry, composeOptions())
+        let ir: CompositionIR
+        // Compute pipelines the shaders create while composing are collected so they compile
+        // in the background with the render pipelines (see compileInBackground)
+        let computePipelines: {initAsync(): Promise<void>}[] = []
+        try {
+            const collected = collectComputePipelines(() => composeNodeTree(registry, composeOptions()))
+            ir = collected.result
+            computePipelines = collected.pipelines
+        } catch (e) {
+            // A layer failed to build: release what was made for it, and let the caller record it.
+            try {
+                store.destroy()
+            } catch {
+                /* already gone */
+            }
+            throw e
+        }
         const pm = createPassManager(root, {textureManager, dispatcher})
         // A composition carrying user-authored WGSL builds its pipelines inside a validation
         // scope: a body that fails to compile marks THIS composition broken (nothing draws until
         // the structure changes) instead of counting toward the fatal uncaptured-error limit.
         // The first frames render inside a scope too (see `render`), since a pipeline may only
         // be realised on first use.
-        const bc: BuiltComposition = {hash, store, ir, passManager: pm, handlesById, fresh: true, validationFrames: 3}
+        const bc: BuiltComposition = {hash, store, ir, passManager: pm, handlesById, fresh: true, validationFrames: 3, compiled: false}
         const device = ir.usesCustomWgsl ? root.device : undefined
         if (device) device.pushErrorScope('validation')
         try {
-            pm.setComposition(ir, store.bindGroup, bufferSize(), mediaResourcesFromIr(ir))
+            // Another renderer on this device with the same structure already built these
+            // passes: draw with its pipelines, binding our own buffer through its layout
+            let shared = acquireShared(root, shareKey)
+            if (shared && !sharedMatches(shared, ir)) {
+                releaseShared(root, shared)
+                shared = null
+            }
+            // Held by the composition from here, so a pass setup that throws (a layer's
+            // bindInputs hook) releases the reference through disposeComposition
+            if (shared) bc.shared = shared
+            const uniformBindGroup = shared && store.buffer
+                ? root.createBindGroup(shared.uniformLayout as never, {[UNIFORM_ENTRY_KEY]: store.buffer} as never) as TgpuBindGroup
+                : store.bindGroup
+            const extra = collectComputePipelines(() => pm.setComposition(ir, uniformBindGroup, bufferSize(), mediaResourcesFromIr(ir), shared?.passes))
+            computePipelines = computePipelines.concat(extra.pipelines)
+            if (!shared && store.layout) {
+                const own = registerShared(root, shareKey, store.layout, pm.sharedPasses(), pm.compile())
+                if (own) {
+                    bc.shared = own
+                    bc.sharedOwner = true
+                }
+            }
+            // Inside the scope: the WGSL is generated and the shader module created now,
+            // synchronously; only the pipeline compile itself runs in the background
+            compileInBackground(bc, computePipelines)
+        } catch (e) {
+            // Never added to liveCompositions: tear it down here, layer onCleanup first (the
+            // textures and buffers layers allocated while composing), and drop its shared entry
+            disposeComposition(bc)
+            throw e
         } finally {
             // Pop in `finally`: a synchronous throw above must not leave the scope open (it would
             // swallow every later validation error on the device and unbalance the scope stack).
@@ -1522,16 +1821,120 @@ export function shaderRendererGPU() {
             }
         }
         liveCompositions.add(bc)
+        // A new composition (a fixed body, an added or removed layer) starts with a clean slate:
+        // errors the previous one raised say nothing about this one.
+        uncapturedValidationErrors = 0
         return bc
     }
 
-    /** Record a validation failure against one composition and tell the author once. */
+    /**
+     * Start compiling `bc`'s pipelines off the main thread. Until they're ready the composition
+     * already on screen keeps drawing (or nothing, on a first build), so adding a heavy layer
+     * no longer stalls every other shader sharing the GPU. A failure for a composition with
+     * custom WGSL marks it broken (as a validation error would); any other failure falls back
+     * to drawing it, whose synchronous build then reports the error the way it always has.
+     */
+    const compileInBackground = (bc: BuiltComposition, computePipelines: {initAsync(): Promise<void>}[]): void => {
+        const pending: Promise<void>[] = []
+        const renderCompile = bc.passManager.compile()
+        if (renderCompile) pending.push(renderCompile)
+        for (const p of computePipelines) pending.push(p.initAsync())
+        // Borrowed pipelines are only usable once their owner's compile says so
+        const borrowed = bc.shared && !bc.sharedOwner ? bc.shared : null
+        if (borrowed) pending.push(borrowed.ready.then((ok) => {
+            if (!ok) bc.unshared = true
+        }))
+        if (!pending.length) {
+            bc.compiled = true
+            return
+        }
+        const done = (): void => {
+            if (bc.unshared) {
+                bc.compiling = undefined
+                // Evicted while it compiled: already disposed, and the hash may now hold a rebuild
+                if (!liveCompositions.has(bc)) return
+                // Never bound: drop it, and the next frame builds this structure on its own. A
+                // live composition is its hash's cache entry, so this releases `bc` itself
+                pipelineCache.release(bc.hash)
+                requestRender()
+                return
+            }
+            bc.compiled = true
+            bc.compiling = undefined
+            // Values set while it compiled went to the composition on screen: re-seed on bind
+            bc.fresh = false
+            if (liveCompositions.has(bc)) requestRender()
+        }
+        bc.compiling = settleAll(pending).then(done, (error: unknown) => {
+            // Device loss rejects every compile in flight: the loss handler owns recovery
+            if (deviceLostFired) {
+                bc.compiling = undefined
+                return
+            }
+            if (bc.ir.usesCustomWgsl && !bc.broken) markBroken(bc, error instanceof Error ? error.message : String(error))
+            done()
+        })
+    }
+
+    /**
+     * Wait until the composition the current structure needs has compiled, so a capture or an
+     * export frame draws it rather than the one it replaces. Builds it now if no frame has yet.
+     */
+    const awaitCompile = async (): Promise<void> => {
+        for (let attempt = 0; attempt < 4; attempt++) {
+            if (failureReason || !root) return
+            if (structuralDirty || desiredHash === null) {
+                desiredHash = computeStructuralHash()
+                structuralDirty = false
+            }
+            if (desiredHash === null || buildFailures.has(desiredHash)) return
+            let bc: BuiltComposition
+            try {
+                bc = pipelineCache.getOrBuild(desiredHash, () => buildComposition(desiredHash!))
+            } catch {
+                return // the next frame builds it again and reports the failure
+            }
+            if (bc.compiled || !bc.compiling) return
+            await bc.compiling.catch(() => {})
+        }
+    }
+
+    /**
+     * Record a validation failure against one composition and tell the author once. The GPU's own
+     * message rarely names anything in their code ("Invalid ShaderModule … due to a previous
+     * error"), so the user-written functions are first compiled on their own and, when the
+     * compiler finds errors there, those are reported instead, against the author's lines.
+     */
     const markBroken = (bc: BuiltComposition, message: string): void => {
         bc.broken = message
+        const device = root?.device
+        if (!device || bc.ir.customWgslSources.length === 0) {
+            reportBroken(bc, message)
+            return
+        }
+        void explainCustomWgslErrors(device, bc.ir.customWgslSources).catch(() => null).then((explained) => {
+            if (explained) bc.broken = explained
+            reportBroken(bc, explained ?? message)
+        })
+    }
+
+    const reportBroken = (bc: BuiltComposition, message: string): void => {
         authorError(
             '[gpu] a shader in this composition failed GPU validation — it will not draw until it changes. ' +
             'If you are writing a wgsl`…` body, the message below points at the line:\n' + message,
         )
+        // Only for the composition the current structure asks for, drawn yet or not (a broken
+        // replacement never binds, so waiting for that would never tell recovery). A late
+        // verdict on one the structure already moved past (the author fixed the body, a new
+        // revision under the same layer id) must not switch off the fixed layer.
+        const currentHash = structuralDirty ? computeStructuralHash() : desiredHash
+        if (onCompositionBrokenCallback && liveCompositions.has(bc) && bc.hash === currentHash) {
+            try {
+                onCompositionBrokenCallback([...bc.ir.customWgslNodeIds], message)
+            } catch (e) {
+                debugError('[gpu] onCompositionBroken callback threw:', e)
+            }
+        }
     }
 
     const disposeComposition = (bc: BuiltComposition): void => {
@@ -1554,8 +1957,19 @@ export function shaderRendererGPU() {
         } catch (e) {
             debugError('[gpu] store destroy error:', e)
         }
+        if (bc.shared && root) releaseShared(root, bc.shared)
+        bc.shared = undefined
         liveCompositions.delete(bc)
         if (boundComposition === bc) boundComposition = null
+    }
+
+    /** A shared entry fits this composition only if every pass samples the same textures. */
+    const sharedMatches = (entry: SharedEntry, ir: CompositionIR): boolean => {
+        const passes = [...ir.rttPasses.map((p) => p.fragment), ir.finalPass]
+        if (passes.length !== entry.passes.length) return false
+        return passes.every((f, i) =>
+            f.reads.join('|') === entry.passes[i].reads.join('|') &&
+            f.externalReads.join('|') === entry.passes[i].externalReads.join('|'))
     }
 
     /** Point every node's live handles at `bc`'s store; re-seed the buffer on a cache hit. */
@@ -1634,7 +2048,7 @@ export function shaderRendererGPU() {
         metadata: NodeMetadata | null,
         uniforms: GpuUniformsMap = {},
         componentDefinition?: GpuShaderDefinition,
-        domCanvas?: HTMLCanvasElement,
+        domElement?: HTMLElement,
     ): void => {
         // A permanently-failed renderer accepts nothing: hosts keep registering children
         // (mount, reset signals, prop changes) long after we've given up, and queuing them
@@ -1660,7 +2074,7 @@ export function shaderRendererGPU() {
         // Queue if the renderer is not ready (registration race).
         if (!isRendererReady) {
             const existing = pendingRegistrationQueue.findIndex((item) => item.id === id)
-            const entry: QueuedRegistration = {id, definition: componentDefinition, parentId, metadata, uniforms, domCanvas}
+            const entry: QueuedRegistration = {id, definition: componentDefinition, parentId, metadata, uniforms, domElement}
             if (existing !== -1) {
                 pendingRegistrationQueue[existing] = entry
                 // The replacement snapshot is newer than anything parked for this id —
@@ -1715,7 +2129,7 @@ export function shaderRendererGPU() {
             definition: componentDefinition,
             metadata: nodeMetadata,
             uniforms,
-            domCanvas,
+            domElement,
             requiresRTT: !!componentDefinition.requiresRTT,
             requiresChild: !!componentDefinition.requiresChild,
             blendWithChildren: !!componentDefinition.blendWithChildren,
@@ -1803,6 +2217,7 @@ export function shaderRendererGPU() {
             return
         }
 
+        const previousValue = u.value
         u.value = value
         writePropHandle(node, uniformName, value)
 
@@ -1832,6 +2247,19 @@ export function shaderRendererGPU() {
 
         // A shape sub-prop may have toggled a mouse driver inside the `shape` JSON.
         if (uniformName === 'shape') updateMouseListenerRegistration()
+
+        // A different SVG is a different shape: its field (and outline) are built at compose time
+        // from `shape.svgUrl`, so a new URL recomposes — the job `shapeSdfUrl` (compileTime) did when
+        // every SVG had a `.bin`. Fingerprinted in `extraHashInputs` so the cache can't serve the old.
+        if (uniformName === 'shape' && svgUrlOfShape(previousValue) !== svgUrlOfShape(value)) {
+            markStructuralDirty()
+            return
+        }
+        // Same for a 3D model: its GPU geometry is loaded per URL at compose time.
+        if (uniformName === 'shape' && meshUrlOfShape(previousValue) !== meshUrlOfShape(value)) {
+            markStructuralDirty()
+            return
+        }
 
         // A prop edit may change a stacked child's measured size (fontSize, radius, text…) —
         // re-run layout when any layout group exists. Cheap guard; the pass itself is deferred
@@ -1944,8 +2372,8 @@ export function shaderRendererGPU() {
                     if (driver.type === 'map') {
                         writeSyntheticScalar(node, `_map_${key}_inputMin`, mv.inputMin)
                         writeSyntheticScalar(node, `_map_${key}_inputMax`, mv.inputMax)
-                        writeSyntheticScalar(node, `_map_${key}_outputMin`, mv.outputMin)
-                        writeSyntheticScalar(node, `_map_${key}_outputMax`, mv.outputMax)
+                        writeSyntheticScalar(node, `_map_${key}_outputMin`, drivenToField(node, key, mv.outputMin))
+                        writeSyntheticScalar(node, `_map_${key}_outputMax`, drivenToField(node, key, mv.outputMax))
                         writeSyntheticScalar(node, `_map_${key}_curve`, mv.curve)
                     }
                 }
@@ -2045,7 +2473,10 @@ export function shaderRendererGPU() {
         const deltaTime = frameParams.deltaTime
         // Locked: the clock is the sum of the synthetic deltas, exactly — never a wall-clock read,
         // which would jitter `time` by sub-ms amounts between otherwise identical frames.
-        globalElapsedTime = frameLocked
+        // Synthetic frames (captures) advance by their own delta too: under a shared wall-clock
+        // origin they'd otherwise render seconds of animation in milliseconds of real time, so
+        // `time` and click ages would barely move across a filmstrip.
+        globalElapsedTime = frameLocked || syntheticFrame
             ? globalElapsedTime + deltaTime
             : deriveElapsedTime(sharedTimeOrigin, globalElapsedTime, deltaTime, performance.now())
 
@@ -2133,12 +2564,14 @@ export function shaderRendererGPU() {
                     const [nx, vx] = applySpring(state.currentX, state.velocityX, target, smoothing, momentum, deltaTime)
                     state.currentX = nx
                     state.velocityX = vx
-                    const smoothed01 = Math.max(0.001, nx)
+                    // Clamp to [0.001, 1]: the pointer is tracked window-wide, so off the frame it runs
+                    // past 0..1 and the remap below would extrapolate beyond outputMin/outputMax.
+                    const smoothed01 = Math.min(Math.max(0.001, nx), 1)
                     // The composer reads _smoothed_<prop> as the FINAL value, so remap on CPU.
                     const mv = node.mapValues[propName]
                     const resolved = mv ? mv.outputMin + (mv.outputMax - mv.outputMin) * Math.pow(smoothed01, Math.pow(2, -mv.curve * 2)) : smoothed01
                     state.liveScalar = resolved
-                    writeSyntheticScalar(node, `_smoothed_${propName}`, resolved)
+                    writeSyntheticScalar(node, `_smoothed_${propName}`, drivenToField(node, propName, resolved))
                 }
             }
 
@@ -2175,7 +2608,8 @@ export function shaderRendererGPU() {
                         markStructuralDirty()
                     }
                 }
-                writeSyntheticScalar(node, `_smoothed_${propName}`, newValue)
+                node.autoAnimateState[propName].liveScalar = newValue
+                writeSyntheticScalar(node, `_smoothed_${propName}`, drivenToField(node, propName, newValue))
             }
         }
     }
@@ -2218,8 +2652,8 @@ export function shaderRendererGPU() {
         clampToTextureCapPure(w, h, {
             maxTextureDim: cachedMaxTextureDim,
             pixelRatio,
-            viewportWidth: typeof window !== 'undefined' ? window.innerWidth : w,
-            viewportHeight: typeof window !== 'undefined' ? window.innerHeight : h,
+            viewportWidth: capToViewport && typeof window !== 'undefined' ? window.innerWidth : Infinity,
+            viewportHeight: capToViewport && typeof window !== 'undefined' ? window.innerHeight : Infinity,
         })
 
     const basePixelRatio = (): number => {
@@ -2304,6 +2738,8 @@ export function shaderRendererGPU() {
         // textures still hold last frame's content, so there is no zeroed texture to refill.
         if (anyTextureRecreated) {
             for (const c of liveCompositions) {
+                // Still compiling: drawing it now would stall on a synchronous build
+                if (!c.compiled) continue
                 writeSystemUniforms(c.store)
                 c.store.flush()
                 c.passManager.repaintRtt()
@@ -2397,24 +2833,8 @@ export function shaderRendererGPU() {
         }
     }
 
-    const renderFrameInternal = (overrideDeltaTime?: number, frameTime?: number): void => {
-        if (failureReason || !canRender()) return
-
-        const cpuStart = performance.now()
-        // The RAF timestamp when there is one: frameGate's 60 FPS cap relies on it (see there).
-        const now = frameTime ?? cpuStart
-        let delta: number
-        if (overrideDeltaTime !== undefined) {
-            delta = overrideDeltaTime // synthetic: bypass throttle + clamp
-        } else {
-            const gate = frameGate(now, {lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap})
-            if (!gate.render) return
-            delta = gate.deltaTime
-        }
-        lastRenderTime = now
-
-        if (enablePerformanceTracking) performance.mark('shader-cpu-start')
-
+    /** Per-frame params for a frame stepping `delta` seconds, read synchronously by drivers and callbacks. */
+    const prepareFrame = (delta: number): void => {
         // Per-frame params — read synchronously by driver + shader callbacks below.
         // Shader CPU callbacks (PixelThrow, ChromaFlow, Shatter, ...) do raw
         // distance/velocity math on frameParams.pointer without checking
@@ -2434,8 +2854,52 @@ export function shaderRendererGPU() {
         frameParams.pointer.y = hasRealPointer ? pointerY : 0.5
         frameParams.pointer.seen = pointerSeen
         frameParams.pointerActive = pointerActive
+        frameParams.frameId++
         frameParams.dimensions.width = currentWidth
         frameParams.dimensions.height = currentHeight
+    }
+
+    /** One frame's driver step: the clock, mouse/auto drivers, animated time, child bounds, layout. */
+    const stepDrivers = (): void => {
+        updateMouseDrivers()
+        // Published once this frame's step has advanced the clock, so callbacks see the same
+        // `time` the shader's uniforms carry
+        frameParams.elapsed = globalElapsedTime
+        updateAnimatedTime()
+        updateChildBounds() // Repeater child-shape bounds refresh
+        runLayoutPassIfDirty() // group layout re-arrange (deferred from prop/metadata edits)
+    }
+
+    /**
+     * Draw one frame. `driversStepped`: the caller already ran prepareFrame + stepDrivers for it
+     * (renderSyntheticFrame, which waits for the structure that step selected before drawing).
+     */
+    const renderFrameInternal = (overrideDeltaTime?: number, frameTime?: number, driversStepped = false): void => {
+        if (failureReason || !canRender()) return
+        // A synthetic frame has prepared the shared frame state (delta, frameId, clock, pointer)
+        // and is waiting for its compile: drawing now would step over it, so this draw runs once
+        // that frame has drawn
+        if (syntheticFramePending && !driversStepped) {
+            deferredDraw = true
+            return
+        }
+
+        const cpuStart = performance.now()
+        // The RAF timestamp when there is one: frameGate's 60 FPS cap relies on it (see there).
+        const now = frameTime ?? cpuStart
+        let delta: number
+        if (overrideDeltaTime !== undefined) {
+            delta = overrideDeltaTime // synthetic: bypass throttle + clamp
+        } else {
+            const gate = frameGate(now, {lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap})
+            if (!gate.render) return
+            delta = gate.deltaTime
+        }
+        lastRenderTime = now
+
+        if (enablePerformanceTracking) performance.mark('shader-cpu-start')
+
+        if (!driversStepped) prepareFrame(delta)
 
         let built: BuiltComposition | null = null
         let renderComp: BuiltComposition | null = null
@@ -2450,10 +2914,7 @@ export function shaderRendererGPU() {
         try {
             runFrameSequence({
                 updateDrivers: () => {
-                    updateMouseDrivers()
-                    updateAnimatedTime()
-                    updateChildBounds() // Repeater child-shape bounds refresh
-                    runLayoutPassIfDirty() // group layout re-arrange (deferred from prop/metadata edits)
+                    if (!driversStepped) stepDrivers()
                 },
                 ensureComposition: () => {
                     // Recompute the structural hash only when a structural change is pending.
@@ -2462,8 +2923,32 @@ export function shaderRendererGPU() {
                         structuralDirty = false
                     }
                     if (desiredHash === null) return false // no root composed yet
-                    built = pipelineCache.getOrBuild(desiredHash, () => buildComposition(desiredHash!))
-                    bindComposition(built)
+                    // A structure that failed to build draws nothing until it changes
+                    if (buildFailures.has(desiredHash)) return false
+                    let candidate: BuiltComposition
+                    try {
+                        candidate = pipelineCache.getOrBuild(desiredHash, () => buildComposition(desiredHash!))
+                    } catch (e) {
+                        // Only an author-written layer (a custom WGSL / agent component, stamped
+                        // with a `revision`) is contained here: a later edit can fix it. Anything
+                        // else keeps the old contract — a library shader that can't build, or a
+                        // renderer-wide verdict (limit-exceeded), stops the renderer so the host
+                        // shows its fallback.
+                        const authored = e instanceof LayerBuildError && !!nodes.get(e.nodeId)?.definition?.revision
+                        if (!authored) throw e
+                        const message = e.message
+                        // Remembered under this structure, so later frames skip it and
+                        // getCompositionError() reports it; a fixed body has a new hash
+                        buildFailures.set(desiredHash, message)
+                        while (buildFailures.size > 16) buildFailures.delete(buildFailures.keys().next().value!)
+                        authorError(`[gpu] a layer failed to build — it draws nothing until it changes:\n${message}`)
+                        return false
+                    }
+                    // Still compiling in the background: keep drawing the composition on
+                    // screen (nothing, on a first build) until it's ready
+                    if (!candidate.compiled) return !!boundComposition?.compiled
+                    built = candidate
+                    bindComposition(candidate)
                     return !!boundComposition
                 },
                 beforeRender: () => runCallbacks(boundComposition!.ir.onBeforeRender),
@@ -2473,7 +2958,10 @@ export function shaderRendererGPU() {
                 },
                 render: () => {
                     if (enablePerformanceTracking) performance.mark('shader-gpu-start')
-                    renderComp = pipelineCache.renderValue ?? built
+                    // The composition on screen keeps drawing while a new one compiles in the
+                    // background (ensureComposition leaves it bound), so a recompile never
+                    // flashes; once the new one has compiled it draws straight away.
+                    renderComp = built ?? boundComposition
                     // A composition a custom WGSL body broke draws nothing (the last good frame
                     // stays up) until the structure — a fixed body, a new revision — changes.
                     if (renderComp?.broken) return false
@@ -2484,7 +2972,7 @@ export function shaderRendererGPU() {
                         // afterCompute: re-flush field patches written during compute-node collection
                         // (setExtraField) so they reach the GPU before this frame's passes encode —
                         // see passManager.render's comment (one-frame _vf* domain mismatch otherwise).
-                        comp?.passManager.render(context, frameParams, () => boundComposition?.store.flush())
+                        comp?.passManager.render(context, frameParams, () => boundComposition?.store.flush(), frameTimer)
                     } finally {
                         // Pop in `finally` so a throwing frame cannot leave the scope open.
                         if (scopeDevice && comp) {
@@ -2511,7 +2999,7 @@ export function shaderRendererGPU() {
                     }
                 },
                 markReady: () => {
-                    pipelineCache.markReady(desiredHash!)
+                    if (built) pipelineCache.markReady(desiredHash!)
                     if (firstRenderPending && !hasEmittedReady) {
                         hasEmittedReady = true
                         firstRenderPending = false
@@ -2544,6 +3032,27 @@ export function shaderRendererGPU() {
 
     const renderFrame = (frameTime?: number): void => renderFrameInternal(undefined, frameTime)
 
+    /** The awaited draw in progress (or queued last): the next one starts after it. */
+    let drawQueue: Promise<unknown> = Promise.resolve()
+    /** Bumped by cleanup(): a draw asked for in an earlier session never touches a later one. */
+    let drawSession = 0
+
+    /**
+     * Run an awaited draw (a synthetic frame, a capture, a profile) after the ones already asked
+     * for. Each waits for compiles between preparing the shared frame state and drawing, so two
+     * running at once would draw with each other's timing; one at a time, in call order.
+     */
+    const inDrawOrder = <T>(draw: (live: () => boolean) => Promise<T>, stale: T): Promise<T> => {
+        // A draw asked for before cleanup() is dropped (resolving with `stale`), even if the
+        // host has initialized again by the time its turn comes: it must not step the new
+        // session's clocks or draw into it. `live` lets it re-check after its own awaits.
+        const session = drawSession
+        const live = (): boolean => session === drawSession
+        const run = drawQueue.then(() => (live() ? draw(live) : stale))
+        drawQueue = run.catch(() => undefined)
+        return run
+    }
+
     /**
      * Force one frame now and wait for it, bypassing the frame-rate throttle. Used by the
      * capture paths (screenshot, thumbnail, recording setup) that must read pixels straight
@@ -2559,13 +3068,21 @@ export function shaderRendererGPU() {
         // and usually log — an exception on every browser that can't run WebGPU.
         if (failureReason) return
         if (!canRender()) throw new Error('Renderer is not ready')
+        return inDrawOrder((live) => renderAndWaitNow(live, options), undefined)
+    }
+
+    const renderAndWaitNow = async (live: () => boolean, options?: {waitForGpu?: boolean}): Promise<void> => {
+        // A capture must show the current structure, not the one it replaces
+        await awaitCompile()
+        if (!live() || failureReason || !canRender()) return
         const wasAnimating = frameLoop.running
         if (wasAnimating) stopAnimation()
         lastRenderTime = 0
         // Locked: repaint without advancing the timeline (the host owns the clock).
         renderFrameInternal(frameLocked ? 0 : undefined)
         if (root && options?.waitForGpu !== false) await awaitGpuIdle(root)
-        if (wasAnimating) startAnimation()
+        // Torn down during the fence: the loop belongs to the old session, leave it stopped
+        if (wasAnimating && live()) startAnimation()
     }
 
     /**
@@ -2587,14 +3104,203 @@ export function shaderRendererGPU() {
      * Do NOT skip the fence if you intend to read the canvas some other way, hand the device
      * to another renderer, or just assume the frame has landed.
      */
+    /**
+     * Drive the pointer from a script instead of the mouse, for captures that must show
+     * interaction (a click, a drag) on purpose. Writes exactly the state the mouse handlers
+     * write, so `pointer`, `pointerVelocity`, `pointerDown`, clicks and mouse-driven props all see
+     * what a real pointer would produce. The real mouse is ignored until `end()`, which restores
+     * the pointer as it was. Pair it with `renderSyntheticFrame` to step time.
+     */
+    /**
+     * Why the shader isn't drawing its current structure, or null when it is: a layer that failed
+     * to build, or a composition that failed GPU validation (a custom WGSL body that doesn't
+     * compile). Lets a host or tool say so instead of showing a silent black frame.
+     */
+    const getCompositionError = (): string | null => {
+        if (failureReason) return `the renderer stopped (${failureReason})`
+        if (desiredHash !== null && buildFailures.has(desiredHash)) return buildFailures.get(desiredHash)!
+        // The composition the current structure built, else the one on screen
+        return boundComposition?.broken ?? pipelineCache.renderValue?.broken ?? null
+    }
+
+    const beginScriptedInput = (): ScriptedInput => {
+        // One script drives the pointer at a time. A new one takes over from a session still
+        // open: the old handle goes inert, and the new one inherits the pointer as it was
+        // before ANY script and the presses still to drop, so ending it restores the mouse.
+        const previous = activeScript
+        if (previous) previous.open = false
+        const session: ScriptSession = previous
+            ? {open: true, saved: previous.saved, presses: previous.presses}
+            : {open: true, saved: {pointerX, pointerY, pointerActive, pointerSeen, down: frameParams.pointerDown}, presses: new Set()}
+        activeScript = session
+        scriptedInput = true
+        const move = (x: number, y: number): void => {
+            if (!session.open) return
+            pointerX = x
+            pointerY = y
+            pointerSeen = true
+            pointerActive = true
+        }
+        return {
+            move,
+            press(x: number, y: number) {
+                if (!session.open) return
+                move(x, y)
+                session.presses.add(recordPress())
+            },
+            release() {
+                if (session.open) frameParams.pointerDown = false
+            },
+            leave() {
+                if (!session.open) return
+                pointerActive = false
+                frameParams.pointerDown = false
+            },
+            end() {
+                if (!session.open) return
+                session.open = false
+                activeScript = null
+                scriptedInput = false
+                if (session.presses.size) {
+                    // A new array, so trackers that compare by identity see the change
+                    frameParams.clicks = frameParams.clicks.filter((c) => !session.presses.has(c))
+                    session.presses.clear()
+                }
+                const {saved} = session
+                pointerX = saved.pointerX
+                pointerY = saved.pointerY
+                pointerActive = saved.pointerActive
+                pointerSeen = saved.pointerSeen
+                frameParams.pointerDown = saved.down
+            },
+        }
+    }
+
     const renderSyntheticFrame = async (deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
         // A NaN/Infinity delta would poison every clock (global time + per-node accumulators)
         // for the life of the renderer. Reject before touching any state.
         if (!Number.isFinite(deltaSeconds)) {
             throw new TypeError(`[gpu] renderSyntheticFrame: deltaSeconds must be a finite number, got ${deltaSeconds}`)
         }
-        renderFrameInternal(deltaSeconds)
+        return inDrawOrder((live) => renderSyntheticFrameNow(live, deltaSeconds, options), undefined)
+    }
+
+    const renderSyntheticFrameNow = async (live: () => boolean, deltaSeconds: number, options?: {waitForGpu?: boolean}): Promise<void> => {
+        // An export frame must show the current structure, not the one it replaces
+        await awaitCompile()
+        if (!live() || failureReason || !canRender()) return
+        // Step the drivers first: an auto-animated prop crossing a compileTimeWhen threshold
+        // selects a new structure, which this frame must draw (not the one it replaces).
+        // From the step to the draw this frame owns the shared frame state, so other draws wait.
+        syntheticFramePending = true
+        try {
+            syntheticFrame = true
+            try {
+                prepareFrame(deltaSeconds)
+                stepDrivers()
+            } catch (error) {
+                noteRenderFailure(error)
+                return
+            } finally {
+                syntheticFrame = false
+            }
+            await awaitCompile()
+            // Torn down (and maybe started again) during the compile: the frame state stepped
+            // above belonged to the old session, so don't draw it into the new one
+            if (!live()) return
+            syntheticFrame = true
+            try {
+                renderFrameInternal(deltaSeconds, undefined, true)
+            } finally {
+                syntheticFrame = false
+            }
+        } finally {
+            syntheticFramePending = false
+            // A draw turned away meanwhile (a repaint request, a resize) runs now; the animation
+            // loop, when running, just draws its next frame
+            if (deferredDraw) {
+                deferredDraw = false
+                requestRender()
+            }
+        }
         if (root && options?.waitForGpu !== false) await awaitGpuIdle(root)
+    }
+
+    /**
+     * Measure what this shader costs the GPU, as it is right now: its current size, props and
+     * composition. Renders `frames` frames back to back (the clock runs as usual) with every
+     * pass timestamped, and reports the GPU time per frame. Only this renderer's passes count,
+     * so other renderers sharing the device don't skew it. Resolves null when the device can't
+     * time passes (no `timestamp-query`) or nothing rendered.
+     */
+    const profileGpu = async (options?: {frames?: number}): Promise<GpuProfile | null> => {
+        if (failureReason || !root || !canRender() || !canTimeGpu(root) || profiling) return null
+        return inDrawOrder((live) => profileGpuNow(live, options), null)
+    }
+
+    const profileGpuNow = async (live: () => boolean, options?: {frames?: number}): Promise<GpuProfile | null> => {
+        await awaitCompile()
+        if (!live() || failureReason || !root || !canRender() || profiling) return null
+        const frames = Math.max(1, Math.min(240, Math.round(options?.frames ?? 30)))
+        const timer = (gpuTimer ??= createGpuFrameTimer(root))
+        const samples: number[] = []
+        const perLabel = new Map<string, number[]>()
+        const perLabelCount = new Map<string, number>()
+        let passes = 0
+        let untimedPasses = 0
+        const wasAnimating = frameLoop.running
+        if (wasAnimating) stopAnimation()
+        profiling = true
+        try {
+            for (let i = 0; i < frames; i++) {
+                if (!canRender() || timer !== gpuTimer) break
+                timer.begin()
+                lastRenderTime = 0
+                frameTimer = timer
+                try {
+                    renderFrameInternal(frameLocked ? 0 : undefined)
+                } finally {
+                    frameTimer = undefined
+                }
+                // A renderer torn down mid-profile destroys the query set under the read.
+                const frame = await timer.read().catch(() => null)
+                if (!frame) continue
+                samples.push(frame.ms)
+                // Frames can differ in pass count (a dirty mesh field adds passes for a frame):
+                // keep the largest, and the most any sample left untimed, so one partial sample
+                // marks the whole profile partial
+                passes = Math.max(passes, frame.passes + frame.untimed)
+                untimedPasses = Math.max(untimedPasses, frame.untimed)
+                for (const {label, ms, count} of frame.perPass) {
+                    perLabelCount.set(label, count)
+                    const list = perLabel.get(label)
+                    if (list) list.push(ms)
+                    else perLabel.set(label, [ms])
+                }
+            }
+        } finally {
+            profiling = false
+            // Torn down during the profile: the loop belongs to the old session, leave it stopped
+            if (wasAnimating && live()) startAnimation()
+        }
+        if (!samples.length) return null
+        const sorted = [...samples].sort((a, b) => a - b)
+        const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]
+        const round = (ms: number) => Math.round(ms * 100) / 100
+        return {
+            msPerFrame: round(at(0.5)),
+            p90: round(at(0.9)),
+            max: round(sorted[sorted.length - 1]),
+            frames: samples.length,
+            passes,
+            untimedPasses,
+            passTimes: [...perLabel].map(([label, list]) => {
+                const s = [...list].sort((a, b) => a - b)
+                return {label, ms: Math.round(s[Math.floor(s.length / 2)] * 1000) / 1000, count: perLabelCount.get(label) ?? 1}
+            }).sort((a, b) => b.ms - a.ms),
+            width: canvasElement?.width ?? 0,
+            height: canvasElement?.height ?? 0,
+        }
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────
@@ -2639,6 +3345,7 @@ export function shaderRendererGPU() {
 
     const onPointerMove = (event: MouseEvent): void => {
         if (!isInitialized || !canvasElement) return
+        if (scriptedInput) return
         updatePointerCoords(event)
         // Hover alone (no press) still means the cursor is genuinely over the
         // canvas — frameParams.pointer's off-canvas fallback is keyed off this
@@ -2652,20 +3359,27 @@ export function shaderRendererGPU() {
     }
     const onTouchMove = (event: TouchEvent): void => {
         if (!isInitialized || !canvasElement) return
+        if (scriptedInput) return
         updatePointerCoords(event)
         pointerActive = true
         requestRender()
     }
-    const onPointerUp = (): void => {
+    /** The mouse / touch let go. While a script drives the pointer the release lands on the
+     *  state end() restores (a script begun mid-drag must not hand back a held button), never
+     *  on the scripted press. */
+    const releaseRealPointer = (): void => {
         if (!isInitialized) return
+        if (activeScript) {
+            activeScript.saved.pointerActive = false
+            activeScript.saved.down = false
+            return
+        }
         pointerActive = false
+        frameParams.pointerDown = false
         requestRender()
     }
-    const onTouchEnd = (): void => {
-        if (!isInitialized) return
-        pointerActive = false
-        requestRender()
-    }
+    const onPointerUp = releaseRealPointer
+    const onTouchEnd = releaseRealPointer
     // Down events arrive window-level (capture) — a press only counts when it lands within THIS
     // canvas's rect, so overlaid content (editor hit layers, hero copy) can't swallow the press
     // yet presses on unrelated UI don't grab the shader.
@@ -2676,17 +3390,21 @@ export function shaderRendererGPU() {
         return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
     }
     const onPointerDown = (event: MouseEvent): void => {
+        if (scriptedInput) return
         if (event.button !== 0) return // primary only — a context-menu press may never deliver its mouseup
         if (!pressWithinCanvas(event.clientX, event.clientY)) return
         pointerActive = true
         updatePointerCoords(event)
+        recordPress()
         requestRender()
     }
     const onTouchStart = (event: TouchEvent): void => {
+        if (scriptedInput) return
         if (event.touches.length === 0) return
         if (!pressWithinCanvas(event.touches[0].clientX, event.touches[0].clientY)) return
         pointerActive = true
         updatePointerCoords(event)
+        recordPress()
         requestRender()
     }
 
@@ -2744,7 +3462,7 @@ export function shaderRendererGPU() {
         const queue = [...pendingRegistrationQueue]
         pendingRegistrationQueue = []
         for (const q of queue) {
-            registerNode(q.id, q.definition.fragment, q.parentId, q.metadata, q.uniforms, q.definition, q.domCanvas)
+            registerNode(q.id, q.definition.fragment, q.parentId, q.metadata, q.uniforms, q.definition, q.domElement)
         }
         // Catch the nodes up on anything that changed between their registration and now.
         const updates = pendingNodeUpdates
@@ -2852,6 +3570,14 @@ export function shaderRendererGPU() {
                 fail('gpu-error', gpuError)
                 return
             }
+            // Counted within a window, not for the renderer's life: an author iterating on WGSL
+            // trips a few per broken edit, and a lifetime count latched the frame black until a
+            // page reload, with every fixed revision after it drawing nothing.
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+            if (now - validationWindowStart > VALIDATION_ERROR_WINDOW_MS) {
+                validationWindowStart = now
+                uncapturedValidationErrors = 0
+            }
             uncapturedValidationErrors++
             if (uncapturedValidationErrors >= MAX_UNCAPTURED_VALIDATION_ERRORS) fail('gpu-error', gpuError)
         }
@@ -2934,11 +3660,13 @@ export function shaderRendererGPU() {
             forceFullFrameRate: forceFullFps = false,
             observeElement: shouldObserveElement = true,
             timeOrigin: initialTimeOrigin,
+            capToViewport: shouldCapToViewport = true,
         } = options
 
         if (initialTimeOrigin != null) sharedTimeOrigin = initialTimeOrigin
         enablePerformanceTracking = enableTracking
         forceFullFrameRate = forceFullFps
+        capToViewport = shouldCapToViewport
         rendererColorSpace = colorSpace
         rendererToneMapping = toneMapping
         // Re-arm the layout triggers a prior cleanup() detached (toneMapping cycles re-init
@@ -3076,6 +3804,10 @@ export function shaderRendererGPU() {
     }
 
     const cleanup = (): void => {
+        // Draws still queued from this session resolve without drawing (inDrawOrder)
+        drawSession++
+        gpuTimer?.destroy()
+        gpuTimer = null
         if (initializationAbortController) initializationAbortController.abort()
         if (resizeObserver) {
             resizeObserver.disconnect()
@@ -3120,6 +3852,8 @@ export function shaderRendererGPU() {
 
         // Dispose every built composition (RTT textures + uniform buffers).
         pipelineCache.clear()
+        // A new session (fresh device) builds every structure again, failed ones included
+        buildFailures.clear()
         for (const c of [...liveCompositions]) disposeComposition(c)
         boundComposition = null
 
@@ -3178,15 +3912,26 @@ export function shaderRendererGPU() {
         pointerY = -10
         pointerActive = false
         pointerSeen = false
+        // The listeners are gone, so a held button never sees its release: start the next
+        // session unpressed, with no presses to replay, and no script driving the pointer
+        frameParams.pointerDown = false
+        frameParams.clicks = []
+        if (activeScript) {
+            activeScript.open = false
+            activeScript.presses.clear()
+        }
+        activeScript = null
+        scriptedInput = false
         mouseListenersNeeded = false // listeners were just unregistered — re-init must re-attach
-        onReadyCallback = null
-        hasEmittedReady = false
+        // `onReadyCallback` and `hasEmittedReady` survive too: hosts register the callback once,
+        // so a device-loss rebuild before the first frame still reports ready when it draws,
+        // and a renderer that already did never reports it twice
         firstRenderPending = false
         onDeviceLostCallback = null
         deviceLostFired = false
         uncapturedValidationErrors = 0
         consecutiveRenderErrors = 0
-        // NOTE: `failureReason` / `onUnavailableCallback` deliberately survive cleanup — see
+        // NOTE: `failureReason` / `onUnavailableCallback` deliberately survive cleanup as well — see
         // their declarations. A renderer that failed for environmental reasons must stay
         // failed, and the host must still hear about a failure raised during teardown.
     }
@@ -3229,6 +3974,9 @@ export function shaderRendererGPU() {
         stopAnimation,
         renderAndWait,
         renderSyntheticFrame,
+        beginScriptedInput,
+        getCompositionError,
+        profileGpu,
         getPerformanceStats,
 
         getLiveDriverValue: (nodeId: string, propName: string): {x: number; y: number} | null => {
@@ -3240,15 +3988,9 @@ export function shaderRendererGPU() {
             const node = nodes.get(nodeId)
             if (!node) return null
             const driver = node.metadata.maps?.[propName]
-            if (driver?.type === 'auto-animate') {
-                const h = node._liveHandles?.[`_smoothed_${propName}`]
-                const v = h instanceof FieldHandle ? (h.value as number) : undefined
-                return typeof v === 'number' ? v : null
-            }
-            if (driver?.type === 'mouse') {
-                const s = node.mouseDriverState[propName]
-                return s?.liveScalar ?? null
-            }
+            // The prop's own units (what the editor's readout shows), not the transformed field value.
+            if (driver?.type === 'auto-animate') return node.autoAnimateState[propName]?.liveScalar ?? null
+            if (driver?.type === 'mouse') return node.mouseDriverState[propName]?.liveScalar ?? null
             return null
         },
 
@@ -3313,6 +4055,17 @@ export function shaderRendererGPU() {
          * gate's 0.1s delta clamp and accumulated animation time would lose
          * elapsed wall-clock time on every rendered frame.
          */
+        /**
+         * Switch per-frame performance tracking (CPU/GPU timing marks) at runtime, without
+         * re-initialising. A multi-tile host keeps it on only for the tile whose stats it shows.
+         */
+        setPerformanceTracking: (enabled: boolean): void => {
+            if (enabled === enablePerformanceTracking) return
+            enablePerformanceTracking = enabled
+            // A scorecard resumed after a gap would mix stale and fresh samples
+            if (enabled) performanceTracker.reset()
+        },
+
         setFrameRateCap: (fps: number | null): void => {
             frameIntervalCap = fps && fps > 0 ? 1000 / Math.max(fps, 10) - 1 : 0
         },
@@ -3363,6 +4116,25 @@ export function shaderRendererGPU() {
         },
         setOnDeviceLost: (callback: ((reason: string) => void) | null): void => {
             onDeviceLostCallback = callback
+        },
+        /**
+         * Hear about a composition that failed GPU validation (it stops drawing until the
+         * structure changes), with the ids of the user-WGSL nodes it carried — the layers a
+         * host can switch off to get the rest of the tree drawing again (gpu/recovery.ts).
+         */
+        setOnCompositionBroken: (callback: ((nodeIds: string[], message: string) => void) | null): void => {
+            onCompositionBrokenCallback = callback
+        },
+        /**
+         * Ids of the user-WGSL nodes in the composition being drawn right now: the suspects
+         * when the device is lost. Read it from an onDeviceLost callback, before `cleanup()`.
+         */
+        getCustomWgslNodeIds: (): string[] => {
+            const ids = new Set<string>()
+            for (const bc of [boundComposition, pipelineCache.renderValue]) {
+                if (bc) for (const id of bc.ir.customWgslNodeIds) ids.add(id)
+            }
+            return [...ids]
         },
 
         /**

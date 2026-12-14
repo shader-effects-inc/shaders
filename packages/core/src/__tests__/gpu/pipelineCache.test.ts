@@ -68,6 +68,21 @@ describe('structuralHash + collectStructuralHashInputs', () => {
         expect(a).not.toBe(b)
     })
 
+    it('the share key tells apart same-named definitions that build different programs', () => {
+        const alias = (id: string): string => id
+        const red: GpuShaderDefinition = {name: 'Solid', props: {}, fragment: () => ({}) as never}
+        const blue: GpuShaderDefinition = {name: 'Solid', props: {}, fragment: () => ({}) as never}
+        const tree = (def: GpuShaderDefinition) => reg([
+            {id: 'root', parentId: null},
+            {id: 'g1', parentId: 'root', def},
+        ])
+        // The same definition object shares (a duplicated shader, a library component)
+        expect(collectStructuralHashInputs(tree(red), {}, alias)).toEqual(collectStructuralHashInputs(tree(red), {}, alias))
+        expect(collectStructuralHashInputs(tree(red), {}, alias)).not.toEqual(collectStructuralHashInputs(tree(blue), {}, alias))
+        // A renderer's own cache key is unchanged (it binds by id; revisions cover live edits)
+        expect(collectStructuralHashInputs(tree(red))).toEqual(collectStructuralHashInputs(tree(blue)))
+    })
+
     const triggers: {name: string; meta: Partial<NodeMetadata>}[] = [
         {name: 'blendMode', meta: {blendMode: 'multiply'}},
         {name: 'opacity bucket (→0)', meta: {opacity: 0}},

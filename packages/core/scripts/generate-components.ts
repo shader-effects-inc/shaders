@@ -305,6 +305,100 @@ function reduceBoundingBoxForExport(bb: any): Record<string, any> | null {
   return Object.keys(out).length > 0 ? out : null
 }`
 
+// Shared across every framework's generatePresetCode: injected into the template at the
+// `// __CUSTOM_COMPONENTS_EXPORT__` marker. Custom components (layer types starting `Custom:`,
+// defined with defineShader in their own file) are written as <CustomShader src={…}> with an
+// import of the definition; the caller says how each type is imported. References the
+// template's shaderMetadata.
+const CUSTOM_COMPONENTS_EXPORT_SNIPPET = `/** How one custom component is written into exported code. */
+export interface CustomComponentExport {
+  /** The variable its definition is imported as, e.g. Halo. */
+  identifier: string
+  /** The module it is imported from, relative to the exported file, e.g. ./custom/Halo. */
+  from: string
+  /** The definition's name (what preset JSON calls it), e.g. Halo_1a2b3c4d. */
+  name: string
+  /** Prop defaults, so props still at their default are left out like library props are. They
+   *  replace (not merge with) any library defaults for the type, and a prop not listed here is
+   *  always written out, even when it holds the definition's default. */
+  defaults?: Record<string, any>
+}
+
+export interface GeneratePresetCodeOptions {
+  /** Custom components by layer type (Custom:…). Every custom layer in the preset needs one. */
+  customComponents?: Record<string, CustomComponentExport>
+  /** Layer ids to write into the code even when nothing else refers to them (e.g. layers a
+   *  keyframe animation drives, so the code that plays it can find them). */
+  keepIds?: string[]
+}
+
+// Set at the start of each (synchronous) generatePresetCode call by setCustomExports.
+let customExports: Record<string, CustomComponentExport> = {}
+
+/** A custom export as the generated file binds it: \`identifier\` is the local name, \`imported\` the module's export. */
+type BoundCustomExport = CustomComponentExport & { imported: string }
+
+/** Names a custom import may not take: the library imports, the bindings the generated code declares itself and the globals it reads (document). */
+const RESERVED_BINDINGS = ['Shader', 'CustomShader', 'createShader', 'shader', 'ShaderEffect', 'document']
+
+// The bindings for the current customExports, resolved by setCustomExports.
+let boundExports = new Map<string, BoundCustomExport>()
+
+/** Point the generator at one call's custom components and bind them, so every call sees its own configuration. */
+function setCustomExports(components: Record<string, CustomComponentExport> | undefined) {
+  customExports = components ?? {}
+  boundExports = bindCustomExports(customExports)
+}
+
+/**
+ * Give every distinct definition (module + export) its own local name: its identifier, or a
+ * numbered alias (Halo2) when another definition, a library import or a generated binding
+ * already uses it. Repeated references to one definition share a binding.
+ */
+function bindCustomExports(components: Record<string, CustomComponentExport>): Map<string, BoundCustomExport> {
+  const taken = new Set([...RESERVED_BINDINGS, ...Object.keys(shaderMetadata)])
+  const byDefinition = new Map<string, string>()
+  const byType = new Map<string, BoundCustomExport>()
+  for (const type of Object.keys(components).sort()) {
+    const custom = components[type]
+    const key = custom.from + '\\0' + custom.identifier
+    let binding = byDefinition.get(key)
+    if (!binding) {
+      binding = custom.identifier
+      for (let n = 2; taken.has(binding); n++) binding = custom.identifier + n
+      taken.add(binding)
+      byDefinition.set(key, binding)
+    }
+    byType.set(type, { ...custom, identifier: binding, imported: custom.identifier })
+  }
+  return byType
+}
+
+function customExportFor(type: string): BoundCustomExport | null {
+  const bound = boundExports.get(type)
+  if (bound) return bound
+  if (type.startsWith('Custom:')) {
+    throw new Error('generatePresetCode: "' + type + '" is a custom component; pass options.customComponents["' + type + '"] to say where its definition is imported from')
+  }
+  return null
+}
+
+function defaultsFor(type: string): Record<string, any> {
+  return customExports[type]?.defaults ?? shaderMetadata[type] ?? {}
+}
+
+/** One import line per custom definition used, sorted by local name. */
+function customImportLines(types: Iterable<string>): string[] {
+  const byBinding = new Map<string, BoundCustomExport>()
+  for (const type of types) {
+    const custom = customExportFor(type)
+    if (custom) byBinding.set(custom.identifier, custom)
+  }
+  return [...byBinding.values()]
+    .sort((a, b) => a.identifier.localeCompare(b.identifier))
+    .map(custom => "import { " + (custom.imported === custom.identifier ? custom.identifier : custom.imported + " as " + custom.identifier) + " } from '" + custom.from + "'")
+}`
+
 async function generateUtils(
   config: FrameworkConfig,
   packageDir: string,
@@ -404,6 +498,7 @@ async function generateUtils(
   const codeGenContent = codeGenTemplate
     .replace('// __PRESET_EXPORT_ROUNDING__', PRESET_EXPORT_ROUNDING_SNIPPET)
     .replace('// __BOUNDING_BOX_EXPORT__', BOUNDING_BOX_EXPORT_SNIPPET)
+    .replace('// __CUSTOM_COMPONENTS_EXPORT__', CUSTOM_COMPONENTS_EXPORT_SNIPPET)
     .replace('__COMPONENT_LIST__', componentList)
     .replace('__SHADER_METADATA__', JSON.stringify(shaderMetadata, null, 2))
 

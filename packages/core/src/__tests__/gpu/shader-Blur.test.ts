@@ -17,8 +17,8 @@ import {intensityToRadius, INTENSITY_TO_RADIUS, buildFillBlurMapGraph, type Blur
  * hook runs inside `composeNodeTree`, exercising the whole compute↔RTT↔fragment wiring the spike
  * lands: `convertToTexture(childNode)` → child RTT (blur input + sharp layer),
  * `registerComputeTexture(outputTexture)` → a `kind:'compute'` sampleable buffer, `bindInputs`
- * (late input binding), and the fragment that composites blurred RGB + sharp alpha then
- * unpremultiplies. Plus: the `fillBlurMap` kernel resolves (D3 rules), and a CPU golden on the
+ * (late input binding), and the fragment that unpremultiplies the blurred buffer (color and alpha
+ * blur together, so a transparent child's edges soften without a dark fringe). Plus: the `fillBlurMap` kernel resolves (D3 rules), and a CPU golden on the
  * intensity→radius factor + the static weight flow.
  */
 
@@ -153,7 +153,7 @@ const composeOpts = (root: unknown) => ({
 // (a) The compute↔RTT↔fragment wiring — Blur > Generator
 // ═══════════════════════════════════════════════════════════════════════════════════════
 describe('Blur (a) compute → RTT input → fragment composite', () => {
-    it('RTTs the child, registers a compute-output texture, and composites blurred RGB + sharp alpha', () => {
+    it('RTTs the child, registers a compute-output texture, and returns the blurred color and alpha', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'blur', def: Blur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
@@ -169,9 +169,10 @@ describe('Blur (a) compute → RTT input → fragment composite', () => {
         expect(kinds).toContain('compute')
 
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
-        // Blurred color sampled from the compute-output texture, sharp from the child RTT.
-        expect(finalWgsl).toMatch(/textureSample\(rtt_0/)
-        expect(finalWgsl).toMatch(/textureSample\(compute_0/)
+        // Color AND alpha come from the compute-output texture; the final pass no longer reads the
+        // sharp child RTT (it still renders, as the blur's input).
+        expect(finalWgsl).not.toMatch(/textureSample\(rtt_0/)
+        expect(finalWgsl).toMatch(/unpremultiplyAlpha\(textureSample\(compute_0/)
         expect(finalWgsl).toMatch(/unpremultiplyAlpha/)
         // The RTT pass renders the child generator.
         const rttWgsl = tgpu.resolve([ir.rttPasses[0].fragment.entry], {names: 'strict'})

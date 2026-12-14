@@ -4,9 +4,9 @@
 import { consola } from 'consola'
 import { GoneError } from './api'
 import { ensureSignedIn } from './auth'
-import { fetchCode, readIfExists, resolveInsideProject, upgradeToClone, writeShaderFile, type InstallFlags } from './install'
+import { componentLines, fetchCode, readIfExists, refreshAnimationsFile, resolveInsideProject, upgradeToClone, writeShaderFile, type InstallFlags } from './install'
 import { ensureProject, pricingUrl, resolvePreset } from './presets'
-import { hashContent, readLockFile, writeLockFile } from './lockFile'
+import { hashContent, readLockFile } from './lockFile'
 import { resolveProjectContext } from './project'
 
 export async function update(ids: string[], flags: InstallFlags): Promise<void> {
@@ -44,8 +44,22 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
       // before the network round-trip so the message is immediate.
       const current = await readIfExists(resolveInsideProject(ctx.detected.dir, existing.file))
       if (current !== null && hashContent(current) !== existing.hash && !flags.force) {
+        // Its animations are data beside it: they still refresh, so retimed animations arrive
+        // without touching the hand-edited component (which usually holds their wiring)
+        let refreshed = ''
+        if (!existing.source || existing.source.kind !== 'preview') {
+          try {
+            const response = await fetchCode(credentials, id, existing.framework)
+            refreshed = componentLines(await refreshAnimationsFile(ctx, response, id, lock, false))
+          } catch (error) {
+            // A shader deleted in Shaders still reports as gone. Anything else only cost the
+            // optional animations refresh: the entry is still the skip the user's edits asked for
+            if (error instanceof GoneError) throw error
+            refreshed = `\n  (its animations were not refreshed: ${error instanceof Error ? error.message : String(error)})`
+          }
+        }
         counts.skipped++
-        consola.warn(`Skipped "${existing.title}" — ${existing.file} has local edits (use --force to overwrite)`)
+        consola.warn(`Skipped "${existing.title}" — ${existing.file} has local edits (use --force to overwrite)${refreshed}`)
         continue
       }
 
@@ -65,16 +79,15 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
       }
 
       const response = await fetchCode(credentials, id, existing.framework)
-      const { entry, status } = await writeShaderFile(ctx, response, existing, lock, flags.force)
-      lock.shaders[id] = entry
-      await writeLockFile(ctx.detected.dir, lock)
+      // Writes the files and the lock entry together
+      const { entry, status, components } = await writeShaderFile(ctx, response, existing, lock, flags.force)
 
-      if (status === 'unchanged') {
+      if (status === 'unchanged' && components.length === 0) {
         counts.unchanged++
         consola.log(`  "${entry.title}" is up to date`)
       } else {
         counts.updated++
-        consola.success(`${current === null ? 'Restored' : 'Updated'} "${entry.title}" → ${entry.file}`)
+        consola.success(`${current === null ? 'Restored' : 'Updated'} "${entry.title}" → ${entry.file}${componentLines(components)}`)
       }
     } catch (error) {
       if (error instanceof GoneError) {

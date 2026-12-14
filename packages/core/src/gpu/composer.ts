@@ -24,7 +24,7 @@ import {blendModes, unpremultiplyAlpha as unpremultiplyAlphaFn, type BlendMode} 
 import {maskFunctions, type MaskType} from './kit/mask'
 import {tonemapFns, linearToSrgb, type ToneMappingMode} from './kit/tonemap'
 import {nodeKey} from './uniformStore'
-import {debugError} from './support'
+import {authorError, debugError} from './support'
 import {needsTransformation} from './kit/uvTransform'
 import {isIdentityBoundingBox} from '../utilities/boundingBox'
 import type {ComputeStep} from './compute'
@@ -35,6 +35,7 @@ import {
     type KitCtx,
     type KitTexture,
     type SharedSamplerName,
+    type CustomWgslSource,
     type GpuFragmentParams,
     type GpuBoundsParams,
     type GpuMediaTexture,
@@ -175,6 +176,8 @@ export interface FragmentSpec {
 /** An RTT pass: render `fragment` into the texture bound at `textureKey`. */
 export interface RttPassSpec {
     textureKey: string
+    /** Who asked for this pass (a component name), for profiling. */
+    label?: string
     fragment: FragmentSpec
 }
 
@@ -196,6 +199,8 @@ export interface ExternalTextureBinding {
 /** A compute step provider for one node (drained per frame by frame.ts / passManager). */
 export interface ComputeSpec {
     nodeId: string
+    /** The component the compute belongs to, for profiling. */
+    label?: string
     getComputeNodes: (frameParams: unknown) => ComputeStep[] | null
     /**
      * (Re)bind this compute pass's RTT-boundary inputs once the pass manager has
@@ -233,6 +238,13 @@ export interface CompositionIR {
     composedNodeIds: Set<string>
     /** True when a builder lowered user-authored WGSL into this composition (see `GpuFragmentParams.noteCustomWgsl`). */
     usesCustomWgsl: boolean
+    /**
+     * The registered ids of the nodes whose builders lowered user-authored WGSL. The suspects
+     * when this composition fails GPU validation or takes the device down (see gpu/recovery.ts).
+     */
+    customWgslNodeIds: string[]
+    /** The user-authored WGSL functions lowered into this composition, for compile-error reports. */
+    customWgslSources: CustomWgslSource[]
 }
 
 export interface ComposeOptions {
@@ -381,9 +393,48 @@ interface LayoutRefs {
 /**
  * Compose a registry into a CompositionIR.
  */
+/** A layer threw while its shader was being built; `layerName` is the component that failed. */
+export class LayerBuildError extends Error {
+    constructor(readonly nodeId: string, readonly layerName: string, readonly cause: unknown) {
+        super(`${layerName} could not be built: ${cause instanceof Error ? cause.message : String(cause)}`)
+        this.name = 'LayerBuildError'
+    }
+}
+
+/** Call a layer's fragment builder, naming the layer if it throws (whoever called it). */
+function fragmentOf(node: RegistryNode, params: GpuFragmentParams): Expr {
+    try {
+        return node.definition.fragment(params)
+    } catch (e) {
+        if (e instanceof LayerBuildError) throw e
+        throw new LayerBuildError(node.id, node.definition.name ?? node.id, e)
+    }
+}
+
+/**
+ * Compose the registry's tree into a composition IR. Layers register `onCleanup` callbacks as
+ * they build (a texture or buffer they allocated); if a later layer throws, the IR is never
+ * returned, so those callbacks run here before the error propagates.
+ */
 export function composeNodeTree(registry: RegistryView, options: ComposeOptions = {}): CompositionIR {
+    const onCleanup: (() => void)[] = []
+    try {
+        return composeTree(registry, options, onCleanup)
+    } catch (e) {
+        for (const cb of onCleanup) {
+            try {
+                cb()
+            } catch (cleanupError) {
+                debugError('[gpu] layer onCleanup error after a failed compose:', cleanupError)
+            }
+        }
+        throw e
+    }
+}
+
+function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup: (() => void)[]): CompositionIR {
     const layouts: LayoutRefs = {sampler: SHARED_SAMPLER_LAYOUT}
-    const rttBoundaries: {key: string; root: Expr}[] = []
+    const rttBoundaries: {key: string; root: Expr; label?: string}[] = []
     const textures: TextureBinding[] = []
     const externalTextures: ExternalTextureBinding[] = []
     const computeSteps: ComputeSpec[] = []
@@ -391,7 +442,6 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     const onBeforeRender: ((p: unknown) => void)[] = []
     const onAfterRender: ((p: unknown) => void)[] = []
     const onResize: ((p: unknown) => void)[] = []
-    const onCleanup: (() => void)[] = []
     // Composition-scoped objects nodes share (GpuFragmentParams.shared)
     const sharedObjects = new Map<string, unknown>()
     let rttCounter = 0
@@ -406,6 +456,9 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // Safe because float32 compute textures (the volumetric SDF field) are only ever read with
     // `textureLoad` via `.accessor()`, never `.sample()` with a filtering sampler.
     const unfilterableKeys = new Set<string>()
+
+    // A node's uniform struct member: positional in the renderer (see uniformStore.defineNode)
+    const keyOf = (id: string): string => registry.store?.keyOf?.(id) ?? nodeKey(id)
 
     // ── uniform / _sys accessors ──────────────────────────────────────────────────────
     const uniformLayout = registry.store.layout
@@ -466,9 +519,9 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         dimensions: () => new Expr(() => `vec2f(textureDimensions(ext.$.${key}))`),
     })
 
-    const convertToTexture = (e: Expr): KitTexture => {
+    const convertToTexture = (e: Expr, label?: string): KitTexture => {
         const key = `rtt_${rttCounter++}`
-        rttBoundaries.push({key, root: e})
+        rttBoundaries.push({key, root: e, label})
         textures.push({key, kind: 'rtt'})
         return makeKitTexture(key)
     }
@@ -528,7 +581,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     }
 
     const propsAccessor = (node: RegistryNode): Expr => {
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         const maps = node.metadata.maps
         if (!maps || Object.keys(maps).length === 0) {
             return uniAccessor(key)
@@ -561,7 +614,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
 
     const uniformExprs = (node: RegistryNode): Record<string, Expr> => {
         const out: Record<string, Expr> = {}
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         const propsE = propsAccessor(node)
         void key
         for (const [prop, h] of Object.entries(node.handles)) {
@@ -590,7 +643,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // `sampleUV` is the shader's custom per-prop sample UV from mapSampleUVs, else undefined.
     const resolveDriver = (driver: unknown, node: RegistryNode, prop: string, sampleUV?: Expr): Expr | null => {
         const cfg = driver as {type?: string; source?: string; channel?: string}
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         if (cfg.type === 'map') {
             // Shared with the compute hook's getMapInfo (one source RTT per node+prop).
             const srcTex = mapSourceTexture(node, prop, cfg.source)
@@ -641,7 +694,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     }
 
     // ── bbox / transform helpers ────────────────────────────────────────────────────────
-    const opacityExpr = (node: RegistryNode): Expr => uniAccessor(`${nodeKey(node.id)}._opacity`)
+    const opacityExpr = (node: RegistryNode): Expr => uniAccessor(`${keyOf(node.id)}._opacity`)
 
     // An identity full-frame box renders exactly like no box, so it must not activate the box
     // path — otherwise a `boundingBox={{origin:'center'}}` on a Group costs a whole RTT + resample
@@ -678,7 +731,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // `uv` defaults to the screen UV; a caller inside an analytic distortion fold passes the
     // FOLDED coordinate so the clip travels with the distorted content.
     const clipMaskExpr = (node: RegistryNode, uv: Expr = sysCtx.uv): Expr => {
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         const bu = (f: string) => uniAccessor(`${key}._bbox_${f}`)
         return call(applyRectangularClipMaskFn, 'bboxClipMask', [
             uv,
@@ -701,7 +754,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         // (the same mapping resize-fit generators use), then clip to the box rect. convertToTexture
         // yields PREMULTIPLIED data → unpremultiply the sample before the straight-alpha clip.
         if (node.definition.boundingBoxDeclaration?.boxResamplesContent) {
-            const key = nodeKey(node.id)
+            const key = keyOf(node.id)
             const bu = (f: string) => uniAccessor(`${key}._bbox_${f}`)
             const tex = convertToTexture(result)
             const contentUV = call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
@@ -719,7 +772,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     const applyNodeTransform = (result: Expr, node: RegistryNode): Expr => {
         const tf = node.metadata.transform
         if (!tf || !needsTransformation(tf)) return result
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         const tex = convertToTexture(result)
         const tu = (f: string) => uniAccessor(`${key}._xform_${f}`)
         const transformedUV = call(applyUVTransformFn, 'applyUVTransform', [
@@ -772,6 +825,14 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         node: RegistryNode,
         clipMaskNode: Expr | undefined,
     ): Expr => {
+        // At full opacity a replacing filter's result IS its own output — `mix(accumulated, child, 1)`.
+        // Emitting that mix would still evaluate `accumulated` inline in this pass: every sibling
+        // below a blur, drawn a second time (they were already drawn into the filter's RTT) only to
+        // be multiplied by zero. Opacity < 1 is a compile-time bucket (the renderer's `aopac` hash
+        // input), so a fade away from 1 recomposes and takes the mix path below.
+        if (clipMaskNode === undefined && !blendWithChildren(node) && (node.metadata.opacity ?? 1) >= 1) {
+            return childResult
+        }
         const opacity = opacityExpr(node)
         const noBox = blendWithChildren(node)
             ? accumulated !== undefined
@@ -789,11 +850,14 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
             const result = node.definition.compute(params)
             if (result) {
                 // Carry bindInputs so passManager can (re)bind the pass's RTT inputs.
-                computeSteps.push({nodeId: node.id, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs})
+                computeSteps.push({nodeId: node.id, label: node.definition.name, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs})
                 return result.outputs
             }
         } catch (e) {
+            // Not fatal (the layer draws without its compute outputs), but never silent: the
+            // author's simulation or input failed to set up.
             debugError(`[gpu] error initializing compute for node ${node.id}:`, e)
+            authorError(`[gpu] ${node.definition.name ?? node.id}: its compute could not be set up: ${e instanceof Error ? e.message : String(e)}`)
         }
         return undefined
     }
@@ -808,7 +872,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // (gpu/index.ts updateChildBounds fills them each frame). Rotation is 0 for the shape path
     // (the axis-aligned screen rect). No resolvable child → no childBoundsParams (full-canvas src).
     const boundsFromBboxFields = (n: RegistryNode): GpuBoundsParams => {
-        const k = nodeKey(n.id)
+        const k = keyOf(n.id)
         const bu = (f: string) => uniAccessor(`${k}._bbox_${f}`)
         return {centerX: bu('centerX'), centerY: bu('centerY'), halfWidth: bu('halfWidth'), halfHeight: bu('halfHeight'), rotation: bu('rotation')}
     }
@@ -830,7 +894,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
                 break
             }
             if (childHasShapeBounds(child)) {
-                const k = nodeKey(node.id)
+                const k = keyOf(node.id)
                 const cb = (f: string) => uniAccessor(`${k}._childBounds_${f}`)
                 out.childBoundsParams = {
                     centerX: cb('centerX'),
@@ -846,10 +910,14 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     }
 
     let usesCustomWgsl = false
+    const customWgslNodeIds = new Set<string>()
+    const customWgslSources = new Map<unknown, CustomWgslSource>()
     const makeParams = (node: RegistryNode, childNode: Expr | undefined, extra: Partial<GpuFragmentParams> = {}): GpuFragmentParams => {
         const params: GpuFragmentParams = {
-            noteCustomWgsl: () => {
+            noteCustomWgsl: (source?: CustomWgslSource) => {
                 usesCustomWgsl = true
+                customWgslNodeIds.add(node.id)
+                if (source && !customWgslSources.has(source.fn)) customWgslSources.set(source.fn, source)
             },
             props: propsAccessor(node),
             uniforms: uniformExprs(node),
@@ -857,7 +925,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
             childNode,
             ctx: sysCtx,
             logicalViewportSize: sysCtx.logicalViewportSize,
-            convertToTexture,
+            convertToTexture: (e: Expr) => convertToTexture(e, node.definition.name),
             declareTexture: (tex: KitTexture) => {
                 if (!textures.some((t) => t.key === tex.key)) {
                     textures.push({key: tex.key, kind: 'media', resource: (tex as {_resource?: unknown})._resource})
@@ -900,8 +968,9 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
             // Register a media texture the shader body samples. The resource exposes a `texture`
             // GETTER over the shader's live getter, so a swap (reassigning the shader's `current`)
             // changes `resource.texture` identity → passManager rebuilds the pass's group-1 bind group.
-            registerMediaTexture: (getTexture: () => unknown): KitTexture => {
+            registerMediaTexture: (getTexture: () => unknown, options?: {unfilterable?: boolean}): KitTexture => {
                 const key = `media_${mediaTexCounter++}`
+                if (options?.unfilterable) unfilterableKeys.add(key)
                 const resource = {
                     get texture() {
                         return getTexture()
@@ -972,7 +1041,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
             canvas: options.canvas as HTMLCanvasElement,
             dimensions: options.dimensions ?? {width: 1, height: 1},
             gpu: options.gpu as {device: GPUDevice; root: import('typegpu').TgpuRoot},
-            domCanvas: node.domCanvas, // per-node DOM-capture host (HTMLInCanvas)
+            domElement: node.domElement, // per-node DOM-capture host (HTMLInCanvas)
             ...nodeBoundsParams(node), // childBoundsParams / ownBoundsParams (Repeater)
             ...extra,
         }
@@ -982,7 +1051,19 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // ══════════════════════════════════════════════════════════════════════════════════
     // composeNodeTree recursion — root + non-root sibling loops
     // ══════════════════════════════════════════════════════════════════════════════════
+    // A layer that throws while it builds is named in the error, so the author learns which
+    // layer failed and why (the innermost layer wins: its name is the useful one).
     function composeNode(id: string, processedMasks: Set<string> = new Set()): Expr {
+        try {
+            return composeNodeInner(id, processedMasks)
+        } catch (e) {
+            if (e instanceof LayerBuildError) throw e
+            const node = registry.getNode(id)
+            throw new LayerBuildError(id, node?.definition.name ?? id, e)
+        }
+    }
+
+    function composeNodeInner(id: string, processedMasks: Set<string> = new Set()): Expr {
         const node = registry.getNode(id)
         if (!node) return ZERO
         const children = registry.getChildren(id)
@@ -1007,7 +1088,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
                 ...genResizeFitParams(node),
             })
             params.computeOutputs = initNodeCompute(node, params)
-            const result = node.definition.fragment(params)
+            const result = fragmentOf(node, params)
             const transformed = hasBox(node) ? applyBoxTransform(result, node) : applyNodeTransform(result, node)
             return applyMaskIfNeeded(transformed, node, processedMasks)
         }
@@ -1019,7 +1100,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         if (analytic !== null) {
             const params = makeParams(node, analytic, {bboxMask: bboxMaskForNode(node)})
             params.computeOutputs = initNodeCompute(node, params)
-            const result = node.definition.fragment(params)
+            const result = fragmentOf(node, params)
             const transformed = hasBox(node) ? applyBoxTransform(result, node) : applyNodeTransform(result, node)
             return applyMaskIfNeeded(transformed, node, processedMasks)
         }
@@ -1030,7 +1111,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         composedNodeIds.add(id)
         const params = makeParams(node, composed, {bboxMask: bboxMaskForNode(node)})
         params.computeOutputs = initNodeCompute(node, params)
-        const result = node.definition.fragment(params)
+        const result = fragmentOf(node, params)
         const transformed = applyNodeBboxOrTransform(result, composed, node)
         return applyMaskIfNeeded(transformed, node, processedMasks)
     }
@@ -1077,7 +1158,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
                     ...genResizeFitParams(child),
                 })
                 params.computeOutputs = initNodeCompute(child, params)
-                const fragmentResult = child.definition.fragment(params)
+                const fragmentResult = fragmentOf(child, params)
                 const childBox = applyChildFragmentBox(fragmentResult, child)
                 clipMaskNode = childBox.clipMaskNode
                 childResult = applyMaskIfNeeded(childBox.transformedFragment, child, processedMasks)
@@ -1108,7 +1189,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     function genResizeFitParams(node: RegistryNode, uv: Expr = sysCtx.uv): Partial<GpuFragmentParams> {
         if (!hasBox(node)) return {}
         if (!node.definition.boundingBoxDeclaration?.supportsResizeFit) return {}
-        const key = nodeKey(node.id)
+        const key = keyOf(node.id)
         const bu = (f: string) => uniAccessor(`${key}._bbox_${f}`)
         const uvContext = call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
             uv, bu('centerX'), bu('centerY'), bu('halfWidth'), bu('halfHeight'), bu('rotation'), bu('aspectRatio'),
@@ -1148,16 +1229,23 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         composedNodeIds.add(dNode.id)
         const params = makeParams(dNode, undefined)
         const computeOutputs = initNodeCompute(dNode, params)
-        return dNode.definition.uvRemap!({
-            uv,
-            mask,
-            uniforms: uniformExprs(dNode),
-            propValues: propValuesFor(dNode), // compile-time prop reads
-            props: propsAccessor(dNode),
-            aspect: sysCtx.aspect,
-            onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
-            computeOutputs,
-        })
+        // Named for the distortion, as fragmentOf names a fragment builder: the caller composing
+        // the parent would otherwise report the parent as the layer that failed
+        try {
+            return dNode.definition.uvRemap!({
+                uv,
+                mask,
+                uniforms: uniformExprs(dNode),
+                propValues: propValuesFor(dNode), // compile-time prop reads
+                props: propsAccessor(dNode),
+                aspect: sysCtx.aspect,
+                onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
+                computeOutputs,
+            })
+        } catch (e) {
+            if (e instanceof LayerBuildError) throw e
+            throw new LayerBuildError(dNode.id, dNode.definition.name ?? dNode.id, e)
+        }
     }
 
     // foldAnalyticRun — fold a run into one combined UV over the base UV.
@@ -1263,7 +1351,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         const resizeFit = genResizeFitParams(node, uv)
         const params = makeParams(node, undefined, Object.keys(resizeFit).length > 0 ? resizeFit : {uvContext: uv})
         params.computeOutputs = initNodeCompute(node, params)
-        const fragmentResult = node.definition.fragment(params)
+        const fragmentResult = fragmentOf(node, params)
         // A clip box is a pointwise alpha mask — evaluated at the folded coordinate so the clip
         // travels with the content it is clipping.
         const coverage = combineCoverage(mask, hasBox(node) ? clipMaskExpr(node, uv) : undefined)
@@ -1344,7 +1432,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         const {uv, mask} = foldAnalyticRun(run)
         const params = makeParams(generator, undefined, {uvContext: uv})
         params.computeOutputs = initNodeCompute(generator, params)
-        const genResult = generator.definition.fragment(params)
+        const genResult = fragmentOf(generator, params)
         return vec4(genResult.member('rgb'), genResult.member('a').mul(mask))
     }
 
@@ -1412,7 +1500,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
             composedNodeIds.add(terminusGenerator.id)
             const params = makeParams(terminusGenerator, undefined, {uvContext: uv})
             params.computeOutputs = initNodeCompute(terminusGenerator, params)
-            const gen = terminusGenerator.definition.fragment(params)
+            const gen = fragmentOf(terminusGenerator, params)
             result = vec4(gen.member('rgb'), gen.member('a').mul(mask))
         } else {
             const below = composeNode(terminusComposite!.id, processedMasks)
@@ -1493,14 +1581,14 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
 
         const termParams = makeParams(terminus, undefined, {uvContext: lookedUpUV})
         termParams.computeOutputs = initNodeCompute(terminus, termParams)
-        let composed = terminus.definition.fragment(termParams)
+        let composed = fragmentOf(terminus, termParams)
         for (let i = chain.length - 1; i >= 0; i--) {
             linkParams[i].childNode = composed
             // The link's child (the downstream generator) is already evaluated at this link's
             // looked-up UV, so the link fragment composites it directly (Surface3D reads this flag to
             // pick the composite path over its RTT-resample fallback).
             linkParams[i].uvPropagationActive = true
-            composed = chain[i].definition.fragment(linkParams[i])
+            composed = fragmentOf(chain[i], linkParams[i])
         }
         const transformed = hasBox(parent) ? applyBoxTransform(composed, parent) : applyNodeTransform(composed, parent)
         return applyMaskIfNeeded(transformed, parent, processedMasks)
@@ -1512,7 +1600,7 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
     // ── serialise RTT passes (creation order == leaves→root) ────────────────────────────
     const rttPasses: RttPassSpec[] = rttBoundaries.map((b) => {
         const {body, externals} = serialiseFragment(b.root, (composed) => composed, options.flipY ?? true, layouts.uniform)
-        return {textureKey: b.key, fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys)}
+        return {textureKey: b.key, label: b.label, fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys)}
     })
 
     // ── serialise the final pass (tonemap + sRGB OETF tail) ─────────────────────────────
@@ -1541,6 +1629,8 @@ export function composeNodeTree(registry: RegistryView, options: ComposeOptions 
         onCleanup,
         composedNodeIds,
         usesCustomWgsl,
+        customWgslNodeIds: [...customWgslNodeIds],
+        customWgslSources: [...customWgslSources.values()],
     }
 }
 
@@ -1683,8 +1773,55 @@ const TRANSFORM_EDGE_MODES: Record<string, number> = {stretch: 0, transparent: 1
  * the dragged layer would keep rendering as if it were still outside. So each line names its own
  * PARENT — with that, the sequence plus the parent links pin the tree exactly.
  */
-export function collectStructuralHashInputs(registry: RegistryView, options: ComposeOptions = {}): string[] {
+/**
+ * Every node under the root in the order the structural hash visits them (pre-order, children by
+ * render order). The renderer names uniform members and builds the id-free share key from it.
+ */
+export function structuralNodeOrder(registry: RegistryView): string[] {
+    const out: string[] = []
+    const seen = new Set<string>()
+    const visit = (id: string): void => {
+        if (seen.has(id) || !registry.getNode(id)) return
+        seen.add(id)
+        out.push(id)
+        for (const child of registry.getChildren(id).sort((a, b) => a.metadata.renderOrder - b.metadata.renderOrder)) visit(child.id)
+    }
+    if (registry.rootId) visit(registry.rootId)
+    return out
+}
+
+const programIds = new WeakMap<object, number>()
+let nextProgramId = 0
+
+/**
+ * Which code a definition builds, known by the definition object itself: fragment builders are
+ * closures with no stable text, and a `revision` only fingerprints a definition's `wgsl` slots,
+ * not std-word slots beside them. Library shaders come from one module object, and the editor
+ * keeps one definition per custom type, so the shaders that should share still match.
+ */
+function programIdentity(def: RegistryNode['definition']): number {
+    let id = programIds.get(def)
+    if (id === undefined) {
+        id = ++nextProgramId
+        programIds.set(def, id)
+    }
+    return id
+}
+
+/**
+ * `alias` maps a node id to the name the hash records for it. The default keeps ids (each
+ * renderer's own cache binds compositions by id). The renderer's SHARE key passes positions
+ * instead, so structurally identical compositions with different layer ids match; mask and map
+ * sources (custom ids) are then recorded as the position of the node they resolve to.
+ */
+export function collectStructuralHashInputs(registry: RegistryView, options: ComposeOptions = {}, alias?: (id: string) => string): string[] {
     const parts: string[] = []
+    const name = (id: string | null | undefined): string => (id ? (alias ? alias(id) : id) : '')
+    const sourceName = (custom: string | undefined): string => {
+        if (!alias || !custom) return custom ?? ''
+        const resolved = registry.resolveCustomId(custom)
+        return resolved ? `@${alias(resolved)}` : `?${custom}`
+    }
     parts.push(`tone:${options.toneMapping ?? 'linear'}`)
     parts.push(`flipY:${options.flipY ?? true}`)
     parts.push(`premul:${options.premultiplyAlpha ?? false}`)
@@ -1699,7 +1836,7 @@ export function collectStructuralHashInputs(registry: RegistryView, options: Com
         // identity boundary — dragging a full-frame box off full-frame — recompiles.
         const bboxActive = !!m.boundingBox && !!def.boundingBoxDeclaration && !isIdentityBoundingBox(m.boundingBox)
         const opacityBucket = (m.opacity ?? 1) === 0 ? 'zero' : 'nonzero'
-        const maskCfg = m.mask ? `${m.mask.source}:${m.mask.type}` : 'none'
+        const maskCfg = m.mask ? `${sourceName(m.mask.source)}:${m.mask.type}` : 'none'
         // compile-time-relevant prop values: props marked compileTime. (Array-length / colorStops
         // count triggers are compileTimeWhen, not compileTime, and are fingerprinted separately in
         // the renderer's extraHashInputs — the base hash has no synthetic-field access.)
@@ -1713,12 +1850,16 @@ export function collectStructuralHashInputs(registry: RegistryView, options: Com
         }
         parts.push(
             [
-                `id:${node.id}`,
+                `id:${name(node.id)}`,
                 // Parentage — see the pre-order note on this function. Without it, re-parenting a
                 // layer into a filter below that filter's existing child is invisible to the cache.
-                `parent:${node.parentId ?? ''}`,
+                `parent:${name(node.parentId)}`,
                 `name:${node.componentName}`,
                 `rev:${def.revision ?? ''}`,
+                // Share key only: which program the layer runs. Two definitions can match on name,
+                // props and tree yet build different code (a std-word component redefined live, a
+                // second component that reuses a name), and a borrower would draw the owner's.
+                ...(alias ? [`prog:${programIdentity(def)}`] : []),
                 `blend:${m.blendMode ?? 'normal'}`,
                 `mask:${maskCfg}`,
                 `order:${m.renderOrder ?? 0}`,
@@ -1732,6 +1873,13 @@ export function collectStructuralHashInputs(registry: RegistryView, options: Com
                 `bbox:${bboxActive}:${bboxActive ? (def.boundingBoxDeclaration?.boxResamplesContent ? 'resample' : def.boundingBoxDeclaration?.supportsResizeFit ? 'resize' : 'clip') : ''}`,
                 `rtt:${!!def.requiresRTT}`,
                 `maps:${m.maps ? Object.keys(m.maps).sort().join(',') : ''}`,
+                // Share key only: which node each map reads (the own-cache key never had it)
+                ...(alias && m.maps
+                    ? [`mapsrc:${Object.keys(m.maps).sort().map((k) => {
+                        const driver = m.maps![k] as {type?: string; source?: string}
+                        return `${k}=${driver.type ?? ''}:${driver.type === 'map' ? sourceName(driver.source) : ''}`
+                    }).join(',')}`]
+                    : []),
                 `ct:${compileTimeProps.sort().join('|')}`,
             ].join('|'),
         )

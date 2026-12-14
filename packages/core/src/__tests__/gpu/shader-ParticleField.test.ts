@@ -111,6 +111,13 @@ const tree = (props?: Record<string, unknown>) => [
 
 const FRAME = {pointer: {x: 0.5, y: 0.5}, deltaTime: 0.016, dimensions: {width: 800, height: 600}}
 
+/** The last params struct the agent system wrote (the mock root hands every uniform the same `write`). */
+function lastParams(root: unknown): Record<string, number> {
+    const uniform = (root as {createUniform: () => {write: {mock: {calls: unknown[][]}}}}).createUniform()
+    const writes = uniform.write.mock.calls.map((c) => c[0] as Record<string, number>).filter((v) => v && 'cursorForce' in v)
+    return writes[writes.length - 1]
+}
+
 describe('ParticleField (a) compute simulation over child RTT → resolved field texture', () => {
     it('RTTs the child, registers the field (compute) texture, samples it in the fragment', () => {
         const {registry, root} = buildRegistry(tree())
@@ -134,6 +141,21 @@ describe('ParticleField (a) compute simulation over child RTT → resolved field
         expect(step.getComputeNodes(FRAME)).toBeNull()
         step.bindInputs?.(() => ({texture: {}}))
         expect(step.getComputeNodes(FRAME)?.length).toBe(3)
+    })
+})
+
+describe('ParticleField (a2) the cursor waits for a real pointer', () => {
+    it('no cursor force while the pointer is the parked centre; full force once one lands', () => {
+        const {registry, root} = buildRegistry(tree())
+        const ir = composeNodeTree(registry, composeOpts(root))
+        const step = ir.computeSteps[0]
+        step.bindInputs?.(() => ({texture: {}}))
+        step.getComputeNodes({...FRAME, pointer: {x: 0.5, y: 0.5, seen: false}})
+        expect(lastParams(root).cursorForce).toBe(0)
+        expect(lastParams(root).cursorZForce).toBe(0)
+        step.getComputeNodes({...FRAME, pointer: {x: 0.5, y: 0.5, seen: true}})
+        expect(lastParams(root).cursorForce).toBeGreaterThan(0)
+        expect(lastParams(root).cursorZForce).toBeGreaterThan(0)
     })
 })
 

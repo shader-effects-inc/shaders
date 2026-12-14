@@ -1,7 +1,7 @@
 <script lang="ts">
   import { setContext, onMount, onDestroy } from 'svelte';
-  import { shaderRendererGPU, rootPassthrough, debugWarn } from 'shaders-core';
-  import type { UniformsMap, BlendMode, NodeMetadata, GpuFailureReason } from 'shaders-core';
+  import { shaderRendererGPU, rootPassthrough, debugWarn, withGpuRecovery, markShaderCanvasUnavailable } from 'shaders-core';
+  import type { UniformsMap, BlendMode, NodeMetadata, GpuFailureReason, GpuRecoveryControls } from 'shaders-core';
   import { isExternalUser, startTelemetry } from 'shaders-core/telemetry';
   import { setColorSpaceMode } from 'shaders-core/utilities/transformations';
 
@@ -41,7 +41,8 @@
   const rootId = 'shader-root-' + Math.random().toString(36).substring(7);
 
   // Renderer instance — created in onMount (deferred for SSR compatibility)
-  let rendererInstance: ReturnType<typeof shaderRendererGPU> | null = null;
+  let rendererInstance: (ReturnType<typeof shaderRendererGPU> & GpuRecoveryControls) | null = null;
+  let destroyed = false;
 
   // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
   // renderer has already released everything — a canvas that never drew is transparent — so
@@ -66,13 +67,13 @@
 
   // Provide node registration function for child components
   // Callbacks capture `rendererInstance` by reference — they see the live value after onMount sets it
-  setContext('shaderNodeRegister', (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDef: any = null, domCanvas?: HTMLCanvasElement) => {
+  setContext('shaderNodeRegister', (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDef: any = null, domElement?: HTMLElement) => {
     if (!rendererInstance) return
     // If fragmentNodeFunc is null, the component is being unmounted, so remove it
     if (fragmentNodeFunc === null) {
       rendererInstance.removeNode(id);
     } else {
-      rendererInstance.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDef, domCanvas);
+      rendererInstance.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDef, domElement);
     }
   });
 
@@ -143,6 +144,12 @@
         });
       }
 
+      // Destroyed while it started: release what this start built, if it finished
+      if (destroyed) {
+        if (rendererInstance.isInitialized()) rendererInstance.cleanup();
+        return;
+      }
+
       // The renderer reports unavailability asynchronously (via a microtask), so re-check
       // synchronously here too — nothing below is worth doing against a renderer that has
       // already given up.
@@ -168,7 +175,7 @@
         shouldSendTelemetry = isExternalUser();
       }
 
-      if (shouldSendTelemetry && !telemetryCollector) {
+      if (shouldSendTelemetry && !telemetryCollector && !telemetryStartTimeout) {
         startTelemetryWhenReady();
       }
 
@@ -213,17 +220,33 @@
 
   // Initialize renderer on mount - with visibility awareness
   onMount(async () => {
-    // Create the renderer instance (deferred from module scope for SSR compatibility)
-    rendererInstance = shaderRendererGPU();
-    rendererInstance.setOnReady(() => onready?.());
-    rendererInstance.setOnUnavailable((reason: GpuFailureReason) => {
+    const handleUnavailable = (reason: GpuFailureReason) => {
       gpuUnavailable = reason;
+      // Capture components (HTMLInCanvas) move their HTML out of a canvas that will never paint it
+      markShaderCanvasUnavailable(canvasRef);
       try {
         onunavailable?.(reason);
       } catch (err) {
         debugWarn('[Shaders] onunavailable callback threw:', err);
       }
+    };
+    // Create the renderer instance (deferred from module scope for SSR compatibility), wrapped
+    // with device-loss recovery (shared with every host, see core gpu/recovery.ts): a lost
+    // device is cleaned up and re-initialized through the same path a colorSpace change takes
+    // (the reset signal re-registers every layer), and a layer that keeps crashing the GPU is
+    // switched off.
+    rendererInstance = withGpuRecovery(shaderRendererGPU(), {
+      rebuild: async () => {
+        if (destroyed) return;
+        await initializeRenderer();
+        // Off-screen while the rebuild ran: the visibility observer won't fire again until that
+        // changes, so stop the loop it would have stopped
+        if (!wasVisible && rendererInstance?.isInitialized()) rendererInstance.stopAnimation();
+      },
+      onGiveUp: handleUnavailable,
     });
+    rendererInstance.setOnReady(() => onready?.());
+    rendererInstance.setOnUnavailable(handleUnavailable);
     mounted = true;
 
     // Wait for Svelte to render the canvas + children before proceeding
@@ -271,8 +294,12 @@
       visibilityObserver = null;
     }
 
-    // Only cleanup if renderer was initialized
-    if (rendererInstance?.isInitialized()) {
+    destroyed = true;
+    rendererInstance?.disposeRecovery();
+
+    // Always clean up, as Vue does: cleanup() also aborts a start still in flight (a
+    // device-loss rebuild, say), and initializeRenderer releases anything it finished anyway
+    if (rendererInstance) {
       try {
         rendererInstance.cleanup();
       } catch (err) {

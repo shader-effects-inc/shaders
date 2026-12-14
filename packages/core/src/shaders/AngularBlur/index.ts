@@ -1,4 +1,4 @@
-import {defineStd, p, crosses} from "@coreroot/std"
+import {defineShader, p, crosses} from "@coreroot/std"
 import {motionBlur, blurPath} from "@coreroot/std/effects/blurs"
 import {transformPosition} from "@coreroot/utilities/transformations"
 
@@ -13,7 +13,7 @@ export interface ComponentProps {
     jitter: number
 }
 
-export const componentDefinition = defineStd<ComponentProps>({
+export const componentDefinition = defineShader<ComponentProps>({
     name: "AngularBlur",
     role: 'filter',
     species: 'gather',
@@ -77,7 +77,8 @@ export const componentDefinition = defineStd<ComponentProps>({
         }
     },
 
-    // Every detail dial is off at 0; the plain 32-tap gather is compiled until one is set.
+    // The adaptive gather: each pixel takes as many taps as its streak is long (up to 32), so
+    // short streaks and the focus zone are cheap; long streaks are tapped exactly as before.
     effect: motionBlur({
         path: blurPath.orbit(p('center')),
         amount: p('intensity'),

@@ -6,7 +6,8 @@ exports[`tonemap — tonemapFns record + resolve gate > all curves + OETF resolv
 }
 
 fn item_1(color: vec3f) -> vec3f {
-  return clamp((color / (color + 1f)), vec3f(), vec3f(1));
+  let c = max(color, vec3f());
+  return clamp((c / (c + 1f)), vec3f(), vec3f(1));
 }
 
 fn item_2(color: vec3f) -> vec3f {
@@ -23,7 +24,7 @@ fn rrtAndODTFit(v: vec3f) -> vec3f {
 }
 
 fn item_3(color: vec3f) -> vec3f {
-  var c = (color / 0.6f);
+  var c = (max(color, vec3f()) / 0.6f);
   c = (mat3x3f(0.5971900224685669, 0.07599999755620956, 0.0284000001847744, 0.35457998514175415, 0.9083399772644043, 0.1338299959897995, 0.04822999984025955, 0.01565999910235405, 0.8377699851989746) * c);
   c = rrtAndODTFit(c);
   c = (mat3x3f(1.6047500371932983, -0.10208000242710114, -0.003269999986514449, -0.5310800075531006, 1.1081299781799316, -0.07276000082492828, -0.07366999983787537, -0.006049999967217445, 1.0760200023651123) * c);
@@ -51,9 +52,10 @@ fn item_4(color: vec3f) -> vec3f {
 }
 
 fn item_5(color: vec3f) -> vec3f {
-  let x = min(color.x, min(color.y, color.z));
+  let col = max(color, vec3f());
+  let x = min(col.x, min(col.y, col.z));
   let offset = select(0.04f, (x - ((6.25f * x) * x)), (x < 0.08f));
-  var c = (color - offset);
+  var c = (col - offset);
   let peak = max(c.x, max(c.y, c.z));
   if ((peak < 0.76f)) {
     return c;
@@ -66,14 +68,15 @@ fn item_5(color: vec3f) -> vec3f {
 }
 
 fn item_6(color: vec3f) -> vec3f {
-  let x = (color * 16f);
+  let x = (max(color, vec3f()) * 16f);
   let num = ((x * ((x * 0.15f) + 0.05f)) + 4e-3f);
   let den = ((x * ((x * 0.15f) + 0.5f)) + 0.06f);
   return ((num / den) - 0.06666666666666667f);
 }
 
 fn item_7(color: vec3f) -> vec3f {
-  return ((color / (color + 0.155f)) * 1.019f);
+  let c = max(color, vec3f());
+  return ((c / (c + 0.155f)) * 1.019f);
 }
 
 fn item_8(color: vec3f) -> vec3f {

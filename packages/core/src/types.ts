@@ -776,6 +776,12 @@ export interface PropUIConfig {
     hidden?: boolean
 
     /**
+     * How an `image-upload` / `video-upload` prop's picture fits the layer when a `wgsl` body
+     * reads it (`'cover'` by default), like CSS `object-fit`.
+     */
+    fit?: 'cover' | 'contain' | 'fill'
+
+    /**
      * Marks a scalar distance prop as dimensional (px-capable) with a single line.
      * The value names the px → UV conversion used both by core resolution and by the
      * editor's unit chip (which derives `units: ['%', 'px']` and the conversion axis from it):
@@ -810,6 +816,13 @@ export interface PropUIConfig {
     maxItems?: number
     minItems?: number
     itemLabel?: string
+
+    /**
+     * SHAPE props (`type: 'shape'`): `false` when this component can't take a 3D model shape
+     * (`mesh3D`) — one that builds its own 3D geometry from an SDF (Particles, Voxels) rather than
+     * reading the volumetric field. The editor's shape picker then hides "3D Model".
+     */
+    models?: boolean
 }
 
 export type PropConfig<T> = {
@@ -849,7 +862,30 @@ export interface RenderCallbackParams {
    * Whether the pointer is currently active (mouse down or touch active)
    */
   pointerActive: boolean;
-  
+
+  /**
+   * True while the primary button or a touch is held on this canvas (hover alone is false).
+   * Absent on hosts that do not track presses.
+   */
+  pointerDown?: boolean;
+
+  /**
+   * The most recent presses on this canvas, oldest first: uv position (y down) and the
+   * renderer's elapsed time in seconds when it happened (`elapsed` is the same clock).
+   */
+  clicks?: readonly {x: number; y: number; time: number}[];
+
+  /**
+   * The renderer's elapsed clock in seconds, the clock `clicks[].time` is measured on.
+   */
+  elapsed?: number;
+
+  /**
+   * Counts the renderer's frames, one up per frame drawn. Lets a callback reached twice in one
+   * frame tell it from the next frame even when `elapsed` didn't move (a zero-step capture).
+   */
+  frameId?: number;
+
   /**
    * Current dimensions of the canvas
    */
@@ -966,11 +1002,12 @@ export interface FragmentNodeParams {
     renderer: any
 
     /**
-     * Reference to the <canvas layoutsubtree> element used to capture DOM content.
-     * Only populated for shaders with capturesDOM: true in their ComponentDefinition.
-     * The element's direct children are available for copyElementImageToTexture.
+     * The `drawable` wrapper element holding the component's HTML children, placed inside the
+     * `<Shader>`'s own canvas (which carries `content="drawable"`). Only populated for shaders with
+     * capturesDOM: true in their ComponentDefinition. Captured with
+     * `GPUQueue.drawElementImageToTexture` (WICG html-in-canvas, Chrome 157+).
      */
-    domCanvas?: HTMLCanvasElement
+    domElement?: HTMLElement
 
     /**
      * Outputs from the compute shader pass, if this component defines a computeNode
@@ -1184,9 +1221,9 @@ export interface ComponentDefinition<T extends ComponentProps = ComponentProps> 
 
     /**
      * Whether this shader captures live DOM/HTML content as a texture.
-     * When true, the framework template wraps slot children in a <canvas layoutsubtree>
-     * and passes it as `domCanvas` in FragmentNodeParams.
-     * Requires Chrome Canary with chrome://flags/#canvas-draw-element enabled.
+     * When true, the framework template wraps slot children in a `<div drawable>` placed inside
+     * the `<Shader>`'s canvas and passes it as `domElement` in FragmentNodeParams.
+     * Requires the html-in-canvas API (Chrome 157+).
      */
     capturesDOM?: boolean
 

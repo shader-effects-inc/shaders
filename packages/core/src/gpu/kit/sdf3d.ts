@@ -39,21 +39,26 @@
 import {tgpu, d, std} from './index'
 import type {InferInput} from 'typegpu/data'
 import type {TgpuRoot, TgpuTexture} from 'typegpu'
-import {createGuardedCompute, type KitComputePipeline} from '../compute'
+import {createGuardedCompute, createStateBuffer, type KitComputePipeline} from '../compute'
+import {OUTLINE_GRID, OUTLINE_GRID_WORDS, OUTLINE_MAX_SEGMENTS, buildOutlineGrid, type SvgOutline} from './svgOutline'
 import {isMobileGpuViewport} from '../../utilities/device'
 import {getSdfContentBounds} from '../../utilities/sdfBounds'
-import {call} from '../composer'
+import {call, expr, floatE} from '../composer'
 // Shared with the renderer's top-level mouse drivers so shape sub-props have the same feel —
 // and the same sub-stepped stability at the clamped 0.1s off-screen delta.
 import {applySpring} from '../frame'
 import type {Expr, GpuFragmentParams, KitTexture, GpuComputeStep} from '../contract'
 import {
-    createSdfDataTexture, SVG_SDF_SIZE,
+    createSdfDataTexture,
     createSvgSdfSampler, createSvgSdfSamplerWithGradients, createAnalyticSdfSampler, driveAnalyticSubProps,
     buildAnalyticSdfFn, analyticSubPropValues,
 } from './sdf'
 import {resolveShapeType, shapeContentExtent} from '../../utilities/shapeEffectBounds'
 import {MAX_METABALLS} from '../../utilities/sdf3d'
+import {isSvgShape, svgShapeBoundsUrl} from '../../utilities/svgShape'
+import {isMesh3dShapeType, meshUrlOfShape} from '../../utilities/meshShape'
+import {createMeshFieldProducer} from './meshField'
+import type {GpuPassTimer} from '../gpuTimer'
 
 // Re-exported so existing importers keep resolving it from here; the canonical definition lives
 // in ../../utilities/device.
@@ -91,9 +96,10 @@ export function isSvg3dShapeType(shapeType: string): shapeType is Svg3DType {
     return shapeType === 'svgExtrude3D'
 }
 
-/** True when the shape type produces a volumetric (raymarched) field — analytic 3D or SVG 3D. */
+/** True when the shape type produces a volumetric field — analytic 3D, SVG 3D, or a 3D model
+ *  (`mesh3D`, drawn into the field rather than raymarched; see `gpu/kit/meshField.ts`). */
 export function isVolumetricShapeType(shapeType: string): boolean {
-    return is3dShapeType(shapeType) || isSvg3dShapeType(shapeType)
+    return is3dShapeType(shapeType) || isSvg3dShapeType(shapeType) || isMesh3dShapeType(shapeType)
 }
 
 /** Defaults for the SVG 3D sub-props stored in the shape JSON (shared by sampler, bounds, and UI). */
@@ -166,7 +172,8 @@ export function resolveShapeSubProp(value: any, fallback: number, frame: ShapeSu
             if (!st) { st = { current: target, velocity: 0 }; frame.springs.set(key, st) }
             const [np, nv] = applySpring(st.current, st.velocity, target, value.smoothing ?? 0, value.momentum ?? 0, frame.deltaTime)
             st.current = np; st.velocity = nv
-            const smoothed = Math.max(0.001, np)
+            // Clamped like the renderer's mouse driver, so an off-frame pointer can't extrapolate past the range.
+            const smoothed = Math.min(Math.max(0.001, np), 1)
             const oMin = typeof value.outputMin === 'number' ? value.outputMin : fallback
             const oMax = typeof value.outputMax === 'number' ? value.outputMax : fallback
             const exponent = Math.pow(2, -(value.curve ?? 0) * 2)
@@ -740,6 +747,10 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
         let t = tStart
         let tPrev = tStart
         let minD = d.f32(10)
+        let tMinD = tStart
+        // The sample before the closest one: an outside point the near-miss search below can
+        // bracket an entry from (every sample of a ray that never hit is outside)
+        let tMinDPrev = tStart
         let hit = d.f32(0)
 
         // Hit test is d < 0 (strictly inside), not a small positive epsilon: the march must CROSS
@@ -747,7 +758,11 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
         for (let i = 0; i < steps; i++) {
             const p = ro.add(rd.mul(t))
             const dd = sdfFn(p)
-            minD = std.min(minD, dd)
+            if (dd < minD) {
+                minD = dd
+                tMinD = t
+                tMinDPrev = tPrev
+            }
             if (dd < 0.0) {
                 hit = d.f32(1)
                 break
@@ -755,6 +770,54 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
             if (t > tEnd) { break }
             tPrev = t
             t = t + std.max(dd, 0.002)
+        }
+
+        // A near MISS stores its closest approach to the shape (the outside distance). The march
+        // only samples the ray at its sphere-tracing steps, so the sampled minimum JUMPS wherever a
+        // neighbouring ray takes one step more or fewer — hard contour rings a short way outside a
+        // 3D silhouette, visible in anything that ramps off the outside field (glows, flames, edge
+        // feathering). A few golden-section steps around the nearest sample find the true closest
+        // approach, making the outside field continuous. Far misses (> 0.15) skip it: they are
+        // smooth enough and most of the texels.
+        //
+        // The search can also land INSIDE: a ray steps clean over a chord thinner than the 0.002
+        // step floor (a near-flat box seen face-on). That ray did hit, so it takes the hit path,
+        // bracketed from the nearest outside sample before the inside one; a miss then always
+        // keeps a nonnegative field, consistent with its background depth.
+        if (hit < 0.5 && minD < 0.15) {
+            const reach = std.max(minD, 0.002) * 2.0
+            let lo = tMinD - reach
+            let hi = tMinD + reach
+            let inD = d.f32(0)
+            let tIn = tMinD
+            for (let i = 0; i < 5; i++) {
+                const m1 = hi - (hi - lo) * 0.618034
+                const m2 = lo + (hi - lo) * 0.618034
+                const f1 = sdfFn(ro.add(rd.mul(m1)))
+                const f2 = sdfFn(ro.add(rd.mul(m2)))
+                if (f1 < inD) {
+                    inD = f1
+                    tIn = m1
+                }
+                if (f2 < inD) {
+                    inD = f2
+                    tIn = m2
+                }
+                if (f1 < f2) { hi = m2 } else { lo = m1 }
+            }
+            const tMid = (lo + hi) * 0.5
+            const fMid = sdfFn(ro.add(rd.mul(tMid)))
+            if (fMid < inD) {
+                inD = fMid
+                tIn = tMid
+            }
+            if (inD < 0.0) {
+                hit = d.f32(1)
+                t = tIn
+                tPrev = std.select(std.select(tStart, tMinDPrev, tMinDPrev < tIn), tMinD, tMinD < tIn)
+            } else {
+                minD = std.min(minD, fMid)
+            }
         }
 
         // Outputs — miss defaults; all refinement work below only runs for rays that actually hit.
@@ -766,16 +829,27 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
         let viewDepth = tEnd + 0.4
 
         if (hit > 0.5) {
-            // Bisection-refine the entry point between the last outside sample and the hit sample.
-            // 10 iterations → ~1e-6 positional error.
+            // Bisection-refine the entry point between the last outside sample and the hit sample,
+            // then one SECANT step through the bracket's field values. Bisection alone leaves an
+            // error of bracket/1024 — up to ~5e-5 for a wide first step, which differentiates into
+            // several degrees of per-texel normal noise (grain under strong refraction). The field
+            // is near-linear across the final bracket, so its zero crossing is effectively exact.
             let eLo = tPrev
             let eHi = t
+            let dLo = sdfFn(ro.add(rd.mul(eLo)))
+            let dHi = sdfFn(ro.add(rd.mul(eHi)))
             for (let i = 0; i < 10; i++) {
                 const mid = (eLo + eHi) * 0.5
                 const dm = sdfFn(ro.add(rd.mul(mid)))
-                if (dm > 0.0) { eLo = mid } else { eHi = mid }
+                if (dm > 0.0) {
+                    eLo = mid
+                    dLo = dm
+                } else {
+                    eHi = mid
+                    dHi = dm
+                }
             }
-            const tEnter = (eLo + eHi) * 0.5
+            const tEnter = eLo + (eHi - eLo) * std.clamp(dLo / std.max(dLo - dHi, 0.000000001), d.f32(0), d.f32(1))
 
             // Exit point — chordMode is a JS string, so exactly ONE branch is emitted (like
             // patternMode below).
@@ -804,12 +878,21 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
                 }
                 let fLo = sInPrev
                 let fHi = sIn
+                let gLo = sdfFn(ro.add(rd.mul(fLo)))
+                let gHi = sdfFn(ro.add(rd.mul(fHi)))
                 for (let i = 0; i < 10; i++) {
                     const mid = (fLo + fHi) * 0.5
                     const dm = sdfFn(ro.add(rd.mul(mid)))
-                    if (dm < 0.0) { fLo = mid } else { fHi = mid }
+                    if (dm < 0.0) {
+                        fLo = mid
+                        gLo = dm
+                    } else {
+                        fHi = mid
+                        gHi = dm
+                    }
                 }
-                tExit = (fLo + fHi) * 0.5
+                // Secant through the bracket (fLo inside, fHi outside), as for the entry.
+                tExit = fLo + (fHi - fLo) * std.clamp(gLo / std.min(gLo - gHi, -0.000000001), d.f32(0), d.f32(1))
             }
             if (chordMode === 'span') {
                 // 'span': sphere-trace BACKWARD from the bounding-sphere exit toward the shape.
@@ -831,12 +914,21 @@ export function buildRaymarchedFieldFn(sdfFn: BakedSdf, patternMode: SurfacePatt
                 // Refine the exit the same way as the entry (sPrev outside, s at the hit)
                 let xLo = sPrev
                 let xHi = s
+                let hLo = sdfFn(roB.sub(rd.mul(xLo)))
+                let hHi = sdfFn(roB.sub(rd.mul(xHi)))
                 for (let i = 0; i < 10; i++) {
                     const mid = (xLo + xHi) * 0.5
                     const dm = sdfFn(roB.sub(rd.mul(mid)))
-                    if (dm > 0.0) { xLo = mid } else { xHi = mid }
+                    if (dm > 0.0) {
+                        xLo = mid
+                        hLo = dm
+                    } else {
+                        xHi = mid
+                        hHi = dm
+                    }
                 }
-                tExit = tEnd - (xLo + xHi) * 0.5
+                // Secant through the bracket (xLo outside, xHi inside), as for the entry.
+                tExit = tEnd - (xLo + (xHi - xLo) * std.clamp(hLo / std.max(hLo - hHi, 0.000000001), d.f32(0), d.f32(1)))
             }
 
             const halfChord = std.max(tExit - tEnter, 0.0) * 0.5
@@ -1205,8 +1297,11 @@ export interface VolumetricFieldCompute {
     readonly activeRes: number
     /** Write the whole march uniform (the parent's per-frame CPU setup drives this). */
     writeParams(value: InferInput<typeof MarchParams>): void
-    /** Dispatch a 2D `activeRes × activeRes` guarded grid, filling the top-left block. */
-    dispatch(activeRes: number): void
+    /**
+     * Dispatch a 2D `activeRes × activeRes` guarded grid, filling the top-left block. Pass the
+     * frame's pass timer while profiling so the march is timed (`profileGpu`).
+     */
+    dispatch(activeRes: number, timer?: GpuPassTimer): void
 }
 
 /**
@@ -1237,6 +1332,8 @@ export interface MarchParamsUniform {
 export interface VolumetricFieldComputeExtra {
     paramsUniform?: MarchParamsUniform
     sdfSourceTexture?: unknown
+    /** SVG-3D only: the outline buffers (`svgSegs` / `svgGrid`) bound beside `sdfSource`. */
+    svgOutlineBuffers?: Record<string, unknown>
     /** Additional bind groups the march fn reads (a consumer's OWN param uniform — the voxel
      *  pre-march's `VoxelMarchParams`). Bound after the field/params group. */
     extraBindGroups?: unknown[]
@@ -1259,6 +1356,7 @@ export function createVolumetricFieldCompute(
         field: fieldTexture,
         params: paramsUniform.buffer,
         ...(extra.sdfSourceTexture ? {sdfSource: extra.sdfSourceTexture} : {}),
+        ...(extra.svgOutlineBuffers ?? {}),
     } as never)
 
     // Guarded pipeline with NO pre-bound size — dispatched per frame at the active resolution.
@@ -1275,9 +1373,10 @@ export function createVolumetricFieldCompute(
         maxRes,
         get activeRes() { return activeRes },
         writeParams(value: InferInput<typeof MarchParams>) { paramsUniform.write(value) },
-        dispatch(res: number) {
+        dispatch(res: number, timer?: GpuPassTimer) {
             activeRes = res
-            pipeline.dispatchThreads(res, res)
+            const writes = timer?.next('volumetric field march')
+            ;(writes ? pipeline.withTimestampWrites(writes) : pipeline).dispatchThreads(res, res)
         },
     }
 }
@@ -1303,6 +1402,10 @@ export function makeVolumetricSvgFieldLayout() {
         field: {storageTexture: d.textureStorage2d(VOLUMETRIC_FIELD_FORMAT, 'write-only')},
         params: {uniform: MarchParams},
         sdfSource: {texture: d.texture2d(d.f32)},
+        // The SVG's exact outline (`svgOutline.ts`): segments (a.xy, b.xy in field UV) and the
+        // grid of per-cell candidate lists. MarchParams.pC = 1 once both are written.
+        svgSegs: {storage: d.arrayOf(d.vec4f, OUTLINE_MAX_SEGMENTS), access: 'readonly'},
+        svgGrid: {storage: d.arrayOf(d.u32, OUTLINE_GRID_WORDS), access: 'readonly'},
     })
     return {layout, MarchParams}
 }
@@ -1612,12 +1715,100 @@ export function buildFieldSampleGraphArgs() {
     }).$name('fieldSampleTexelArg')
 
     // texelSpan = max(spanX, spanY) / activeRes (an effect's fast-sampler early-out threshold).
+
+    // The marched DEPTH's analytic gradient (∂depth/∂u, ∂depth/∂v in field UV): the cubic B-spline
+    // derivative of `.a` over the same 4×4 texels `fieldSampleGradArg` reads (cache-warm when both
+    // are taken at one point). `.a` is reconstructed with a per-texel HARD clamp (C0 at every texel
+    // boundary), so screen derivatives of it jump at the texel lattice — zoomed in, a material that
+    // builds a front-face normal from them shows a dot per texel. The B-spline derivative is C1 and
+    // ring-free. NOTE: missed rays store a far depth (`tEnd + 0.4`), so within ~2 texels of the
+    // silhouette this mixes in the background — consumers fade it out there (`fieldTexelSpan`).
+    const fieldDepthSlopeArg = tgpu.fn(
+        [d.vec2f, d.texture2d(d.f32), d.f32, d.f32, d.f32, d.f32, d.f32],
+        d.vec2f,
+    )((uv, field, originX, originY, spanX, spanY, activeResF) => {
+        'use gpu'
+        const uxc = std.clamp(uv.x, originX, originX + spanX)
+        const uyc = std.clamp(uv.y, originY, originY + spanY)
+        const px = (uxc - originX) / spanX * activeResF - 0.5
+        const py = (uyc - originY) / spanY * activeResF - 0.5
+        const x0 = std.floor(px)
+        const y0 = std.floor(py)
+        const fx = px - x0
+        const fy = py - y0
+        const tx2 = fx * fx
+        const tx3 = tx2 * fx
+        const ty2 = fy * fy
+        const ty3 = ty2 * fy
+        const oxf = 1.0 - fx
+        const bx0 = oxf * oxf * oxf * 0.16666667
+        const bx1 = tx3 * 0.5 - tx2 + 0.66666667
+        const bx2 = tx3 * -0.5 + tx2 * 0.5 + fx * 0.5 + 0.16666667
+        const bx3 = tx3 * 0.16666667
+        const dbx0 = oxf * oxf * -0.5
+        const dbx1 = tx2 * 1.5 - fx * 2.0
+        const dbx2 = tx2 * -1.5 + fx + 0.5
+        const dbx3 = tx2 * 0.5
+        const oyf = 1.0 - fy
+        const by0 = oyf * oyf * oyf * 0.16666667
+        const by1 = ty3 * 0.5 - ty2 + 0.66666667
+        const by2 = ty3 * -0.5 + ty2 * 0.5 + fy * 0.5 + 0.16666667
+        const by3 = ty3 * 0.16666667
+        const dby0 = oyf * oyf * -0.5
+        const dby1 = ty2 * 1.5 - fy * 2.0
+        const dby2 = ty2 * -1.5 + fy + 0.5
+        const dby3 = ty2 * 0.5
+
+        const maxT = activeResF - 1.0
+        const cxm = d.u32(std.clamp(x0 - 1.0, d.f32(0), maxT))
+        const cx0 = d.u32(std.clamp(x0, d.f32(0), maxT))
+        const cx1 = d.u32(std.clamp(x0 + 1.0, d.f32(0), maxT))
+        const cx2 = d.u32(std.clamp(x0 + 2.0, d.f32(0), maxT))
+        const cym = d.u32(std.clamp(y0 - 1.0, d.f32(0), maxT))
+        const cy0 = d.u32(std.clamp(y0, d.f32(0), maxT))
+        const cy1 = d.u32(std.clamp(y0 + 1.0, d.f32(0), maxT))
+        const cy2 = d.u32(std.clamp(y0 + 2.0, d.f32(0), maxT))
+
+        const a00 = std.textureLoad(field, d.vec2u(cxm, cym), 0).a
+        const a01 = std.textureLoad(field, d.vec2u(cx0, cym), 0).a
+        const a02 = std.textureLoad(field, d.vec2u(cx1, cym), 0).a
+        const a03 = std.textureLoad(field, d.vec2u(cx2, cym), 0).a
+        const a10 = std.textureLoad(field, d.vec2u(cxm, cy0), 0).a
+        const a11 = std.textureLoad(field, d.vec2u(cx0, cy0), 0).a
+        const a12 = std.textureLoad(field, d.vec2u(cx1, cy0), 0).a
+        const a13 = std.textureLoad(field, d.vec2u(cx2, cy0), 0).a
+        const a20 = std.textureLoad(field, d.vec2u(cxm, cy1), 0).a
+        const a21 = std.textureLoad(field, d.vec2u(cx0, cy1), 0).a
+        const a22 = std.textureLoad(field, d.vec2u(cx1, cy1), 0).a
+        const a23 = std.textureLoad(field, d.vec2u(cx2, cy1), 0).a
+        const a30 = std.textureLoad(field, d.vec2u(cxm, cy2), 0).a
+        const a31 = std.textureLoad(field, d.vec2u(cx0, cy2), 0).a
+        const a32 = std.textureLoad(field, d.vec2u(cx1, cy2), 0).a
+        const a33 = std.textureLoad(field, d.vec2u(cx2, cy2), 0).a
+
+        const dadpx =
+            a00 * dbx0 * by0 + a01 * dbx1 * by0 + a02 * dbx2 * by0 + a03 * dbx3 * by0 +
+            a10 * dbx0 * by1 + a11 * dbx1 * by1 + a12 * dbx2 * by1 + a13 * dbx3 * by1 +
+            a20 * dbx0 * by2 + a21 * dbx1 * by2 + a22 * dbx2 * by2 + a23 * dbx3 * by2 +
+            a30 * dbx0 * by3 + a31 * dbx1 * by3 + a32 * dbx2 * by3 + a33 * dbx3 * by3
+        const dadpy =
+            a00 * bx0 * dby0 + a01 * bx1 * dby0 + a02 * bx2 * dby0 + a03 * bx3 * dby0 +
+            a10 * bx0 * dby1 + a11 * bx1 * dby1 + a12 * bx2 * dby1 + a13 * bx3 * dby1 +
+            a20 * bx0 * dby2 + a21 * bx1 * dby2 + a22 * bx2 * dby2 + a23 * bx3 * dby2 +
+            a30 * bx0 * dby3 + a31 * bx1 * dby3 + a32 * bx2 * dby3 + a33 * bx3 * dby3
+
+        // Outside the domain the clamped texel coord stops moving: no depth slope there.
+        const insideX = std.select(d.f32(0), d.f32(1), std.abs(uv.x - uxc) < 0.0000001)
+        const insideY = std.select(d.f32(0), d.f32(1), std.abs(uv.y - uyc) < 0.0000001)
+        return d.vec2f(dadpx * (activeResF / spanX) * insideX, dadpy * (activeResF / spanY) * insideY)
+    }).$name('fieldDepthSlopeArg')
+
     const texelSpanFn = tgpu.fn([d.f32, d.f32, d.f32], d.f32)((spanX, spanY, activeResF) => {
         'use gpu'
         return std.max(spanX, spanY) / activeResF
     }).$name('fieldTexelSpan')
 
-    return {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, texelSpanFn}
+    return {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, texelSpanFn}
 }
 
 /**
@@ -1661,6 +1852,9 @@ export interface VolumetricFieldSamplers {
     volumetricFieldSamplerTexel: (uv: Expr) => Expr
     /** `max(spanX, spanY) / activeRes` — the fast-sampler early-out threshold. */
     volumetricFieldTexelSpan: Expr
+    /** The marched depth's analytic gradient, `(uv) => vec2(∂depth/∂u, ∂depth/∂v)` (C1 B-spline;
+     *  unreliable within ~2 texels of the silhouette — fade by `volumetricFieldTexelSpan`). */
+    volumetricFieldDepthSlope: (uv: Expr) => Expr
 }
 
 /**
@@ -1670,7 +1864,7 @@ export interface VolumetricFieldSamplers {
  * the effect samples. See `createVolumetricFieldComputeNode` for the compute side that fills them.
  */
 export function buildVolumetricFieldSampler(field: KitTexture, p: VolumetricFieldSampleParams): VolumetricFieldSamplers {
-    const {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, texelSpanFn} = buildFieldSampleGraphArgs()
+    const {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, texelSpanFn} = buildFieldSampleGraphArgs()
     const acc = field.accessor()
     const argsFor = (uv: Expr): Expr[] => [uv, acc, p.originX, p.originY, p.spanX, p.spanY, p.activeResF, p.rBound]
     return {
@@ -1679,6 +1873,7 @@ export function buildVolumetricFieldSampler(field: KitTexture, p: VolumetricFiel
         volumetricFieldSamplerFast: (uv: Expr) => call(fieldSampleFastArg, 'vfSampleFast', argsFor(uv)),
         volumetricFieldSamplerTexel: (uv: Expr) => call(fieldSampleTexelArg, 'vfSampleTexel', argsFor(uv)),
         volumetricFieldTexelSpan: call(texelSpanFn, 'vfTexelSpan', [p.spanX, p.spanY, p.activeResF]),
+        volumetricFieldDepthSlope: (uv: Expr) => call(fieldDepthSlopeArg, 'vfDepthSlope', [uv, acc, p.originX, p.originY, p.spanX, p.spanY, p.activeResF]),
     }
 }
 
@@ -1719,7 +1914,37 @@ export interface ShapeFieldSamplerResult {
     volumetric: boolean
     /** The centre tap carries gradients in `.g/.b` — the consumer must skip its own taps. */
     bakedGradients: boolean
+    /** The field as WGSL you can call from inside another fn (see `PortableFieldSampler`). */
+    portable: PortableFieldSampler
+    /** Volumetric path only: the marched depth's analytic gradient `(uv) => vec2` (see
+     *  `volumetricFieldDepthSlope`). Undefined on the flat paths, where depth is constant. */
+    depthSlope?: (uv: Expr) => Expr
+    /** Volumetric path only: one field texel, in field UV. */
+    texelSpan?: Expr
 }
+
+/**
+ * The shape field in a form a separate WGSL fn can sample at any point (a custom body's
+ * `shapeAt(p)`): the main-scope values the sample reads, passed in as arguments, plus the WGSL
+ * that samples given their parameter names. The samplers above are Exprs over main-scope
+ * accessors (`tex.$.<key>` raw texture refs the pass layout scans for, driver-override uniform
+ * locals), which a linked fn cannot reference, so every input crosses as an argument. Uses the
+ * cheap neighbour-quality tap on the volumetric path (a caller typically takes many).
+ */
+export interface PortableFieldSampler {
+    /** Names this variant (shape path + type) for fn caching. */
+    key: string
+    /** The values passed ahead of the point, with their WGSL parameter types. */
+    args: {value: Expr; type: 'f32' | 'texture_2d<f32>' | 'sampler'}[]
+    /** External fns the sample WGSL calls, by the name it calls them. */
+    uses: Record<string, unknown>
+    /** WGSL sampling the field (`vec4f`, `.x` = signed distance / −chord/2) at `p`, given the args' parameter names. */
+    sample: (argNames: string[], p: string) => string
+}
+
+// One instance per sampler fn, so every portable sampler links the same fn (no duplicate WGSL).
+let portableVolumetricFn: unknown
+const portableAnalyticFns = new Map<string, unknown>()
 
 /**
  * Resolve the SDF field sampler for a shape-effect fragment: the volumetric → flat-SVG → analytic
@@ -1752,30 +1977,65 @@ export function resolveShapeFieldSampler(
         })
         const baked = bakedGradients !== 'none'
         const sampler = baked ? s.volumetricFieldSamplerGrad : s.volumetricFieldSampler
+        portableVolumetricFn ??= buildFieldSampleGraphArgs().fieldSampleFastArg
+        const vfArgs = [uniforms._vfOriginX, uniforms._vfOriginY, uniforms._vfSpanX, uniforms._vfSpanY, uniforms._vfActiveRes, uniforms._vfRBound]
         return {
             sampler,
             gradSampler: gradMode === 'same' ? sampler : s.volumetricFieldSamplerFast,
             texelSampler: s.volumetricFieldSamplerTexel,
             volumetric: true,
             bakedGradients: baked,
+            depthSlope: s.volumetricFieldDepthSlope,
+            texelSpan: s.volumetricFieldTexelSpan,
+            portable: {
+                key: 'volumetric',
+                args: [
+                    {value: fieldTex.accessor(), type: 'texture_2d<f32>'},
+                    ...vfArgs.map((value) => ({value, type: 'f32' as const})),
+                ],
+                uses: {vfSampleFast: portableVolumetricFn},
+                sample: (a, p) => `vfSampleFast(${p}, ${a.join(', ')})`,
+            },
         }
     }
 
     const shapeSdfUrl = (propValues.shapeSdfUrl as string) || ''
     const shapeType = (propValues.shapeType as string) || ''
 
-    if (shapeSdfUrl) {
+    if (isSvgShape(shapeSdfUrl, propValues.shape ?? params.getCpuValue?.('shape'))) {
         const bakedSvg = bakedGradients === 'all'
         const sampler = bakedSvg
             ? createSvgSdfSamplerWithGradients(params, shapeSdfUrl)
             : createSvgSdfSampler(params, shapeSdfUrl)
-        return {sampler, gradSampler: sampler, texelSampler: sampler, volumetric: isVolumetricShapeType(shapeType), bakedGradients: bakedSvg}
+        return {
+            sampler, gradSampler: sampler, texelSampler: sampler, volumetric: isVolumetricShapeType(shapeType), bakedGradients: bakedSvg,
+            portable: {
+                key: 'svg',
+                args: [
+                    {value: sampler.kitTexture.accessor(), type: 'texture_2d<f32>'},
+                    {value: expr('samp.$.linearClamp'), type: 'sampler'},
+                ],
+                uses: {},
+                sample: (a, p) => `textureSampleLevel(${a[0]}, ${a[1]}, ${p}, 0.0)`,
+            },
+        }
     }
 
     const st = resolveShapeType(shapeType, getCpuValue('shape'))
     const sub = driveAnalyticSubProps(params, () => getCpuValue('shape'))
     const sampler = createAnalyticSdfSampler(st, sub, patternMode)
-    return {sampler, gradSampler: sampler, texelSampler: sampler, volumetric: is3dShapeType(st), bakedGradients: false}
+    let analyticFn = portableAnalyticFns.get(st)
+    if (!analyticFn) portableAnalyticFns.set(st, (analyticFn = buildAnalyticSdfFn(st)))
+    const subArgs = [sub.radius, sub.sides, sub.rounding, sub.innerRatio, sub.rotation, sub.height, sub.offset, sub.aperture]
+    return {
+        sampler, gradSampler: sampler, texelSampler: sampler, volumetric: is3dShapeType(st), bakedGradients: false,
+        portable: {
+            key: `analytic:${st}`,
+            args: subArgs.map((value) => ({value: value ?? floatE(0), type: 'f32' as const})),
+            uses: {analyticSdf: analyticFn},
+            sample: (a, p) => `analyticSdf(${p}, ${a.join(', ')})`,
+        },
+    }
 }
 
 // ─── CPU shape-JSON → MarchParams resolvers (analytic + SVG-extrusion 3D SDF setup) ─
@@ -1793,6 +2053,8 @@ export interface VolumetricFieldSetup {
     sdfFn: BakedSdf
     /** SVG-3D only: the 2D SDF DATA texture bound into the compute kernel (`sdfSource`). */
     sdfSourceTexture?: unknown
+    /** SVG-3D only: the exact-outline buffers, bound beside `sdfSource` (spread into the group). */
+    svgOutlineBuffers?: Record<string, unknown>
     /** Resolve the shape config + write the March uniform (advances the auto-animate clock). */
     update: (frameParams?: ShapeFrameParams) => void
     /** Set the active linear resolution + re-write the uniform (no time advance). */
@@ -2088,16 +2350,50 @@ export function createSvg3dSdfSetup(
 ): VolumetricFieldSetup {
     const root = params.gpu.root
     const extraPad = opts.extraPad ?? (() => 0)
-    const {texture, getVersion} = createSdfDataTexture(params, shapeSdfUrl)
+    const {texture, getVersion, outline: outlinePromise} = createSdfDataTexture(params, shapeSdfUrl)
     const {layout} = makeVolumetricSvgFieldLayout()
     const marchParamsBuffer = root.createUniform(MarchParams) as unknown as MarchParamsUniform
 
+    // The exact outline: fixed-capacity buffers bound up front (the compute bind group is built
+    // once), filled when the outline lands. The grid's band follows the bevel (the wall band spans
+    // it), so it is rebuilt when the bevel outgrows it — a CPU bucket pass over a few hundred
+    // segments.
+    const segsBuffer = createStateBuffer(root, d.vec4f, OUTLINE_MAX_SEGMENTS)
+    const gridBuffer = createStateBuffer(root, d.u32, OUTLINE_GRID_WORDS)
+    params.onCleanup(() => { segsBuffer.destroy(); gridBuffer.destroy() })
+    const rawDevice = root.device
+    const unwrapBuffer = (b: unknown) => (root as unknown as {unwrap: (x: unknown) => GPUBuffer}).unwrap(b)
+    let outline: SvgOutline | null = null
+    let gridBevel = -1 // bevel the written grid covers; -1 = none written
+    let outlineVersion = 0
+    const fieldSize = texture.width
+    const ensureOutlineGrid = (bevelNow: number): boolean => {
+        if (!outline) return false
+        if (bevelNow <= gridBevel) return true
+        const covered = Math.ceil((bevelNow + 1e-6) / 0.005) * 0.005
+        const grid = buildOutlineGrid(outline, covered + 14 / fieldSize)
+        if (!grid) { outline = null; return false } // lists overflow: stay on the sampled field
+        rawDevice.queue.writeBuffer(unwrapBuffer(gridBuffer), 0, grid)
+        gridBevel = covered
+        return true
+    }
+    outlinePromise?.then((o) => {
+        if (!o) return
+        rawDevice.queue.writeBuffer(unwrapBuffer(segsBuffer), 0, o.segments, 0, o.count * 4)
+        outline = o
+        gridBevel = -1
+        outlineVersion++
+        update()
+    })
+
     // Extrusion sdf: samples the 2D field (sdfSource) via inline bilinear textureLoad, then
     // box-combines with the z-slab and rounds by the bevel. pA = halfDepth, pB = bevel.
-    const SIZE_F = d.f32(SVG_SDF_SIZE)
-    const MAX_TEXEL = d.f32(SVG_SDF_SIZE - 1)
     const sdfFn: BakedSdf = tgpu.fn([d.vec3f], d.f32)((p) => {
         'use gpu'
+        // The source is the generated field (2048², 1024² on phones) or a legacy 512² `.bin`:
+        // read its size rather than assuming one.
+        const SIZE_F = d.f32(std.textureDimensions(layout.$.sdfSource).x)
+        const MAX_TEXEL = SIZE_F - 1.0
         const pp = layout.$.params
         const halfDepth = pp.pA
         const bevel = pp.pB
@@ -2119,7 +2415,99 @@ export function createSvg3dSdfSetup(
         const s10 = std.textureLoad(layout.$.sdfSource, d.vec2u(cx1, cy0), 0).r
         const s01 = std.textureLoad(layout.$.sdfSource, d.vec2u(cx0, cy1), 0).r
         const s11 = std.textureLoad(layout.$.sdfSource, d.vec2u(cx1, cy1), 0).r
-        const field2d = std.mix(std.mix(s00, s10, fx), std.mix(s01, s11, fx), fy)
+        const bilinear = std.mix(std.mix(s00, s10, fx), std.mix(s01, s11, fx), fy)
+
+        // Near the wall, the field is replaced so the walls are exact, smooth geometry. A sampled
+        // field's per-texel error becomes a wall that wobbles row to row — streaks on a shape turned
+        // about one axis, since each screen row then reads one field row — and bilinear facets it.
+        // The band covers the whole wall: from a few texels outside it (field 0 is the wall) in
+        // through the bevel's rounding (field −bevel) and a few texels more, blended at both ends so
+        // the SDF stays continuous. Far from the wall the field only steers the march.
+        //  - Exact (MarchParams.pC = 1, once the SVG's outline is in): the signed distance to the
+        //    real outline — the nearest segment in this point's grid cell; inside on each segment's
+        //    left (at a shared vertex the segment with the larger perpendicular decides).
+        //  - Otherwise (a `.bin`, or SVG content the outline walk can't reproduce): a cubic
+        //    B-spline of the field — C2, so the walls are at least smooth.
+        const texel = 1.0 / SIZE_F
+        const wallBand = (1.0 - std.smoothstep(6.0 * texel, 10.0 * texel, bilinear))
+            * (1.0 - std.smoothstep(6.0 * texel, 10.0 * texel, bilinear * -1.0 - bevel))
+        let field2d = bilinear
+        if (wallBand > 0.0) {
+            if (pp.pC > 0.5) {
+                const qx = p.x + 0.5
+                const qy = 0.5 - p.y
+                const gridF = d.f32(OUTLINE_GRID)
+                const gcx = d.u32(std.clamp(std.floor(qx * gridF), d.f32(0), gridF - 1.0))
+                const gcy = d.u32(std.clamp(std.floor(qy * gridF), d.f32(0), gridF - 1.0))
+                const cell = gcy * d.u32(OUTLINE_GRID) + gcx
+                const start = layout.$.svgGrid[cell * 2]
+                const count = layout.$.svgGrid[cell * 2 + 1]
+                let bestD = d.f32(1000)
+                let bestPerp = d.f32(0)
+                for (let k = d.u32(0); k < count; k++) {
+                    const seg = layout.$.svgSegs[layout.$.svgGrid[start + k]]
+                    const abx = seg.z - seg.x
+                    const aby = seg.w - seg.y
+                    const apx = qx - seg.x
+                    const apy = qy - seg.y
+                    const len2 = std.max(abx * abx + aby * aby, 0.000000000001)
+                    const h = std.clamp((apx * abx + apy * aby) / len2, d.f32(0), d.f32(1))
+                    const ex = apx - abx * h
+                    const ey = apy - aby * h
+                    const dist = std.sqrt(ex * ex + ey * ey)
+                    const perp = (apx * aby - apy * abx) / std.sqrt(len2)
+                    let take = d.f32(0)
+                    if (dist < bestD - 0.0000001) { take = d.f32(1) }
+                    if (dist < bestD + 0.0000001) {
+                        if (std.abs(perp) > std.abs(bestPerp)) { take = d.f32(1) }
+                    }
+                    if (take > 0.5) {
+                        bestD = dist
+                        bestPerp = perp
+                    }
+                }
+                if (bestD < 999.0) {
+                    // The sign: the segment side right at the wall; beyond 2 texels the field's own
+                    // sign, which is reliable there and covers the one case the side test misses —
+                    // the gap where two overlapping shapes' outlines cross (their buried edges are
+                    // dropped, so the nearest point can be a run's loose end).
+                    const signedSeg = std.select(bestD, bestD * -1.0, bestPerp > 0.0)
+                    const signedField = std.select(bestD, bestD * -1.0, bilinear < 0.0)
+                    const exact = std.select(signedSeg, signedField, std.abs(bilinear) > 2.0 * texel)
+                    field2d = std.mix(bilinear, exact, wallBand)
+                }
+            } else {
+                const ox = 1.0 - fx
+                const bx0 = ox * ox * ox * 0.16666667
+                const bx1 = fx * fx * fx * 0.5 - fx * fx + 0.66666667
+                const bx2 = fx * fx * fx * -0.5 + fx * fx * 0.5 + fx * 0.5 + 0.16666667
+                const bx3 = fx * fx * fx * 0.16666667
+                const oy = 1.0 - fy
+                const by0 = oy * oy * oy * 0.16666667
+                const by1 = fy * fy * fy * 0.5 - fy * fy + 0.66666667
+                const by2 = fy * fy * fy * -0.5 + fy * fy * 0.5 + fy * 0.5 + 0.16666667
+                const by3 = fy * fy * fy * 0.16666667
+                const cxm = d.u32(std.clamp(x0 - 1.0, d.f32(0), MAX_TEXEL))
+                const cx2 = d.u32(std.clamp(x0 + 2.0, d.f32(0), MAX_TEXEL))
+                const cym = d.u32(std.clamp(y0 - 1.0, d.f32(0), MAX_TEXEL))
+                const cy2 = d.u32(std.clamp(y0 + 2.0, d.f32(0), MAX_TEXEL))
+                const rowM = std.textureLoad(layout.$.sdfSource, d.vec2u(cxm, cym), 0).r * bx0
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx0, cym), 0).r * bx1
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx1, cym), 0).r * bx2
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx2, cym), 0).r * bx3
+                const row0 = std.textureLoad(layout.$.sdfSource, d.vec2u(cxm, cy0), 0).r * bx0
+                    + s00 * bx1 + s10 * bx2
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx2, cy0), 0).r * bx3
+                const row1 = std.textureLoad(layout.$.sdfSource, d.vec2u(cxm, cy1), 0).r * bx0
+                    + s01 * bx1 + s11 * bx2
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx2, cy1), 0).r * bx3
+                const row2 = std.textureLoad(layout.$.sdfSource, d.vec2u(cxm, cy2), 0).r * bx0
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx0, cy2), 0).r * bx1
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx1, cy2), 0).r * bx2
+                    + std.textureLoad(layout.$.sdfSource, d.vec2u(cx2, cy2), 0).r * bx3
+                field2d = std.mix(bilinear, rowM * by0 + row0 * by1 + row1 * by2 + row2 * by3, wallBand)
+            }
+        }
 
         const d2 = field2d + bevel
         const wz = std.abs(p.z) - halfDepth + bevel
@@ -2143,7 +2531,7 @@ export function createSvg3dSdfSetup(
             rBound,
             spanX, spanY, originX, originY,
             activeRes,
-            pA: halfDepth, pB: bevel, pC: 0, pD: 0,
+            pA: halfDepth, pB: bevel, pC: ensureOutlineGrid(bevel) ? 1 : 0, pD: 0,
             mb0: d.vec3f(0, 0, 0), mb1: d.vec3f(0, 0, 0), mb2: d.vec3f(0, 0, 0), mb3: d.vec3f(0, 0, 0),
             mb4: d.vec3f(0, 0, 0), mb5: d.vec3f(0, 0, 0), mb6: d.vec3f(0, 0, 0), mb7: d.vec3f(0, 0, 0),
         })
@@ -2179,7 +2567,7 @@ export function createSvg3dSdfSetup(
         // grazing edge tears. Falls back to the full field until the async scan resolves (or if the SDF
         // has no inside pixels); the +0.02 guards the anti-aliased silhouette + bevel from clipping.
         // getStateKey already folds in rBound/spanX/spanY, so the frame the scan lands re-marches.
-        const cb = getSdfContentBounds(shapeSdfUrl)
+        const cb = getSdfContentBounds(svgShapeBoundsUrl(shapeSdfUrl, lastCfg))
         const hwf = cb ? Math.min(0.5, cb.hwf + 0.02) : 0.5
         const hhf = cb ? Math.min(0.5, cb.hhf + 0.02) : 0.5
         const pad = extraPad()
@@ -2212,7 +2600,7 @@ export function createSvg3dSdfSetup(
         writeMarch()
     }
 
-    const getGeometryKey = () => `${halfDepth},${bevel},${rBound},${getVersion()}`
+    const getGeometryKey = () => `${halfDepth},${bevel},${rBound},${getVersion()},${outlineVersion}`
     const getStateKey = () =>
         `${getGeometryKey()},${spanX},${spanY},${cx},${sx},${cy},${sy},${cz},${sz}`
 
@@ -2221,6 +2609,7 @@ export function createSvg3dSdfSetup(
         marchParamsBuffer,
         sdfFn,
         sdfSourceTexture: texture.texture,
+        svgOutlineBuffers: {svgSegs: segsBuffer, svgGrid: gridBuffer},
         update,
         setActiveRes,
         getStateKey,
@@ -2377,23 +2766,78 @@ export function createVolumetricFieldComputeNode(
     const shapeSdfUrl = (params.getCpuValue('shapeSdfUrl') as string) || ''
     const shapeType = (params.getCpuValue('shapeType') as string) || (cfg.type as string) || ''
 
-    let setup: VolumetricFieldSetup | null = null
-    if (shapeSdfUrl && isSvg3dShapeType(shapeType)) {
-        setup = createSvg3dSdfSetup(params, shapeSdfUrl, getShapeConfig)
-    } else if (!shapeSdfUrl && is3dShapeType(shapeType)) {
-        setup = createAnalytic3dSdfSetup(root, shapeType, cfg, getShapeConfig)
+    // What fills the field: a 3D model is DRAWN into it (`meshField.ts`); analytic and SVG-extruded
+    // shapes are raymarched. Both expose the same per-frame surface below.
+    let source: {
+        fieldTexture: TgpuTexture
+        maxRes: number
+        update: (frameParams?: ShapeFrameParams) => void
+        getFootprint: () => {spanX: number; spanY: number; originX: number; originY: number; rBound: number}
+        getStateKey: () => string
+        /** The step that fills the top-left `res²` block at `res`. */
+        stepFor: (res: number) => GpuComputeStep
+    } | null = null
+
+    const meshUrl = meshUrlOfShape(cfg)
+    if (isMesh3dShapeType(shapeType)) {
+        if (!meshUrl) return null // a model shape with no model yet → the flat fallback
+        const maxRes = resolveVolumetricFieldRes()
+        // rgba32float, storage (resolve write) + sampled (fragment read). Never reallocated on resize.
+        const tex = root.createTexture({size: [maxRes, maxRes], format: VOLUMETRIC_FIELD_FORMAT}).$usage('storage', 'sampled')
+        params.onCleanup(() => tex.destroy())
+        const producer = createMeshFieldProducer({
+            root,
+            fieldTexture: root.unwrap(tex) as unknown as GPUTexture,
+            maxRes,
+            meshUrl,
+            getShapeConfig,
+            patternMode,
+            onCleanup: params.onCleanup,
+        })
+        source = {
+            fieldTexture: tex,
+            maxRes,
+            update: producer.update,
+            getFootprint: producer.getFootprint,
+            getStateKey: producer.getStateKey,
+            stepFor: (res) => (timer?: GpuPassTimer) => producer.encode(res, timer),
+        }
+    } else {
+        const svgShape = isSvgShape(shapeSdfUrl, cfg)
+        let setup: VolumetricFieldSetup | null = null
+        if (svgShape && isSvg3dShapeType(shapeType)) {
+            setup = createSvg3dSdfSetup(params, shapeSdfUrl, getShapeConfig)
+        } else if (!svgShape && is3dShapeType(shapeType)) {
+            setup = createAnalytic3dSdfSetup(root, shapeType, cfg, getShapeConfig)
+        }
+        if (!setup) return null // flat shape → the consumer uses createAnalyticSdfSampler (kit/sdf.ts).
+
+        const march = buildRaymarchedFieldFn(setup.sdfFn, patternMode, chordMode)
+        const kernel = buildVolumetricFieldKernel(setup.layout, march)
+        const compute = createVolumetricFieldCompute(root, setup.layout, kernel, params.onCleanup, {
+            paramsUniform: setup.marchParamsBuffer,
+            sdfSourceTexture: setup.sdfSourceTexture,
+            svgOutlineBuffers: setup.svgOutlineBuffers,
+        })
+        const s = setup
+        source = {
+            fieldTexture: compute.fieldTexture,
+            maxRes: compute.maxRes,
+            update: s.update,
+            getFootprint: s.getFootprint,
+            getStateKey: s.getStateKey,
+            stepFor: (res) => {
+                s.setActiveRes(res)
+                // A thunk since the pipeline has no pre-bound size; it times the march like the
+                // mesh path's passes
+                return (timer?: GpuPassTimer) => compute.dispatch(res, timer)
+            },
+        }
     }
-    if (!setup) return null // flat shape → the consumer uses createAnalyticSdfSampler (kit/sdf.ts).
+    const src = source
+    const fieldTexture = params.registerComputeTexture(src.fieldTexture)
 
-    const march = buildRaymarchedFieldFn(setup.sdfFn, patternMode, chordMode)
-    const kernel = buildVolumetricFieldKernel(setup.layout, march)
-    const compute = createVolumetricFieldCompute(root, setup.layout, kernel, params.onCleanup, {
-        paramsUniform: setup.marchParamsBuffer,
-        sdfSourceTexture: setup.sdfSourceTexture,
-    })
-    const fieldTexture = params.registerComputeTexture(compute.fieldTexture)
-
-    let activeRes = compute.maxRes
+    let activeRes = src.maxRes
     let lastKey = ''
     // Mobile re-march throttle: an auto-animated shape changes its state key every frame; on a
     // coarse-pointer device we march only every Nth CHANGED frame.
@@ -2403,18 +2847,18 @@ export function createVolumetricFieldComputeNode(
     const domain = {originX: 0, originY: 0, spanX: 1, spanY: 1, activeRes: 1, rBound: 0.6}
 
     const getComputeNodes = (frameParams?: unknown): GpuComputeStep[] | null => {
-        setup!.update(frameParams as ShapeFrameParams | undefined)
-        const fp = setup!.getFootprint()
+        src.update(frameParams as ShapeFrameParams | undefined)
+        const fp = src.getFootprint()
         const scale = (params.getCpuValue('scale') as number) ?? 1
         // `dimensions` is already the device-pixel backing size (the renderer owns DPR).
         const hDev = params.dimensions.height
-        activeRes = resolveActiveFieldRes(fp.spanX, fp.spanY, scale, hDev, compute.maxRes, activeRes)
-        const key = `${setup!.getStateKey()},${activeRes}`
+        activeRes = resolveActiveFieldRes(fp.spanX, fp.spanY, scale, hDev, src.maxRes, activeRes)
+        const key = `${src.getStateKey()},${activeRes}`
         if (key === lastKey) return null // truly static → never re-march
         changedFrames++
         if (marchEvery > 1 && changedFrames % marchEvery !== 0) return null
         lastKey = key
-        setup!.setActiveRes(activeRes)
+        const step = src.stepFor(activeRes)
         // Publish the aspect-fit domain to the consumer fragment's SampleParams extraFields.
         params.setExtraField('_vfOriginX', fp.originX)
         params.setExtraField('_vfOriginY', fp.originY)
@@ -2428,14 +2872,14 @@ export function createVolumetricFieldComputeNode(
         domain.spanY = fp.spanY
         domain.activeRes = activeRes
         domain.rBound = fp.rBound
-        // Dispatch the active block (activeRes²) — a thunk since the pipeline has no pre-bound size.
-        return [() => compute.dispatch(activeRes)]
+        // Fill the active block (activeRes²).
+        return [step]
     }
 
     return {
         outputs: {volumetricFieldTexture: fieldTexture},
         getComputeNodes,
-        fieldTexture: compute.fieldTexture,
+        fieldTexture: src.fieldTexture,
         getFieldDomain: () => ({...domain}),
     }
 }

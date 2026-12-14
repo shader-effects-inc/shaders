@@ -291,7 +291,7 @@ describe('agentSystem (d) count + device tiering', () => {
 describe('agentSystem (e) frame + prop readers', () => {
     it('clamps dt in both directions and guards the aspect divide', () => {
         expect(readAgentFrame({deltaTime: 0.016, dimensions: {width: 800, height: 400}})).toEqual({
-            dt: 0.016, aspect: 2, pointerX: 0.5, pointerY: 0.5,
+            dt: 0.016, aspect: 2, pointerX: 0.5, pointerY: 0.5, pointerSeen: false,
         })
         expect(readAgentFrame({deltaTime: 5}).dt).toBe(0.033) // a tab-switch stall, not a 5s step
         expect(readAgentFrame({deltaTime: 0}).dt).toBe(0.001)
@@ -299,6 +299,15 @@ describe('agentSystem (e) frame + prop readers', () => {
         expect(readAgentFrame({dimensions: {width: 800, height: 0}}).aspect).toBe(16 / 9)
         expect(readAgentFrame({dimensions: {width: 800, height: 0}}, 1).aspect).toBe(1)
         expect(readAgentFrame({pointer: {x: 0.25, y: 0.75}})).toMatchObject({pointerX: 0.25, pointerY: 0.75})
+    })
+
+    it('reports whether a real pointer has landed, so cursor forces stay off at the parked centre', () => {
+        // The renderer parks the pointer at the centre with seen: false until the first event.
+        expect(readAgentFrame({pointer: {x: 0.5, y: 0.5, seen: false}}).pointerSeen).toBe(false)
+        expect(readAgentFrame({pointer: {x: 0.3, y: 0.6, seen: true}}).pointerSeen).toBe(true)
+        expect(readAgentFrame({}).pointerSeen).toBe(false)
+        // A host that passes a pointer without the flag keeps its cursor.
+        expect(readAgentFrame({pointer: {x: 0.3, y: 0.6}}).pointerSeen).toBe(true)
     })
 
     it('the numeric prop reader falls back when a dynamic prop resolves to a non-number', () => {

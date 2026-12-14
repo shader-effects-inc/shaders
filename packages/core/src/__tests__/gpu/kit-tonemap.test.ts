@@ -154,6 +154,20 @@ describe('tonemap — hable / unreal', () => {
     })
 })
 
+describe('tonemap — negative input clamps to 0 (no bright lift)', () => {
+    const curves = ['reinhard', 'cineon', 'aces', 'agx', 'neutral', 'hable', 'unreal'] as const
+    it.each(curves)('%s maps negatives like 0', (name) => {
+        const fn = tm.tonemapFns[name]
+        const black = [...fn(d.vec3f(0, 0, 0))] as Vec3
+        for (const v of [-0.01, -0.5, -1, -2, -10]) near(fn(d.vec3f(v, v, v)), black, 1e-5)
+        // AgX mixes channels before its own clamp, so a negative channel darkens the others
+        // (never brightens); every other curve treats it exactly as 0.
+        if (name === 'agx') return
+        near(fn(d.vec3f(0.5, -0.3, 0.2)), [...fn(d.vec3f(0.5, 0, 0.2))] as Vec3, 1e-5)
+        near(fn(d.vec3f(-5, 0.4, -0.2)), [...fn(d.vec3f(0, 0.4, 0))] as Vec3, 1e-5)
+    })
+})
+
 describe('tonemap — linearToSrgb (sRGB OETF)', () => {
     const ref = (c: Vec3) => perComp(c, (x) => (x <= 0.0031308 ? x * 12.92 : Math.pow(x, 0.41666) * 1.055 - 0.055))
     it('matches sRGBTransferOETF (both branches)', () => {

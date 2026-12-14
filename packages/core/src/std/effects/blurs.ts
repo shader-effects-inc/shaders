@@ -14,7 +14,7 @@
 // exported here — a `SampleStage`, ordered `OverlayStage`s, and, where several stages read one
 // geometry, a shared `GatherFrame`. The GPU math lives in the kit's `motionBlur`/`warpMaps`
 // modules; these parts only bind props and context.
-import type {Expr, GpuComputeNode, GpuFragmentParams, KitTexture} from '../../gpu/contract'
+import {Expr, type GpuComputeNode, type GpuFragmentParams, type KitTexture} from '../../gpu/contract'
 import {call, floatE, mixExpr, vec4} from '../../gpu/composer'
 import {asLocal, expr} from '../../gpu/composer'
 import {formatFloat, animatedTime, createGuardedCompute, ZERO} from '../../gpu/porters'
@@ -406,8 +406,8 @@ export interface MotionBlurDetailSlots {
  * `amount` is a 0–100 intensity. A linear streak spans about twice `amount` in pixels; at 100 an
  * orbit sweeps about 29 degrees and a zoom pulls in from twice the distance to its center.
  * `detail` adds the lens dials (`dispersion`, `falloff`, `focus`) and streak dials (`bias`,
- * `highlights`, `jitter`, and `spiral` for a zoom); all are off at 0 and cost nothing until one
- * is set.
+ * `highlights`, `jitter`, and `spiral` for a zoom); all are off at 0. Each pixel takes as many
+ * taps as its streak is long (up to 32), so short streaks and a focus zone are cheap.
  *
  * @example
  * ```ts
@@ -418,46 +418,38 @@ export interface MotionBlurDetailSlots {
  * effect: motionBlur({path: blurPath.zoom(p('center')), amount: p('intensity'), detail: {dispersion: p('dispersion'), falloff: p('falloff'), focus: p('focus'), bias: p('bias'), highlights: p('highlights'), jitter: p('jitter'), spiral: p('spiral')}})
  * ```
  * @tip Samples past the canvas edge repeat the border color. Wrap the layer in a larger group if the smear must fade out instead.
- * @tip Give every `detail` prop `recompile: crosses(0)`; the detail gather is only compiled while one of them is non-zero.
+ * @tip Give every `detail` prop `recompile: crosses(0)`: the spectral/highlight weighting then runs only while one is non-zero.
  * @see blurPath, gaussianBlur, scatter
  */
-// 32 Gaussian-weighted taps of the child RTT along the chosen tap trajectory; the kit owns the
-// weights, the unroll and the per-path coordinate fns. With a detail dial active (a non-zero
-// compose-time value, or a map driver) the kit's detail gather runs instead: same trajectory
-// fns, reshaped tap positions, per-channel tap weights. Zero dials → the plain gather, so the
-// default WGSL is unchanged.
+// The kit's adaptive gather over the child RTT: the pixel's streak is measured first (its first
+// and last tap), then walked with about one tap per pixel of it, never fewer than 4 and never more
+// than the unrolled gather's 32 (so long streaks are tapped exactly as before, short streaks and
+// the focus zone cost a fraction). Every dial is a runtime uniform in one shared body.
 export function motionBlur(opts: {path: BlurPathSpec; amount: ArgSpec; detail?: MotionBlurDetailSlots}): GatherEffect {
     const {path, amount, detail} = opts
     return {
         kind: 'gather',
         build: (params): Expr => {
-            const gatherArgs = {
-                focus: resolveArg(path.focus, params),
-                amount: resolveArg(amount, params),
-                uv: params.ctx.uv,
-                aspect: params.ctx.aspect,
-                viewportSize: params.ctx.viewportSize,
-            }
-            const sample = (coord: Expr) => params.texture.sample(coord)
-            if (!detail || !detailActive(detail, params)) {
-                return motionBlurKit.motionBlurGather(path.kind, gatherArgs, sample)
-            }
             const dial = (ref: PropRef | undefined): Expr => (ref ? uniformOf(ref, params) : floatE(0))
-            const spiral = path.kind === 'zoom' && detail.spiral && dialActive(detail.spiral, params)
-                ? uniformOf(detail.spiral, params)
-                : undefined
-            return motionBlurKit.motionBlurDetailGather(path.kind, gatherArgs, {
-                dispersion: dial(detail.dispersion),
-                falloff: dial(detail.falloff),
-                focus: dial(detail.focus),
-                bias: dial(detail.bias),
-                highlights: dial(detail.highlights),
-                jitter: dial(detail.jitter),
-                spiral,
-                // The linear path has no centre prop: falloff and focus measure from the canvas centre
-                // (passed in the transformed-position convention, which is its own flip).
-                center: path.kind === 'linear' ? expr('vec2f(0.5, 0.5)') : gatherArgs.focus,
-            }, sample)
+            const focus = resolveArg(path.focus, params)
+            // The anchor in the trajectory fns' convention: (angle°, 0) for a linear streak, the
+            // transformed centre for orbit and zoom. Falloff and focus measure from that centre,
+            // or from the canvas centre for a linear streak (which has none).
+            const anchor = path.kind === 'linear' ? new Expr((ec) => `vec2f(${focus._emit(ec)}, 0.0)`) : focus
+            return motionBlurKit.motionBlurAdaptiveGather(path.kind, {
+                child: params.texture,
+                uv: params.ctx.uv,
+                anchor,
+                center: path.kind === 'linear' ? expr('vec2f(0.5, 0.5)') : anchor,
+                aspect: params.ctx.aspect,
+                viewport: params.ctx.viewportSize,
+                lens: vec4(dial(detail?.dispersion), dial(detail?.falloff), dial(detail?.focus), dial(detail?.bias)),
+                streak: vec4(
+                    dial(detail?.highlights), dial(detail?.jitter),
+                    path.kind === 'zoom' ? dial(detail?.spiral) : floatE(0),
+                    resolveArg(amount, params),
+                ),
+            })
         },
     }
 }
@@ -469,9 +461,6 @@ function dialActive(ref: PropRef, params: GpuFragmentParams): boolean {
     return typeof value === 'number' ? value !== 0 : Boolean(value)
 }
 
-function detailActive(detail: MotionBlurDetailSlots, params: GpuFragmentParams): boolean {
-    return Object.values(detail).some((ref) => ref && dialActive(ref, params))
-}
 
 /**
  * Scatters every pixel of the child by a random offset: a grainy diffusion, not a smooth blur.
@@ -768,8 +757,8 @@ export interface ComputeBackedEffect {
  * A soft, even blur of the child.
  *
  * `intensity` is a prop from 0 to about 200; 100 is a blur radius of about 36 pixels. Bind the
- * prop to a map to vary the blur across the canvas. Only color blurs; the child's alpha stays
- * sharp, so soft edges need a group or mask around the layer.
+ * prop to a map to vary the blur across the canvas. Color and alpha blur together, so a shape on a
+ * transparent layer gets soft edges that fade into whatever sits below it.
  *
  * @example
  * ```ts
@@ -781,7 +770,7 @@ export interface ComputeBackedEffect {
 // A 2-pass separable Gaussian at fixed compute resolution (decoupled from canvas). A
 // static/mouse/auto intensity runs the fixed-kernel path with a live per-frame radius read; an
 // intensity bound to a map fills a per-pixel radius map from the map source and runs the variable
-// Gaussian. Color comes from the blurred buffer, alpha from the sharp child.
+// Gaussian. Color and alpha both come from the blurred (premultiplied) buffer.
 export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
     const prop = opts.intensity.name
     return {
@@ -811,8 +800,7 @@ export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
             })
         },
         gpu: {
-            fragment: (params): Expr =>
-                blurKit.composeBlurredOverSharp(params, (blurred, sharp) => vec4(blurred.member('rgb'), sharp.member('a'))),
+            fragment: (params): Expr => blurKit.composeBlurredOverSharp(params, (blurred) => blurred),
         },
     }
 }
@@ -821,7 +809,8 @@ export function gaussianBlur(opts: {intensity: PropRef}): ComputeBackedEffect {
  * Blurs red, green and blue by separate amounts, for a soft chromatic fringe.
  *
  * Each of `red`, `green` and `blue` is a prop from 0 to 100; 100 is a radius of about 10 pixels.
- * A channel at 0 stays exactly sharp.
+ * A channel at 0 stays exactly sharp. Alpha blurs with the widest channel, so on a transparent
+ * layer the spread channels fringe past the shape's edge.
  *
  * @example
  * ```ts
@@ -889,7 +878,7 @@ function variableBlurDetail(detail: VariableBlurDetailSlots | undefined, params:
  * The ramp starts at `center` (a position in uv) and runs along `angle` (degrees, 0 points
  * right), reaching full blur `falloff` (0–1, in uv) past the center. `intensity` (0–100) is the
  * blur at the far end; 100 is a radius of about 36 pixels. Bind `intensity` to a map to vary the
- * ceiling per pixel. Alpha stays sharp. `detail` adds the lens dials (see
+ * ceiling per pixel. Color and alpha blur together. `detail` adds the lens dials (see
  * `VariableBlurDetailSlots`), both off at 0.
  *
  * @example
@@ -954,10 +943,9 @@ export function progressiveBlur(opts: {
             })
         },
         gpu: {
-            // The variable blur already applied the per-pixel ramp → color from the blurred buffer,
-            // alpha from the sharp child (blur can spread alpha at edges).
-            fragment: (params): Expr =>
-                blurKit.composeBlurredOverSharp(params, (blurred, sharp) => vec4(blurred.member('rgb'), sharp.member('a'))),
+            // The variable blur already applied the per-pixel ramp → color and alpha straight from
+            // the blurred (premultiplied) buffer.
+            fragment: (params): Expr => blurKit.composeBlurredOverSharp(params, (blurred) => blurred),
         },
     }
 }
@@ -1888,39 +1876,69 @@ export function bokehDefocus(opts: {
             }
 
             // ── Static / mouse / auto radius: single uniform gather radius (per-frame CPU value). ──
+            // The gather reads a copy of the child prefiltered down to its own compute resolution
+            // (see `buildBokehPrefilterGraph`): its scattered taps then stay inside a small texture
+            // instead of thrashing the cache over the canvas-resolution child. The gather kernel is
+            // unchanged: it is simply handed the small copy as its input, with the input dimensions
+            // and the radius expressed in compute pixels.
+            const prefilterTex = root.createTexture({size: [computeWidth, computeHeight], format: BOKEH_GATHER_FORMAT}).$usage('storage', 'sampled')
+            onCleanup(() => prefilterTex.destroy())
+            const prefilterGraph = blurKit.buildBokehPrefilterGraph(computeWidth, computeHeight)
+            const prefilterSampler = root.createSampler({
+                magFilter: 'linear',
+                minFilter: 'linear',
+                addressModeU: 'clamp-to-edge',
+                addressModeV: 'clamp-to-edge',
+            })
+            let prefilterPass = createGuardedCompute(root, (cx: number, cy: number) => {
+                'use gpu'
+                prefilterGraph.kernel(cx, cy)
+            }, {size: [computeWidth, computeHeight]})
+
             const graph = blurKit.buildBokehGraph(computeWidth, computeHeight, blurKit.BOKEH_TAP_COUNT)
             const kernelParams = root.createUniform(graph.Params)
             const tapsUniform = root.createUniform(graph.TapArray)
             const ensureTaps = apertureTable({shape: opts.shape, blades: opts.blades}, getCpuValue, tapsUniform)
-            let bokehPass = createGuardedCompute(root, (cx: number, cy: number) => {
+            // The gather's input is the prefiltered copy, which exists now: bind it straight away.
+            const bokehPass = createGuardedCompute(root, (cx: number, cy: number) => {
                 'use gpu'
                 graph.kernel(cx, cy)
-            }, {size: [computeWidth, computeHeight]})
+            }, {
+                size: [computeWidth, computeHeight],
+                bindGroup: root.createBindGroup(graph.layout, {
+                    input: prefilterTex as never,
+                    output: outputTex,
+                    params: kernelParams.buffer,
+                    taps: tapsUniform.buffer,
+                }),
+            })
 
             return {
                 outputs: {blurredTexture},
-                // The child RTT is allocated after composition → build the gather bind group once it exists.
+                // The child RTT is allocated after composition → bind the prefilter once it exists.
                 bindInputs: (resolve) => {
                     const src = resolve(childTexture.key)
                     if (!src) return
-                    const bindGroup = root.createBindGroup(graph.layout, {
+                    const bindGroup = root.createBindGroup(prefilterGraph.layout, {
                         input: src.texture as never,
-                        output: outputTex,
-                        params: kernelParams.buffer,
-                        taps: tapsUniform.buffer,
+                        samp: prefilterSampler,
+                        output: prefilterTex,
                     })
-                    bokehPass = bokehPass.with(bindGroup)
+                    prefilterPass = prefilterPass.with(bindGroup)
                 },
                 getComputeNodes: () => {
                     ensureTaps()
                     const radius = (getCpuValue(opts.radius.name) as number) ?? 50
+                    // Canvas pixels → compute pixels. The compute grid keeps the canvas aspect, so one
+                    // scale serves both axes and the discs stay round.
+                    const toCompute = computeWidth / curWidth
                     kernelParams.write({
-                        radius: blurKit.bokehRadiusToPixels(radius),
+                        radius: blurKit.bokehRadiusToPixels(radius) * toCompute,
                         ...readLook(),
-                        inputWidth: curWidth,
-                        inputHeight: curHeight,
+                        inputWidth: computeWidth,
+                        inputHeight: computeHeight,
                     })
-                    return [bokehPass]
+                    return [prefilterPass, bokehPass]
                 },
             }
         },

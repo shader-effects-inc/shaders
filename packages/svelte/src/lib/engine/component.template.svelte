@@ -12,7 +12,12 @@
         type TransformConfig,
         type BoundingBoxConfig,
         type BoundingBoxInput,
-        type LayoutConfig
+        type LayoutConfig,
+        type CaptureHost,
+        watchCaptureHost,
+        DRAWABLE_WRAPPER_STYLE,
+        OVERLAY_WRAPPER_STYLE,
+        CAPTURE_CONTENT_STYLE
     } from 'shaders-core';
     import {setColorSpaceMode} from 'shaders-core/utilities/transformations';
 
@@ -181,7 +186,7 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
     /**
      * Get the node registration function from parent context
      */
-    const parentRegister = getContext<(id: string, fragmentNodeFunc: any, parentId: string | null, metadata: NodeMetadata | null, uniforms: GpuUniformsMap | null, componentDefinition: any, domCanvas?: HTMLCanvasElement) => void>('shaderNodeRegister');
+    const parentRegister = getContext<(id: string, fragmentNodeFunc: any, parentId: string | null, metadata: NodeMetadata | null, uniforms: GpuUniformsMap | null, componentDefinition: any, domElement?: HTMLElement) => void>('shaderNodeRegister');
     if (parentRegister === undefined) {
         throw new Error('Shader components must be used inside an <Shader> component or another shader component');
     }
@@ -202,26 +207,42 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
         throw new Error('Shader components require shaderMetadataUpdate from parent');
     }
 
-    // capturesDOM — canvas layoutsubtree portal for HTMLInCanvas-style shaders
+    // capturesDOM (HTMLInCanvas): children render in a `<div drawable>` wrapper moved INTO the
+    // <Shader>'s own canvas (html-in-canvas draws an element into its nearest ancestor canvas, which
+    // core marks `content="drawable"`). The wrapper is handed to the renderer as the node's
+    // `domElement`. Fallback (no html-in-canvas / no WebGPU, or a renderer that reports itself
+    // unavailable later): the wrapper goes into the `.shader` container instead, laid over the
+    // canvas as plain HTML — visible and interactive, just not shaded. The action decides and
+    // decorates, and the renderer gets the wrapper only while it sits in a drawable host: a host
+    // change after registration (whichever of the action and onMount runs first, or the move to the
+    // overlay) registers again.
     const isCapturesDOM = !!(componentDefinition as any).capturesDOM;
-    let captureCanvas: HTMLCanvasElement | undefined;
-    let captureW = $state(typeof window !== 'undefined' ? Math.round(window.innerWidth * Math.min(window.devicePixelRatio, 2)) : 0);
-    let captureH = $state(typeof window !== 'undefined' ? Math.round(window.innerHeight * Math.min(window.devicePixelRatio, 2)) : 0);
+    let captureElement = $state.raw<HTMLDivElement | undefined>(undefined);
+    let captureHost = $state.raw<CaptureHost | null>(null);
 
-    function teleportToBody(node: HTMLElement) {
-        document.body.appendChild(node);
-        return { destroy() { node.remove(); } };
+    function mountCaptureWrapper(node: HTMLElement) {
+        const stopWatchingHost = watchCaptureHost(node, (host) => {
+            if (host?.drawable) {
+                node.setAttribute('drawable', '');
+                node.style.cssText = DRAWABLE_WRAPPER_STYLE;
+            } else {
+                node.removeAttribute('drawable');
+                node.style.cssText = OVERLAY_WRAPPER_STYLE;
+            }
+            host?.element.appendChild(node);
+            captureHost = host;
+            if (untrack(() => isRegistered)) registerWithRenderer();
+        });
+        return { destroy() { stopWatchingHost(); node.remove(); } };
     }
 
-    if (isCapturesDOM) {
-        const onWinResize = () => {
-            const d = Math.min(window.devicePixelRatio, 2);
-            captureW = Math.round(window.innerWidth * d);
-            captureH = Math.round(window.innerHeight * d);
-        };
-        onMount(() => { window.addEventListener('resize', onWinResize); });
-        onDestroy(() => { window.removeEventListener('resize', onWinResize); });
-    }
+    // The fallback overlay is plain DOM above the canvas, so it honours visible / opacity itself
+    // (the renderer only applies them to what it draws). display:none keeps the children mounted.
+    $effect(() => {
+        if (!captureElement || !captureHost || captureHost.drawable) return;
+        captureElement.style.display = visible === false ? 'none' : 'block';
+        captureElement.style.opacity = opacity !== undefined ? String(opacity) : '';
+    });
 
     // DOM marker ref for determining render order from template position
     let orderMarker: HTMLSpanElement;
@@ -311,7 +332,7 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
                 },
                 uniforms,
                 componentDefinition,
-                isCapturesDOM ? captureCanvas : undefined
+                isCapturesDOM && captureHost?.drawable ? captureElement : undefined
             );
 
             // Set flag to enable effects after successful registration
@@ -370,9 +391,7 @@ __MAPPABLE_PROP_DECLS__        blendMode?: BlendMode;
     {/if}
 </span>
 {#if isCapturesDOM}
-    <canvas use:teleportToBody bind:this={captureCanvas} layoutsubtree
-            width={captureW} height={captureH}
-            style="position:fixed;inset:0;width:100vw;height:100vh;z-index:-9999">
-        {@render children?.()}
-    </canvas>
+    <div use:mountCaptureWrapper bind:this={captureElement}>
+        <div style={CAPTURE_CONTENT_STYLE}>{@render children?.()}</div>
+    </div>
 {/if}

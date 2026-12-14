@@ -1,5 +1,5 @@
 import type {GpuShaderDefinition} from "@coreroot/gpu/porters"
-import {defineStd, p} from "@coreroot/std"
+import {defineShader, p} from "@coreroot/std"
 import {barOffset} from "@coreroot/std/warps"
 import {transformAngle} from "@coreroot/utilities/transformations"
 import {edgesPropConfig} from "@coreroot/utilities/propConfigs"
@@ -13,7 +13,7 @@ export interface ComponentProps {
     edges: string
 }
 
-export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineStd<ComponentProps>({
+export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineShader<ComponentProps>({
     name: "BarShift",
     role: 'warp',
     category: "Distortions",
@@ -35,7 +35,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         },
         intensity: {
             default: 0.15,
-            description: 'Maximum displacement per bar',
+            description: 'Offset of each bar; also scales how far the bars scroll when speed is set',
             ui: { type: ['range', 'map'], min: 0, max: 1, step: 0.01, label: 'Intensity', group: 'Effect' }
         },
         seed: {
@@ -45,7 +45,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSt
         },
         speed: {
             default: 0,
-            description: 'Animation speed — each bar drifts at its own rate and direction',
+            description: 'Scroll speed: each bar slides continuously at its own rate and direction, so the offsets keep growing (use mirror or wrap edges when animated). 0 stops the bars where they are; it does not reset them',
             ui: { type: 'range', min: -2, max: 2, step: 0.1, label: 'Speed', group: 'Animation' }
         },
         edges: edgesPropConfig('mirror', 'How to handle edges when distortion pushes content out of bounds')

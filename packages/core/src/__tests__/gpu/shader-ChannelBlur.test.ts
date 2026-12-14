@@ -162,7 +162,7 @@ describe('ChannelBlur (c) CPU golden — per-channel radius + compose mix', () =
         expect(channelIntensityToRadius(100)).toBeCloseTo(10, 10)
     })
 
-    it('compose mixes each channel by channelRadius / maxRadius; alpha from sharp', () => {
+    it('compose mixes each channel by channelRadius / maxRadius; alpha is the widest channel coverage', () => {
         const sharp = d.vec4f(0.2, 0.4, 0.6, 1.0)
         const blurred = d.vec4f(0.8, 0.8, 0.8, 0.5)
         // red=0, green=50, blue=100 → radii (0, 5, 10) → maxRadius=10 → mix factors (0, 0.5, 1.0)
@@ -170,7 +170,26 @@ describe('ChannelBlur (c) CPU golden — per-channel radius + compose mix', () =
         expect(out.x).toBeCloseTo(0.2, 6) // red untouched (rMix=0)
         expect(out.y).toBeCloseTo(0.6, 6) // mix(0.4, 0.8, 0.5)
         expect(out.z).toBeCloseTo(0.8, 6) // blurred (bMix=1)
-        expect(out.w).toBeCloseTo(1.0, 6) // alpha from sharp
+        expect(out.w).toBeCloseTo(1.0, 6) // max(mix(1, 0.5, 0), mix(1, 0.5, 0.5), mix(1, 0.5, 1)) = sharp
+    })
+
+    it('a transparent edge: alpha spreads with the blurred channels and no channel outgrows it', () => {
+        // Just outside a white shape on a transparent layer: sharp is empty, the blurred buffer
+        // (premultiplied) carries 30% coverage. Red stays sharp, green half-blurred, blue full.
+        const outside = channelBlurCompose(d.vec4f(0, 0, 0, 0), d.vec4f(0.3, 0.3, 0.3, 0.3), 0, 50, 100)
+        expect(outside.w).toBeCloseTo(0.3, 6) // the widest (blue) coverage
+        expect(outside.x).toBeCloseTo(0, 6)
+        expect(outside.y).toBeCloseTo(0.15, 6)
+        expect(outside.z).toBeCloseTo(0.3, 6)
+        // Just inside the edge: sharp is opaque white, the blur has pulled coverage down to 70%.
+        const inside = channelBlurCompose(d.vec4f(1, 1, 1, 1), d.vec4f(0.7, 0.7, 0.7, 0.7), 0, 50, 100)
+        expect(inside.w).toBeCloseTo(1, 6) // red's sharp coverage is the widest
+        for (const out of [outside, inside]) {
+            // Premultiplied: unpremultiplying never pushes a channel past 1 (no blown-out fringe).
+            expect(out.x).toBeLessThanOrEqual(out.w + 1e-6)
+            expect(out.y).toBeLessThanOrEqual(out.w + 1e-6)
+            expect(out.z).toBeLessThanOrEqual(out.w + 1e-6)
+        }
     })
 
     it('all channels zero → maxRadius clamps to 0.01, every channel stays sharp', () => {

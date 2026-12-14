@@ -7,12 +7,34 @@
  * engine definition, so registry generation, framework components, editor metadata and
  * presets all work unchanged. The GPU math behind each word lives in `src/gpu/kit`.
  */
-export {defineStd, defineShader} from './lower'
+export {defineShader, defineStd} from './lower'
 export {wgsl, WgslBody, isWgslBody, scanIdentifiers, wgslTypeForProp} from './wgsl'
 export type {WgslSpec, WgslInput, WgslType, WgslHost} from './wgsl'
 export {tintToward, pointwise, gather, displaceBy, paintThrough} from './filter'
 export {radialMask} from './mask'
-export {simulate, op, GridSim} from './sim'
+export * as simulate from './simulate'
+export * as op from './ops'
+export {GridSim} from './sim'
+
+// Inputs: what the engine computes before a body runs, each read in WGSL by its name.
+export {child} from './inputs/types'
+export {blur} from './inputs/blur'
+export {bloom} from './inputs/bloom'
+export {pass, downsample, directionalBlur} from './inputs/passes'
+export {previousFrame} from './inputs/history'
+export {struct, buffer, kernel} from './inputs/compute'
+export {rasterize} from './inputs/rasterize'
+export {events} from './inputs/events'
+export {pointerTrail} from './inputs/trail'
+export {text, samplePoints} from './inputs/text'
+export {libFn, isWgslLibFn} from './wgslLibrary'
+export type {WgslLibFn} from './wgslLibrary'
+export type {
+    InputNode, InputSource, ChildSource, ScalarArg, BlurInput, BloomInput, PassInput, PassFormat,
+    DownsampleInput, DirectionalBlurInput, PreviousFrameInput, BufferInput, KernelInput, StructType,
+    StructFieldType, RasterizeInput, EventsInput, PointerTrailInput, TextInput, ParticlesInput,
+    ParticleForce, ParticleSpawn, FluidInput,
+} from './inputs/index'
 export {pointer, pointerSpeed} from './signal'
 export {p, Scalar} from './values'
 export {crosses, recompileWhen, isZero, isValue, allOf, identityWhenever} from './slots'
@@ -89,7 +111,7 @@ export {reliefStylizeProps} from '../utilities/noiseStylize'
 
 // List (array) props: declare with `listPropConfig`, read with `listOf` + `accumulate`.
 export {listOf, accumulate} from './lists'
-export {listPropConfig} from '../utilities/listProps'
+export {listPropConfig, listPropTransform} from '../utilities/listProps'
 export type {ListPropSpec} from '../utilities/listProps'
 
 // The per-node animated clock (declared with `animatedTime: {speed: 'prop'}`), for paints that
@@ -97,7 +119,7 @@ export type {ListPropSpec} from '../utilities/listProps'
 export {animatedTime} from '../gpu/porters'
 // The standard multi-stop palette prop (`stops`), read by `paint.standardPalette` next to
 // `colorA` / `colorB` / `colorSpace`.
-export {colorStopsPropConfig} from '../utilities/colorStops'
+export {colorStopsPropConfig, colorStopsTransform} from '../utilities/colorStops'
 export type {ColorStop} from '../utilities/colorStops'
 
 // Prop transforms — the `transform:` values a prop config names (colors, positions, enums).
@@ -107,13 +129,39 @@ export {
     transformColorSpace,
     colorSpaceOptions,
     transformBoolean,
+    transformBool01,
+    selectIndex,
     transformAngle,
     transformEdges,
 } from '../utilities/transformations'
 
+// Shaders written as data: JSON envelopes an editor or agent authors, stores and sends — a
+// `std-graph` composed from the vocabulary (the catalog), or a raw `wgsl` body — lowered at
+// runtime to ordinary definitions. Re-exported from the leaf modules, never `./document/index`:
+// that entry links the stored-component reader and evaluator, which stay behind
+// `shaders/std/document` (as do `defineShaderEnvelope` / `validateShaderEnvelope`).
+export {defineStdGraph, validateStdGraph, normalizeStdGraph, renderStdGraphManifest, resolveStdGraphWgsl} from './document/define'
+export {defineWgslEnvelope, validateWgslEnvelope, wgslComponentData} from './document/wgslEnvelope'
+export {wgslComponentSource} from './document/source'
+export {STD_GRAPH_LIMITS, StdGraphError} from './document/types'
+export type {
+    ShaderEnvelope,
+    ShaderEnvelopeValidation,
+    StdGraphEnvelope,
+    StdGraphValidation,
+    WgslEnvelope,
+    WgslEnvelopeValidation,
+    WgslComponentData,
+    ComponentSourceOptions,
+    GraphArg,
+    GraphNode,
+    GraphPropKind,
+    GraphPropSpec,
+} from './document/index'
+
 // The runtime registry for user-defined components (what `<CustomShader>` registers into).
 export {registerShader, unregisterShader, getRegisteredShader, getRegisteredShaders, onShaderRegistered} from '../customShaders'
 
-export type {GpuShaderDefinition as ShaderDefinition, GpuShaderDefinition, GpuFragmentParams, Expr} from '../gpu/contract'
+export type {GpuShaderDefinition as ShaderDefinition, GpuShaderDefinition, GpuFragmentParams, Expr, RotationGizmoDeclaration} from '../gpu/contract'
 export type {PropConfig, PropUIConfig, ComponentProps} from '../types'
 export type {StdWgslFilterDefinition} from './types'

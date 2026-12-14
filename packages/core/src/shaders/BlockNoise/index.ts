@@ -1,4 +1,4 @@
-import {defineStd, p} from "@coreroot/std"
+import {defineShader, p} from "@coreroot/std"
 import {rampOver, stops, noiseField} from "@coreroot/std/paint/fields"
 import {seededPlane, evolving, noiseTone} from "@coreroot/std/paint/noise"
 import {noiseColorProps, noiseToneProps, noiseSpeedProp} from "@coreroot/utilities/noiseColor"
@@ -20,7 +20,7 @@ export interface ComponentProps {
 
 // std generator: identical framing to PerlinNoise, but the soft-celled value basis (Quilez
 // permutation) gives the blocky cells. Morphs in place by walking the z (time) axis.
-export const componentDefinition = defineStd<ComponentProps>({
+export const componentDefinition = defineShader<ComponentProps>({
     name: "BlockNoise",
     role: 'generator',
     boundingBoxDeclaration: { aspectRatio: null, supportsResizeFit: true },
@@ -32,7 +32,7 @@ export const componentDefinition = defineStd<ComponentProps>({
         ...noiseColorProps(),
         scale: {
             default: 2,
-            description: 'Pattern scale (higher = larger patterns)',
+            description: 'Pattern scale (higher = finer, smaller patterns)',
             ui: { type: 'range', min: -2, max: 5, step: 0.1, label: 'Scale', group: 'Effect' }
         },
         ...noiseToneProps(),

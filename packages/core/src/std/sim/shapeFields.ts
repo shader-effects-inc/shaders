@@ -87,15 +87,17 @@ function analyticExtruded(
 function svgExtruded(
     layout: {readonly $: {readonly params: {readonly halfDepth: number}}},
     svgLayout: {readonly $: {readonly sdfSource: d.Infer<d.WgslTexture2d<d.F32>>}},
-    cfg: {size: number},
 ): ShapeField3 {
-    const SIZE = cfg.size
     return tgpu.fn([d.vec3f], d.f32)((p3) => {
         'use gpu'
         const prm = layout.$.params
-        const sizeM1 = SIZE - 1
-        const tx = std.clamp(d.i32((p3.x + 0.5) * SIZE), 0, sizeM1)
-        const ty = std.clamp(d.i32((0.5 - p3.y) * SIZE), 0, sizeM1)
+        // The field's side is read from the texture itself: a generated field is 2048² (1024² on
+        // phones) while the .bin fallback is 512², so no fixed size is right for both.
+        const dims = std.textureDimensions(svgLayout.$.sdfSource)
+        const sizeX = d.i32(dims.x)
+        const sizeY = d.i32(dims.y)
+        const tx = std.clamp(d.i32((p3.x + 0.5) * d.f32(sizeX)), 0, sizeX - 1)
+        const ty = std.clamp(d.i32((0.5 - p3.y) * d.f32(sizeY)), 0, sizeY - 1)
         const d2 = std.textureLoad(svgLayout.$.sdfSource, d.vec2u(d.u32(tx), d.u32(ty)), 0).x
         const exX = std.max(std.abs(p3.x) - 0.5, 0.0)
         const exY = std.max(std.abs(p3.y) - 0.5, 0.0)
@@ -164,11 +166,11 @@ export const shapeField = {
     analyticExtruded,
     /**
      * An SVG outline given depth: the outline's distance texture, extruded in z by
-     * `params.halfDepth`. `size` is the texture's side in texels.
+     * `params.halfDepth`. The texture's size is read on the GPU, so any field resolution works.
      *
      * @example
      * ```ts
-     * shapeField.svgExtruded(simLayout, svgSdfLayout, {size: 512})
+     * shapeField.svgExtruded(simLayout, svgSdfLayout)
      * ```
      * @tip Outside the texture's footprint the distance keeps growing, so strays still find their way back.
      * @see analyticExtruded, svgLifted3d

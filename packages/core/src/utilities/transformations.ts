@@ -1,4 +1,7 @@
 import Color from 'colorjs.io'
+
+/** A colour channel as a finite number: colorjs.io gives `null` for `none` and NaN for some keywords. */
+const finiteOr0 = (x: number | null | undefined): number => (typeof x === 'number' && Number.isFinite(x) ? x : 0)
 import type { DimensionalValue } from '../types'
 
 /**
@@ -22,6 +25,22 @@ export const setColorSpaceMode = (mode: 'p3-linear' | 'srgb') => {
  */
 export const transformBoolean = (value: boolean) => value? 1 : -1
 
+/** A boolean as 0 (false) or 1 (true), for props a WGSL body reads as a number. */
+export const transformBool01 = (value: unknown) => (value ? 1 : 0)
+
+/**
+ * A select prop's value as the index of its option (0, 1, 2…), so a WGSL body can compare it
+ * as a number. A value that isn't one of `values` reads as 0.
+ *
+ * @example
+ * ```ts
+ * mode: {default: 'waves', transform: selectIndex(['waves', 'rings']), ui: {type: 'select', options: [...]}}
+ * ```
+ */
+export function selectIndex(values: readonly string[]): (value: unknown) => number {
+    return (value) => Math.max(0, values.indexOf(String(value)))
+}
+
 /**
  * Parse a CSS color string into finite RGBA components in the target color
  * space. Defensive against:
@@ -44,9 +63,9 @@ function parseColorChannels(value: string): { r: number; g: number; b: number; a
         // non-finite alpha defaults OPAQUE, not invisible.
         const alpha = Number(threeColor.alpha)
         return {
-            r: Number.isFinite(coords?.[0]) ? coords[0] : 0,
-            g: Number.isFinite(coords?.[1]) ? coords[1] : 0,
-            b: Number.isFinite(coords?.[2]) ? coords[2] : 0,
+            r: finiteOr0(coords?.[0]),
+            g: finiteOr0(coords?.[1]),
+            b: finiteOr0(coords?.[2]),
             a: Number.isFinite(alpha) ? alpha : 1,
         }
     } catch {
