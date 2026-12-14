@@ -60,6 +60,7 @@ export class WgslSourceError extends Error {
  * comment opener inside a line comment opens nothing.
  */
 export function blankComments(source: string): string {
+    if (!source.includes('//') && !source.includes('/*')) return source
     let out = ''
     let depth = 0
     let i = 0
@@ -328,6 +329,19 @@ function spliceAt(source: string, at: readonly {index: number; length: number; r
         out = out.slice(0, s.index) + s.replacement + out.slice(s.index + s.length)
     }
     return out
+}
+
+/** Qualify bare identifiers in source order without re-scanning inserted text. */
+export function replaceIdentifiers(source: string, replacements: ReadonlyMap<string, string>): string {
+    let out = ''
+    let start = 0
+    for (const {name, index} of identifierTokens(blankComments(source))) {
+        const replacement = replacements.get(name)
+        if (replacement === undefined) continue
+        out += source.slice(start, index) + replacement
+        start = index + name.length
+    }
+    return out + source.slice(start)
 }
 
 /** Replace every bare use of `name` (not a member access, not part of a longer word, not in a comment). */
