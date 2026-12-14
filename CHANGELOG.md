@@ -1,5 +1,24 @@
 # Changelog
 
+## v5.0.2
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.1...v5.0.2)
+
+### Performance
+
+- Fix shaders tree-shaking and input pipeline readiness ([#39](https://github.com/shader-effects-inc/shaders/pull/39))
+
+### Fixes
+
+- Docs manifest fails on Windows with backslash module paths ([#33](https://github.com/shader-effects-inc/shaders/pull/33))
+- Preserve strings in React preset exports ([#24](https://github.com/shader-effects-inc/shaders/pull/24))
+
+### Contributors
+
+- Aakash Kharb
+- Andrew Barnes ([@Bortlesboat](https://github.com/Bortlesboat))
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.0.1
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.0...v5.0.1)
