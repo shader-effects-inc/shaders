@@ -251,6 +251,14 @@ describe('input kit edge cases', () => {
         expect(fns.size).toBe(0)
     })
 
+    it('qualifies frame fields and props without touching comments, members or longer names', () => {
+        const propSlots = ['tint', 'timeScale'].map((name, offset) => ({name, offset, type: 'f32' as const, position: false}))
+        const code = '/* time /* tint */ dt */ let t = time * timeScale + dt; // tint\nreturn tint + other . tint + t + timer;'
+        expect(rewriteForModule(code, {propSlots}, [])).toBe(
+            '/* time /* tint */ dt */ let t = _f.time * _p.timeScale + _f.dt; // tint\nreturn _p.tint + other . tint + t + timer;',
+        )
+    })
+
     it('gives reads whose names sanitize alike distinct helpers', () => {
         const reads: ModuleTextureRead[] = [{call: 'field.slope', texture: tex()}, {call: 'field_slope', texture: tex()}]
         const out = rewriteForModule('let a = field.slope(uv); let b = field_slope(uv);', {propSlots: []}, reads)

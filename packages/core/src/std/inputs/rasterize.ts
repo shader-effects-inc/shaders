@@ -13,6 +13,7 @@
 // neighbouring positions, flipped to face the viewer.
 import type {GridSim} from '../sim'
 import {canvasTexture, finiteOption} from './common'
+import {trackInputPipeline} from '../../gpu/compute'
 import {rawTimestampWrites} from '../../gpu/gpuTimer'
 import {authorError} from '../../gpu/support'
 import {withBuilder, type InputNode} from './types'
@@ -119,7 +120,7 @@ export function rasterize(grid: GridSim | InputNode, opts: {scale?: number; hole
         ctx.onCleanup(() => view.destroy())
         void device.popErrorScope().then((e) => e && authorError(`[shaders] ${ctx.componentName}: rasterize '${ctx.name}': ${e.message.split('\n')[0]}`))
         let pipeline: GPURenderPipeline | null = null
-        device.createRenderPipelineAsync({
+        const compiled = device.createRenderPipelineAsync({
             layout: device.createPipelineLayout({bindGroupLayouts: [layout]}),
             vertex: {module, entryPoint: 'vs'},
             fragment: {module, entryPoint: 'fs', targets: [{format: 'rgba16float'}, {format: 'rgba16float'}]},
@@ -129,7 +130,8 @@ export function rasterize(grid: GridSim | InputNode, opts: {scale?: number; hole
             label: `${ctx.componentName}: ${ctx.name} (rasterize)`,
         }).then((p) => {
             pipeline = p
-        }).catch((e: unknown) => authorError(`[shaders] ${ctx.componentName}: rasterize '${ctx.name}' could not be built: ${e instanceof Error ? e.message : String(e)}`))
+        })
+        trackInputPipeline(compiled, (e) => authorError(`[shaders] ${ctx.componentName}: rasterize '${ctx.name}' could not be built: ${e instanceof Error ? e.message : String(e)}`))
         const raw = (t: unknown) => ctx.root.unwrap(t as never) as unknown as GPUTexture
         return {
             outputs: {

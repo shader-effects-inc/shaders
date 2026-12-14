@@ -108,9 +108,18 @@ export interface AsyncCompilable {
 let collecting: AsyncCompilable[] | null = null
 
 /**
- * Run `build` and collect every compute pipeline it creates through {@link createGuardedCompute},
- * so the caller can compile them in the background (`initAsync`) before the first dispatch. A
- * pipeline created outside a collection (lazily, mid-frame) compiles on first use as before.
+ * Include an already-started WebGPU input compile in the same first-frame barrier as
+ * TypeGPU pipelines. Keep the input's error handler even if the build throws before the
+ * renderer can await the collected promises, or the input was built outside composition.
+ */
+export function trackInputPipeline(compiled: Promise<void>, onError: (error: unknown) => void): void {
+    void compiled.catch(onError)
+    collecting?.push({initAsync: () => compiled})
+}
+
+/**
+ * Run `build` and collect the compute and raster input pipelines it creates. The renderer
+ * awaits these alongside its render pipelines before dispatching the first frame.
  */
 export function collectComputePipelines<T>(build: () => T): {result: T; pipelines: AsyncCompilable[]} {
     const outer = collecting

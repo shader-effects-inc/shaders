@@ -12,7 +12,7 @@
 // `field.slope(p)`) to generated sample helpers. Dispatch is an inline compute step that encodes
 // and submits its own pass, so queue order keeps it in sequence with TypeGPU-dispatched steps.
 import type {GpuFragmentParams} from '../../gpu/contract'
-import type {ComputeStep} from '../../gpu/compute'
+import {trackInputPipeline, type ComputeStep} from '../../gpu/compute'
 import {rawTimestampWrites} from '../../gpu/gpuTimer'
 import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
@@ -20,7 +20,7 @@ import {transformPosition} from '../../utilities/transformations'
 import {wgslTypeForProp} from '../wgsl'
 import {isResourceProp, resourcePlan, type HostCoords} from '../wgslResources'
 import {libSource, type WgslLibFn} from '../wgslLibrary'
-import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceIdentifier} from '../wgslSource'
+import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceIdentifiers} from '../wgslSource'
 
 export {appendCallArgs}
 import type {FrameTracker} from './frame'
@@ -294,9 +294,12 @@ export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlo
     // is a texture read, while a bare `logo` still names the prop and is still rejected.
     assertPropsBound(text, ctx.unboundProps ?? [])
     text = appendCallArgs(text, 'textureSample', ['0.0']).replace(/(?<![\w.])textureSample\s*\(/g, 'textureSampleLevel(')
-    for (const f of FRAME_FIELDS) text = replaceIdentifier(text, f, `_f.${f}`)
-    for (const slot of ctx.propSlots) text = replaceIdentifier(text, slot.name, `_p.${slot.name}`)
-    return text
+    // Scan each kernel once, not once per field and per prop. Frame names take
+    // precedence, as in the previous frame-then-props rewrite.
+    const uniforms = new Map<string, string>()
+    for (const {name} of ctx.propSlots) uniforms.set(name, `_p.${name}`)
+    for (const name of FRAME_FIELDS) uniforms.set(name, `_f.${name}`)
+    return replaceIdentifiers(text, uniforms)
 }
 
 /** True for a 32-bit float texture, which needs an unfilterable binding and `_bilinear` reads. */
@@ -517,13 +520,14 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     device.pushErrorScope('validation')
     const pipelineLayout = device.createPipelineLayout({bindGroupLayouts: [layout]})
     void device.popErrorScope().catch(() => undefined)
-    device.createComputePipelineAsync({
+    const compiled = device.createComputePipelineAsync({
         layout: pipelineLayout,
         compute: {module, entryPoint: '_main'},
         label: `${ctx.componentName}: ${spec.label}`,
     }).then((p) => {
         pipeline = p
-    }).catch((e: unknown) => {
+    })
+    trackInputPipeline(compiled, (e) => {
         broken = true
         authorError(`[shaders] ${ctx.componentName}: ${spec.label} could not be built: ${e instanceof Error ? e.message : String(e)}`)
     })

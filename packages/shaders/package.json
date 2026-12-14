@@ -1594,6 +1594,9 @@
       "core/HTMLInCanvas": [
         "./dist/core/shaders/HTMLInCanvas/index.d.ts"
       ],
+      "core/DOMTexture": [
+        "./dist/core/shaders/HTMLInCanvas/index.d.ts"
+      ],
       "core/Halftone": [
         "./dist/core/shaders/Halftone/index.d.ts"
       ],
