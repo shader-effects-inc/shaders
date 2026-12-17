@@ -1423,9 +1423,23 @@ export function shaderRendererGPU() {
         return s?.liveX === undefined || s.liveY === undefined ? undefined : [s.liveX, 1 - s.liveY]
     }
 
+    /**
+     * Whether a `clockGates` node's `_clock` holds still: every gate prop is 0 and none is bound
+     * to a map, so time × 0 drops out and holding it changes no pixel. False without gates.
+     */
+    const clockHeld = (node: GpuNodeInfo): boolean => {
+        const gates = node.definition.clockGates
+        if (!gates?.length) return false
+        const maps = node.metadata.maps
+        return gates.every((prop) => !maps?.[prop] && Number(node.uniforms[prop]?.value ?? 0) === 0)
+    }
+
     /** Re-drive a node's synthetic fields from current metadata/state (used on bind + resize). */
     const writeNodeSynthetic = (node: GpuNodeInfo): void => {
         writeSyntheticScalar(node, '_opacity', node.metadata.opacity ?? 1)
+        // A rebound (or freshly built) composition's _clock holds the time of its last draw or its
+        // build; a running clock catches up to now before the bind's flush
+        if (node.definition.clockGates?.length && !clockHeld(node)) writeSyntheticScalar(node, '_clock', globalElapsedTime)
         // A reused buffer (cache-hit rebind) holds the hash's LAST _animTime; refresh from the
         // live accumulator so a swap-back resumes at the current animated value.
         if (node.definition.animatedTime) {
@@ -2052,6 +2066,12 @@ export function shaderRendererGPU() {
                 writeNodeSynthetic(node)
             }
             bc.store.writeAll()
+        } else {
+            // A fresh build seeded _clock when it was built, which can be a background compile
+            // ago: a running clock catches up to now
+            for (const node of nodes.values()) {
+                if (node.definition.clockGates?.length && !clockHeld(node)) writeSyntheticScalar(node, '_clock', globalElapsedTime)
+            }
         }
         bc.fresh = false
         boundComposition = bc
@@ -2691,12 +2711,7 @@ export function shaderRendererGPU() {
             }
             // The held global clock: follows `time` unless every gate prop is 0 (time × 0 drops
             // out, so holding it changes no pixel and lets the layer's passes skip).
-            const gates = node.definition.clockGates
-            if (gates?.length) {
-                const maps = node.metadata.maps
-                const held = gates.every((prop) => !maps?.[prop] && Number(node.uniforms[prop]?.value ?? 0) === 0)
-                if (!held) writeSyntheticScalar(node, '_clock', globalElapsedTime)
-            }
+            if (node.definition.clockGates?.length && !clockHeld(node)) writeSyntheticScalar(node, '_clock', globalElapsedTime)
             // Advance each extra clock on its own accumulator (FlowField's evolution speed).
             const extras = node.definition.extraAnimatedTimes
             if (extras) {

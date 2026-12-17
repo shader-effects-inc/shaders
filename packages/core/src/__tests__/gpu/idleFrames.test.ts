@@ -132,6 +132,23 @@ describe('uniform store — only real changes', () => {
         expect([...store.takeChangedMembers()]).toEqual(['n_a'])
     })
 
+    it('compares integer vector components and integer array elements as integers', () => {
+        const store = createUniformStore({createBuffer: vi.fn()} as never)
+        const node = store.defineNode('a', [
+            {name: 'cell', schema: d.vec2i, initial: [16777216, 0]},
+            {name: 'ids', schema: d.arrayOf(d.u32, 4), initial: [16777216, 0, 0, 0]},
+        ]) as unknown as {cell: {value: unknown}; ids: {setElement(i: number, v: number): void}}
+        store.takeChangedMembers()
+        node.cell.value = [16777217, 0]
+        expect([...store.takeChangedMembers()]).toEqual(['n_a'])
+        node.ids.setElement(0, 16777217)
+        expect([...store.takeChangedMembers()]).toEqual(['n_a'])
+        // The same integer again is still free
+        node.ids.setElement(0, 16777217)
+        node.cell.value = [16777217, 0]
+        expect([...store.takeChangedMembers()]).toEqual([])
+    })
+
     it('keeps full precision in the mirror while the GPU value holds still', () => {
         const store = createUniformStore({createBuffer: vi.fn()} as never)
         const h = store.defineNode('a', [{name: 't', schema: d.f32, initial: 1000}]).t as {value: number}
@@ -262,6 +279,22 @@ describe('passManager — skipping unchanged work', () => {
         fail = false
         pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
         expect(ran).toBe(1)
+    })
+
+    it('redraws everything after a frame that threw before submitting', () => {
+        let fail = false
+        const ir = makeIR({computeSteps: [{nodeId: 'c', getComputeNodes: () => {
+            if (fail) throw new Error('frame failed')
+            return null
+        }}]})
+        const {pm} = setup(ir)
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        fail = true
+        expect(() => pm.render({tag: 'canvas'}, {}, undefined, undefined, still(['n_0']))).toThrow('frame failed')
+        fail = false
+        calls = []
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        expect(calls).toEqual(['draw:child', 'draw:final'])
     })
 
     it('exposes texture versions to compute hooks while it renders, and NaN outside', () => {

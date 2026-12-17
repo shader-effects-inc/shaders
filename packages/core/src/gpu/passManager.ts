@@ -519,6 +519,11 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         rendering = api
         try {
             return renderCurrent(current, canvasView, frameParams, afterCompute, timer, changes)
+        } catch (error) {
+            // The frame took its changes and marked passes drawn, but never submitted them: the
+            // next frame redraws everything
+            forceNext = true
+            throw error
         } finally {
             rendering = previous
         }
