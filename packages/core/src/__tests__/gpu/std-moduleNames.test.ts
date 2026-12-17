@@ -1,6 +1,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest'
 import {defineShader, op, p, simulate, wgsl} from '@coreroot/std'
 import {pass} from '@coreroot/std/inputs'
+import {GRID_HELPER_NAMES} from '@coreroot/std/inputs/grid'
 import {rewriteForModule} from '@coreroot/std/inputs/module'
 import {BUILD_INPUT, type InputBuildContext, type InputNode} from '@coreroot/std/inputs/types'
 import {replaceFreeIdentifiersInCode} from '@coreroot/std/wgslSource'
@@ -60,8 +61,8 @@ describe('module rewrite: names the code declares are its own', () => {
     })
 
     it('gives a helper extra names for this module', () => {
-        const out = rewriteForModule('fn h() -> f32 { return f32(gridSize.x); }', {propSlots: []}, [], new Map([['gridSize', 'vec2i(textureDimensions(_out))']]))
-        expect(out).toContain('f32(vec2i(textureDimensions(_out)).x)')
+        const out = rewriteForModule('fn h() -> f32 { return f32(gridSize.x); }', {propSlots: []}, [], GRID_HELPER_NAMES)
+        expect(out).toContain(`f32(${GRID_HELPER_NAMES.get('gridSize')}.x)`)
     })
 })
 
@@ -130,6 +131,12 @@ describe('prop names a WGSL component cannot use', () => {
     it('refuses a frame built-in the code reads', () => {
         expect(paint({dt: {default: 0.5}}, 'return vec4f(dt);')).toThrow(/prop 'dt' has the name of the built-in dt, which the code reads/)
         expect(paint({idle: {default: 0.5}}, 'return vec4f(1.0);')).not.toThrow()
+    })
+
+    it('reads helpers the way the module rewrite does: fn bodies only, not module-scope const values', () => {
+        const define = (helpers: string) => () => defineShader({name: 'Helped', props: {dt: {default: 0.5}} as never, helpers: wgsl(helpers), paint: wgsl`return vec4f(k());`})
+        expect(define('const k0 = dt * 2.0;\nfn k() -> f32 { return 1.0; }')).not.toThrow()
+        expect(define('fn k() -> f32 { return dt; }')).toThrow(/prop 'dt' has the name of the built-in dt, which the code reads/)
     })
 
     it('refuses a grid body parameter the code reads, only when there is a grid', () => {

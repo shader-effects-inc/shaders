@@ -2956,6 +2956,9 @@ export function shaderRendererGPU() {
         // After an uncaptured error on a shared device, the frame (build included) also runs
         // inside this renderer's own scopes, so an error it raises is pinned on it alone.
         const scopeDevice = attributionFrames > 0 ? root?.device : undefined
+        // Scope results can settle after cleanup(): one from an earlier session must not count
+        // against (or fail) this renderer once it's torn down or initialized again
+        const scopeSession = drawSession
         if (scopeDevice) {
             attributionFrames--
             scopeDevice.pushErrorScope('internal')
@@ -3065,11 +3068,14 @@ export function shaderRendererGPU() {
         } finally {
             // Popped in `finally` (innermost first) so a throwing frame can't leave them open
             if (scopeDevice) {
+                // The composition this frame drew: a result that settles after a structural edit
+                // marks it, never the one bound by then
+                const origin = renderComp ?? boundComposition
                 for (let i = 0; i < 2; i++) {
                     scopeDevice.popErrorScope().then((gpuError) => {
-                        if (!gpuError) return
+                        if (!gpuError || scopeSession !== drawSession) return
                         attributionFrames = ATTRIBUTION_FRAMES // still failing: keep watching
-                        noteOwnGpuError(gpuError)
+                        noteOwnGpuError(gpuError, origin)
                     }).catch(() => {
                         /* device lost mid-frame — the loss handler owns recovery */
                     })
@@ -3667,19 +3673,20 @@ export function shaderRendererGPU() {
      * uncaptured on a device nobody else uses. Internal errors stop it at once; validation
      * errors stop it only past {@link MAX_UNCAPTURED_VALIDATION_ERRORS} within a window, and a
      * composition carrying custom WGSL is marked broken instead (it draws nothing until a fixed
-     * body or another structural change), which a later edit can recover from.
+     * body or another structural change), which a later edit can recover from. `origin` is the
+     * composition that raised it when known (a scoped frame); an uncaptured error falls back to
+     * the one bound now.
      */
-    const noteOwnGpuError = (gpuError: unknown): void => {
+    const noteOwnGpuError = (gpuError: unknown, origin: BuiltComposition | null = boundComposition): void => {
         if (failureReason) return
         authorError('[gpu] device error (a custom WGSL body that fails to compile reports here — read the message for the line):', gpuError)
         if (typeof GPUInternalError !== 'undefined' && gpuError instanceof GPUInternalError) {
             fail('gpu-error', gpuError)
             return
         }
-        const onScreen = boundComposition
-        if (onScreen?.ir.usesCustomWgsl && !onScreen.broken) {
+        if (origin?.ir.usesCustomWgsl && !origin.broken) {
             const message = (gpuError as {message?: unknown} | null)?.message
-            markBroken(onScreen, typeof message === 'string' ? message : String(gpuError))
+            markBroken(origin, typeof message === 'string' ? message : String(gpuError))
             return
         }
         // Counted within a window, not for the renderer's life: an author iterating on WGSL
@@ -4266,6 +4273,8 @@ export function shaderRendererGPU() {
         __testing: {
             /** The `params.dimensions` object fragment builders receive (one live object, resynced per compose). */
             composeDimensions: (): {width: number; height: number} => composeOptions().dimensions!,
+            /** The resize path itself (what the RAF-throttled `resize` lands on), without a device. */
+            applyDimensions: (width: number, height: number): void => applyRendererDimensions(width, height, width, height),
             needsTransformation,
             findChildNodes,
             /** The per-node FieldInit set the store registers (props + synthetic `_`-fields). */

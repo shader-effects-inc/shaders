@@ -566,4 +566,22 @@ describe('compose dimensions stay live across resizes', () => {
         expect(first.width).toBe(first.height)
         expect(first.width).not.toBe(w0)
     })
+
+    it('the resize path updates the kept object before anything composes again', () => {
+        const r = shaderRendererGPU()
+        const t = (r as never as {__testing: {
+            composeDimensions(): {width: number; height: number}
+            setTestReady(dims?: {width: number; height: number}): void
+            applyDimensions(width: number, height: number): void
+        }}).__testing
+        t.setTestReady({width: 400, height: 200})
+        const first = t.composeDimensions()
+        const w0 = first.width
+        expect(first.width / first.height).toBeCloseTo(2, 5)
+        t.applyDimensions(300, 300)
+        // Read before composeDimensions() runs again: only the resize path can have synced it
+        expect(first.width).toBe(first.height)
+        expect(first.width).not.toBe(w0)
+        expect(t.composeDimensions()).toBe(first)
+    })
 })

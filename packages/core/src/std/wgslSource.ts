@@ -486,21 +486,37 @@ export function freeIdentifiersIn(source: string, bound: Iterable<string> = []):
 }
 
 /**
- * The names a piece of WGSL reads from outside, whether it is a body (statements) or a block of
- * declarations (each fn's body with its parameters bound, each const's value). Text that is
- * neither cleanly is read as a body.
+ * The free uses of names (see `freeIdentifierRefs`) in a block of WGSL that is either module-scope
+ * declarations or a body (statements). In declarations only function bodies are read, each with
+ * its parameters bound; struct fields and const values are not (a module-scope const can't read a
+ * uniform anyway). A name the block declares (a fn, struct or const) is its own, as is a name in
+ * `bound`. Text that is neither cleanly is read as a body. The one scan behind both reading names
+ * (`freeIdentifiersInCode`) and rewriting them (`replaceFreeIdentifiersInCode`), so the two agree.
  */
-export function freeIdentifiersInCode(source: string): Set<string> {
-    let decls: WgslDecls
+function freeRefsInCode(source: string, bound: Iterable<string>): {name: string; index: number}[] {
+    let decls: WgslDecls | null = null
     try {
         decls = parseWgslDecls(source)
     } catch {
-        return freeIdentifiersIn(source)
+        decls = null
     }
-    const out = new Set<string>()
-    for (const f of decls.fns) for (const n of freeIdentifiersIn(f.body, f.params.map((p) => p.name))) out.add(n)
-    for (const c of decls.consts) for (const n of identifiersIn(c.value)) out.add(n)
-    return out
+    if (!decls || !(decls.fns.length || decls.structs.length || decls.consts.length)) return freeIdentifierRefs(source, bound)
+    const own = new Set(bound)
+    for (const x of [...decls.fns, ...decls.structs, ...decls.consts]) own.add(x.name)
+    const hits: {name: string; index: number}[] = []
+    for (const f of decls.fns) {
+        const start = f.bodyStart ?? 0
+        for (const r of freeIdentifierRefs(f.body, [...own, ...f.params.map((p) => p.name)])) hits.push({name: r.name, index: r.index + start})
+    }
+    return hits
+}
+
+/**
+ * The names a piece of WGSL reads from outside, whether it is a body (statements) or a block of
+ * declarations: exactly the names `replaceFreeIdentifiersInCode` would rewrite (see `freeRefsInCode`).
+ */
+export function freeIdentifiersInCode(source: string): Set<string> {
+    return new Set(freeRefsInCode(source, []).map((r) => r.name))
 }
 
 /** Replace each free use of a name in `values` (see `freeIdentifierRefs`) with its value. */
@@ -533,26 +549,9 @@ export function replaceFreeIdentifiersInCode(
     opts: {bound?: Iterable<string>; skipCalls?: boolean} = {},
 ): string {
     if (values.size === 0) return source
-    const bound = new Set(opts.bound ?? [])
     const text = blankComments(source)
-    let hits: {name: string; index: number}[]
-    let decls: WgslDecls | null = null
-    try {
-        decls = parseWgslDecls(source)
-    } catch {
-        decls = null
-    }
-    if (decls && (decls.fns.length || decls.structs.length || decls.consts.length)) {
-        for (const x of [...decls.fns, ...decls.structs, ...decls.consts]) bound.add(x.name)
-        hits = []
-        for (const f of decls.fns) {
-            const start = f.bodyStart ?? 0
-            for (const r of freeIdentifierRefs(f.body, [...bound, ...f.params.map((p) => p.name)])) hits.push({name: r.name, index: r.index + start})
-        }
-    } else {
-        hits = freeIdentifierRefs(source, bound)
-    }
-    hits = hits.filter((r) => values.has(r.name) && !(opts.skipCalls && isCallAt(text, r.index + r.name.length)))
+    const hits = freeRefsInCode(source, opts.bound ?? [])
+        .filter((r) => values.has(r.name) && !(opts.skipCalls && isCallAt(text, r.index + r.name.length)))
     return spliceAt(source, hits.map((r) => ({index: r.index, length: r.name.length, replacement: values.get(r.name)!})))
 }
 

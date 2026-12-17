@@ -105,8 +105,9 @@ export interface DownsampleInput extends InputNode {
 
 /**
  * A smaller copy of a source, box-filtered so it does not alias. Each texel is the average of the
- * whole patch of source it covers, at any scale (past 32 × 32 source texels per texel the taps
- * spread out to span the patch). Read it by name. Use it to make an expensive read cheap: sample
+ * whole patch of source it covers, each source texel weighed by how much of it the patch covers,
+ * at any scale (past 128 × 128 source texels per texel the taps spread out to span the patch).
+ * Read it by name. Use it to make an expensive read cheap: sample
  * the small copy many times instead of the full one.
  *
  * @example
@@ -127,20 +128,35 @@ export function downsample(source: InputSource, opts: {scale: number}): Downsamp
         const module = createComputeModule(mod, {
             label: `downsample '${ctx.name}'`,
             segments: [],
-            // A grid of bilinear taps across the output texel's footprint, one per 2 × 2 source
-            // texels (each bilinear tap averages four), at least 2 × 2 and at most 16 × 16.
+            // One bilinear tap per 2 × 2 source texels across the output texel's footprint, each
+            // placed so its blend weighs every texel by its overlap with the footprint: a true box
+            // average for any ratio, odd or fractional too. Past 64 taps a side they spread out.
+            decls: `fn _boxPair(i: f32, a: f32, b: f32) -> vec2f {
+  let w0 = clamp(min(b, i + 1.0) - max(a, i), 0.0, 1.0);
+  let w1 = clamp(min(b, i + 2.0) - max(a, i + 1.0), 0.0, 1.0);
+  let w = w0 + w1;
+  return vec2f(w, i + 0.5 + w1 / max(w, 1e-6));
+}`,
             entry: `${texelPrelude('_out')}
-  let ratio = vec2f(textureDimensions(_t__src)) / vec2f(_size);
-  let n = clamp(vec2i(ceil(ratio * 0.5)), vec2i(2), vec2i(16));
-  let tap = 1.0 / (vec2f(_size) * vec2f(n));
-  let origin = uv - 0.5 / vec2f(_size) + 0.5 * tap;
+  let srcSize = vec2f(textureDimensions(_t__src));
+  let ratio = srcSize / vec2f(_size);
+  let a = vec2f(gid.xy) * ratio;
+  let b = a + ratio;
+  let first = floor(a);
+  let n = vec2i(ceil((ceil(b) - first) * 0.5));
+  let stride = max(vec2i(1), (n + vec2i(63)) / vec2i(64));
   var c = vec4f(0.0);
-  for (var j = 0; j < n.y; j++) {
-    for (var i = 0; i < n.x; i++) {
-      c += _read__src(origin + vec2f(f32(i), f32(j)) * tap);
+  var wsum = 0.0;
+  for (var j = 0; j < n.y; j += stride.y) {
+    let ty = _boxPair(first.y + 2.0 * f32(j), a.y, b.y);
+    for (var i = 0; i < n.x; i += stride.x) {
+      let tx = _boxPair(first.x + 2.0 * f32(i), a.x, b.x);
+      let w = tx.x * ty.x;
+      c += _read__src(vec2f(tx.y, ty.y) / srcSize) * w;
+      wsum += w;
     }
   }
-  textureStore(_out, gid.xy, c / f32(n.x * n.y));`,
+  textureStore(_out, gid.xy, c / max(wsum, 1e-6));`,
             resources: [{kind: 'storageTexture', name: '_out', format: 'rgba16float', texture: target.current}],
             textureReads: reads,
             workgroup: [8, 8],

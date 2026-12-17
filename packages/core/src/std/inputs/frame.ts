@@ -183,9 +183,11 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
             // a pointer leaving keeps its place), which must not count as hovering.
             const inside = px >= 0 && px <= 1 && py >= 0 && py <= 1
             values.pointerOver = inside && (frame as {pointerActive?: boolean}).pointerActive ? 1 : 0
-            // A linear ramp by the real (clamped) frame step, eased with smoothstep: frame-rate
-            // independent, and it starts and settles gently
-            const step = dt / PRESENCE_SECONDS
+            // A linear ramp by the real frame step, eased with smoothstep: frame-rate independent,
+            // and it starts and settles gently. The host's own delta, not `dt` (capped at MAX_DT
+            // for the simulations), so a slow frame rate still takes PRESENCE_SECONDS of real time.
+            const hostDt = frame.deltaTime ?? 0
+            const step = (hostDt > 0 ? hostDt : 0) / PRESENCE_SECONDS
             presenceRamp = values.pointerOver > presenceRamp
                 ? Math.min(values.pointerOver, presenceRamp + step)
                 : Math.max(values.pointerOver, presenceRamp - step)

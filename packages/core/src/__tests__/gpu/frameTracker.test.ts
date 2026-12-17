@@ -59,11 +59,15 @@ describe('frame tracker — pointerPresence', () => {
         }
         const at60 = run(60)
         const at120 = run(120)
+        // Below MAX_DT's 20 fps: the ramp still runs on real time
+        const at10 = run(10)
         expect(at60.seen[0]).toBeGreaterThan(0)
         expect(at60.seen[0]).toBeLessThan(0.05)
         expect(at60.midway).toBeGreaterThan(0.4)
         expect(at60.midway).toBeLessThan(1)
         expect(Math.abs(at60.midway - at120.midway)).toBeLessThan(0.02)
+        expect(Math.abs(at60.midway - at10.midway)).toBeLessThan(0.02)
+        expect(at10.after).toBe(0)
         for (let i = 1; i < at60.seen.length; i++) expect(at60.seen[i]).toBeGreaterThanOrEqual(at60.seen[i - 1])
         expect(at60.over).toBe(0)
         expect(at60.after).toBe(0)

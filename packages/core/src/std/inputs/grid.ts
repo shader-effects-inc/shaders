@@ -115,7 +115,7 @@ function deriveBody(op: GridDeriveOp): string {
 }
 
 /** What `gridSize` reads in a helper a grid body calls: the size of the texture the step writes. */
-const GRID_HELPER_NAMES: ReadonlyMap<string, string> = new Map([['gridSize', 'vec2i(textureDimensions(_out))']])
+export const GRID_HELPER_NAMES: ReadonlyMap<string, string> = new Map([['gridSize', 'vec2i(textureDimensions(_out))']])
 
 /** The cell-step prelude every grid module gets: read/readPrev/cellUV/gridSize. */
 const GRID_DECLS = `fn read(c: vec2i) -> vec4f { return textureLoad(_cur, clamp(c, vec2i(0), vec2i(textureDimensions(_cur)) - vec2i(1)), 0); }

@@ -55,7 +55,7 @@ function makeRoot(device: unknown) {
 function makeDevice(limits: Record<string, number> = {}): GPUDevice & {
     dispatch: (error: unknown) => boolean
     lose: (reason: string) => void
-    /** What every popErrorScope resolves to (null: the scope was clean). */
+    /** What every validation scope's popErrorScope resolves to (null: the scope was clean). */
     scopeError: unknown
 } {
     const target = new EventTarget()
@@ -72,8 +72,13 @@ function makeDevice(limits: Record<string, number> = {}): GPUDevice & {
         removeEventListener: target.removeEventListener.bind(target),
         destroy: () => {},
         scopeError: null as unknown,
-        pushErrorScope: () => {},
-        popErrorScope: () => Promise.resolve(device.scopeError),
+        // Like a real device, only a validation scope catches a validation error: an internal
+        // scope around the same calls comes back clean
+        scopeFilters: [] as string[],
+        pushErrorScope: (filter: string) => {
+            device.scopeFilters.push(filter)
+        },
+        popErrorScope: () => Promise.resolve(device.scopeFilters.pop() === 'validation' ? device.scopeError : null),
         dispatch(error: unknown): boolean {
             // `cancelable` mirrors the real GPUUncapturedErrorEvent; dispatchEvent returns
             // false once a listener has called preventDefault(), which is exactly the signal
@@ -360,10 +365,15 @@ describe('errors on a device several renderers share', () => {
         await culprit.initialize({canvas: makeCanvas()})
         await neighbour.initialize({canvas: makeCanvas()})
 
-        // Arms both renderers' scoped frames; only the culprit's frames raise errors
+        // Arms both renderers' scoped frames; only the culprit's frames raise errors, one each
         device.dispatch(new Error('validation error'))
         device.scopeError = new Error('Invalid ShaderModule')
-        for (let i = 0; i < 20; i++) await culprit.renderAndWait()
+        for (let i = 0; i < 31; i++) await culprit.renderAndWait()
+        await settle()
+        expect(culprit.getFailureReason()).toBeNull() // one short of the limit (32) still draws
+        expect(culpritSaw).not.toHaveBeenCalled()
+
+        await culprit.renderAndWait()
         await settle()
         device.scopeError = null
         for (let i = 0; i < 5; i++) await neighbour.renderAndWait()
@@ -378,6 +388,40 @@ describe('errors on a device several renderers share', () => {
         expect(next.getFailureReason()).toBeNull()
         next.cleanup()
         neighbour.cleanup()
+    })
+})
+
+describe('scope results that settle late', () => {
+    it('one from before cleanup() never fails the renderer, nor its next session', async () => {
+        const device = makeDevice()
+        mocks.device = device
+        silenceGuard()
+        const r = shaderRendererGPU()
+        const other = shaderRendererGPU()
+        await r.initialize({canvas: makeCanvas()})
+        await other.initialize({canvas: makeCanvas()})
+
+        // jsdom has no GPUInternalError; one settling in a live session stops the renderer
+        class FakeInternal extends Error {}
+        ;(globalThis as {GPUInternalError?: unknown}).GPUInternalError = FakeInternal
+        const held: Array<(error: unknown) => void> = []
+        device.popErrorScope = () => new Promise((resolve) => held.push(resolve as (error: unknown) => void))
+        try {
+            device.dispatch(new Error('validation error')) // shared device: arms scoped frames
+            await r.renderAndWait()
+            expect(held.length).toBe(2)
+
+            r.cleanup()
+            await r.initialize({canvas: makeCanvas()})
+            for (const resolve of held) resolve(new FakeInternal('internal error'))
+            await settle()
+
+            expect(r.getFailureReason()).toBeNull()
+        } finally {
+            delete (globalThis as {GPUInternalError?: unknown}).GPUInternalError
+            r.cleanup()
+            other.cleanup()
+        }
     })
 })
 
