@@ -65,7 +65,8 @@ function filterRow(row: number[], ratio: number, k: number, boxPair: (i: number,
         c += bilinear(p) * w
         wsum += w
     }
-    return c / wsum
+    // As the entry: only a zero weight is guarded (a floor would dim tiny 2D weights)
+    return c / (wsum > 0 ? wsum : 1)
 }
 
 afterEach(() => {
@@ -94,8 +95,18 @@ describe('downsample is a box average at any scale', () => {
         expect(filterRow(row, 2.5, 0, boxPair)).toBeCloseTo(0.5 / 2.5, 6)
     })
 
-    it('the module normalises by the weight it read', () => {
+    it('a source smaller than the output stays at full brightness', () => {
+        // One white texel drawn to 1024 output texels: each footprint weighs 1/1024 per axis
+        // (about 1e-6 in 2D, where an epsilon floor on the sum dimmed the whole output)
+        const row = [1]
+        for (const k of [0, 511, 1023]) expect(filterRow(row, 1 / 1024, k, boxPair)).toBeCloseTo(1, 6)
+        const [w] = boxPair(0, 0, 1 / 1024)
+        expect(w * w).toBeLessThan(1e-6)
+    })
+
+    it('the module normalises by the weight it read, guarding only zero', () => {
         const code = downsampleModule(0.2)
-        expect(code).toContain('c / max(wsum, 1e-6)')
+        expect(code).toContain('c / select(1.0, wsum, wsum > 0.0)')
+        expect(code).not.toContain('max(wsum')
     })
 })

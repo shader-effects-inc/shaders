@@ -156,7 +156,7 @@ export function downsample(source: InputSource, opts: {scale: number}): Downsamp
       wsum += w;
     }
   }
-  textureStore(_out, gid.xy, c / max(wsum, 1e-6));`,
+  textureStore(_out, gid.xy, c / select(1.0, wsum, wsum > 0.0));`,
             resources: [{kind: 'storageTexture', name: '_out', format: 'rgba16float', texture: target.current}],
             textureReads: reads,
             workgroup: [8, 8],

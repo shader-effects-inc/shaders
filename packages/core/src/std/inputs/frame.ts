@@ -101,6 +101,7 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
     let havePointer = false
     /** `pointerPresence` before easing: a linear ramp toward pointerOver. */
     let presenceRamp = 0
+    let presencePrevElapsed = Number.NaN
     let pressIds = new WeakMap<object, number>()
     let pressCount = 0
     let clicks: readonly {x: number; y: number; time: number}[] = []
@@ -184,9 +185,14 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
             const inside = px >= 0 && px <= 1 && py >= 0 && py <= 1
             values.pointerOver = inside && (frame as {pointerActive?: boolean}).pointerActive ? 1 : 0
             // A linear ramp by the real frame step, eased with smoothstep: frame-rate independent,
-            // and it starts and settles gently. The host's own delta, not `dt` (capped at MAX_DT
-            // for the simulations), so a slow frame rate still takes PRESENCE_SECONDS of real time.
-            const hostDt = frame.deltaTime ?? 0
+            // and it starts and settles gently. Timed from the host's `elapsed` clock (wall time
+            // live, the synthetic step in captures), not `dt` or `deltaTime`: both are capped at
+            // 0.1 s, so below 10 fps the ramp would take longer than PRESENCE_SECONDS of real time.
+            // Hosts without `elapsed` fall back to `deltaTime`.
+            const hostDt = Number.isFinite(now) && Number.isFinite(presencePrevElapsed)
+                ? now - presencePrevElapsed
+                : frame.deltaTime ?? 0
+            if (Number.isFinite(now)) presencePrevElapsed = now
             const step = (hostDt > 0 ? hostDt : 0) / PRESENCE_SECONDS
             presenceRamp = values.pointerOver > presenceRamp
                 ? Math.min(values.pointerOver, presenceRamp + step)

@@ -3684,9 +3684,14 @@ export function shaderRendererGPU() {
             fail('gpu-error', gpuError)
             return
         }
-        if (origin?.ir.usesCustomWgsl && !origin.broken) {
-            const message = (gpuError as {message?: unknown} | null)?.message
-            markBroken(origin, typeof message === 'string' ? message : String(gpuError))
+        // A custom-WGSL composition owns its errors: the first marks it broken, and the backlog
+        // that settles after (scope results arrive late, in no order) must not count toward
+        // stopping the whole renderer.
+        if (origin?.ir.usesCustomWgsl) {
+            if (!origin.broken) {
+                const message = (gpuError as {message?: unknown} | null)?.message
+                markBroken(origin, typeof message === 'string' ? message : String(gpuError))
+            }
             return
         }
         // Counted within a window, not for the renderer's life: an author iterating on WGSL

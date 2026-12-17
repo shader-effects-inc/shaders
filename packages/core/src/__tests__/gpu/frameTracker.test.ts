@@ -73,6 +73,14 @@ describe('frame tracker — pointerPresence', () => {
         expect(at60.after).toBe(0)
     })
 
+    it('takes real time below 10 fps, where deltaTime is capped at 0.1 s', () => {
+        const t = createFrameTracker(params(), false)
+        // 2 fps: frames 0.5 s apart, but the host caps deltaTime at 0.1
+        t.update(frame({elapsed: 0.5, frameId: 1, deltaTime: 0.1}))
+        t.update(frame({elapsed: 1.0, frameId: 2, deltaTime: 0.1}))
+        expect(t.values.pointerPresence).toBe(1)
+    })
+
     it('reaches exactly 1 while the pointer stays', () => {
         const t = createFrameTracker(params(), false)
         for (let id = 1; id <= 30; id++) t.update(frame({elapsed: id / 60, frameId: id, deltaTime: 1 / 60}))
