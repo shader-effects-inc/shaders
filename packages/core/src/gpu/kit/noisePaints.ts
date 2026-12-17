@@ -16,7 +16,7 @@ import {fbmGated} from './fields'
 import {aspectOf} from './geom'
 import {curl22, curl22z, paper12, mxNoiseFloat2} from './noise'
 import {cellHash2, nearest2Cells, cellReduceSelectable, cellRatio, cellEdgeMask, CELL_MODES, CELL_METRICS} from './cellular'
-import {gradientStopsInSpace, gradientStopsInSpaceVariants, MAX_COLOR_STOPS} from './colorStops'
+import {gradientStopsInSpace, gradientStopsInSpaceVariants} from './colorStops'
 import {toneRemap} from './tone'
 import {DEG_TO_RAD, PI, TAU} from './constants'
 
@@ -243,14 +243,6 @@ export const toneLift = tgpu.fn([d.vec3f], d.vec3f)((rgb) => {
     return std.pow(std.max(rgb, d.vec3f(0.0, 0.0, 0.0)), d.vec3f(0.85, 0.85, 0.85))
 })
 
-// Literal copy of colorStops.MAX_COLOR_STOPS: this feeds module-scope d.arrayOf schemas, and
-// module-scope reads through the './index' barrel are a load-order hazard — so the literal is
-// guarded against drifting from the real constant instead.
-const MAX = 8
-if (typeof MAX_COLOR_STOPS === 'number' && MAX_COLOR_STOPS !== MAX) {
-    throw new Error(`noisePaints: MAX (${MAX}) out of sync with MAX_COLOR_STOPS (${MAX_COLOR_STOPS})`)
-}
-
 /**
  * The strands path frame — everything about the start→end path that is loop-invariant across
  * strands: `vec4(progress, perpDist, pinch, edgeFade)`. Progress runs 0→1 start→end; perpDist is
@@ -291,15 +283,19 @@ export const ribbonPathFrame = tgpu.fn([d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.f3
  * carries pinEdges (transformBoolean: on = > 0), the two animated clocks, and the runtime stop
  * count.
  *
+ * The stop arrays are read in place through the colorStops accessors (no array parameters: a
+ * per-strand lookup would copy them every iteration). Call it with
+ * `callModuleScoped(field, …, colorStops.stopArrays(uniforms), args)`.
+ *
  * ATOMIC (deliberately): the per-strand gradient lookup and coverage weighting live inside a
  * runtime-count reduce — splitting them would hoist a loop-carried dependency. The separable
  * pieces already live outside: the loop-invariant path geometry in {@link ribbonPathFrame}, the
  * tails (tone-pow, back-conversion) in the noun.
  */
 export const ribbonsField = tgpu.fn(
-    [d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.vec4f, d.vec4f, d.vec4f, d.arrayOf(d.vec4f, MAX), d.arrayOf(d.vec4f, MAX / 4), d.arrayOf(d.vec3f, MAX)],
+    [d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.vec4f, d.vec4f, d.vec4f],
     d.vec4f,
-)((uv, viewport, start, end, packed1, packed2, packed3, colors, positions, converted) => {
+)((uv, viewport, start, end, packed1, packed2, packed3) => {
     'use gpu'
     const amplitude = packed1.x
     const frequency = packed1.y
@@ -353,7 +349,7 @@ export const ribbonsField = tgpu.fn(
         // Seamless ping-pong of the color coordinate: 1 - |fract(x/2)*2 - 1|.
         const cc = colorBase + norm * colorVariance
         const colorCoord = 1.0 - std.abs(std.fract(cc * 0.5) * 2.0 - 1.0)
-        const stepRes = gradientStopsInSpace(colorCoord, colors, positions, converted, stopCount)
+        const stepRes = gradientStopsInSpace(colorCoord, stopCount)
         const strandColor = stepRes.conv
 
         const weight = line * shimmer
@@ -419,9 +415,9 @@ type RibbonMeanHue = typeof meanHueLch
 /** {@link ribbonsField} with a pluggable stops loop and a circular-mean hue (see section note). */
 function makeRibbonsFieldHue(stopsFn: RibbonStops, hueDir: RibbonHueDir, withMeanHue: RibbonMeanHue) {
     return tgpu.fn(
-        [d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.vec4f, d.vec4f, d.vec4f, d.arrayOf(d.vec4f, MAX), d.arrayOf(d.vec4f, MAX / 4), d.arrayOf(d.vec3f, MAX)],
+        [d.vec2f, d.vec2f, d.vec2f, d.vec2f, d.vec4f, d.vec4f, d.vec4f],
         d.vec4f,
-    )((uv, viewport, start, end, packed1, packed2, packed3, colors, positions, converted) => {
+    )((uv, viewport, start, end, packed1, packed2, packed3) => {
         'use gpu'
         const amplitude = packed1.x
         const frequency = packed1.y
@@ -477,7 +473,7 @@ function makeRibbonsFieldHue(stopsFn: RibbonStops, hueDir: RibbonHueDir, withMea
             // Seamless ping-pong of the color coordinate: 1 - |fract(x/2)*2 - 1|.
             const cc = colorBase + norm * colorVariance
             const colorCoord = 1.0 - std.abs(std.fract(cc * 0.5) * 2.0 - 1.0)
-            const stepRes = stopsFn(colorCoord, colors, positions, converted, stopCount)
+            const stepRes = stopsFn(colorCoord, stopCount)
             const strandColor = stepRes.conv
 
             const weight = line * shimmer

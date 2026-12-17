@@ -36,7 +36,7 @@ import {
 // KitExpr factories for the COMPOSITION-time (Expr-level) `mixColorStopsRuntime` builder below.
 // `call` / `vec4` are hoisted `function` declarations in the composer, so this composer↔kit import
 // resolves safely (same pattern kit/edges.ts uses; the composer never imports this file at init).
-import {call, vec4, asLocal} from '../composer'
+import {call, vec4, asLocal, callModuleScoped} from '../composer'
 import type {Expr} from '../contract'
 import type {PropConfig} from '../../types'
 
@@ -266,66 +266,53 @@ export function mixColorStops(
 //   - `mixColorStopsRuntime` — the composition-time builder: calls the loop, back-converts the
 //     accumulated working-space color to P3-linear per the compile-time colorSpace mode, and packs
 //     `vec4(rgb, alpha)`.
+//
+// The loop reads the three stop arrays IN PLACE through accessors, bound per layer to its uniform
+// fields (`stopArrays` + `callModuleScoped`). They used to be by-value `array<…>` parameters: the
+// loop's runtime index then made the driver copy all three arrays (~288 bytes) into every call,
+// which spills on Apple GPUs. A fn that calls the loop (the ribbons field) inherits the binding.
 
-/**
- * Working-space multi-stop accumulation at scalar `t` (runtime loop, bound by `stopCount`). See
- * the section note. `converted` holds each stop's color ALREADY in the working space (mode 0 =
- * raw P3); `colors[i].w` is the alpha; `positions` packs the 8 stop positions 4-per-vec4. Returns
- * the accumulated working-space color + alpha (`MixStep`) — the builder does the closing
- * back-conversion. Exported for CPU golden-value tests (DualFn).
- */
-export const gradientStopsInSpace = tgpu.fn(
-    [d.f32, d.arrayOf(d.vec4f, MAX_COLOR_STOPS), d.arrayOf(d.vec4f, MAX_COLOR_STOPS / 4), d.arrayOf(d.vec3f, MAX_COLOR_STOPS), d.f32],
-    MixStep,
-)((t, colors, positions, converted, stopCount) => {
-    'use gpu'
-    const clampedT = std.clamp(t, 0.0, 1.0)
-    const n = d.i32(stopCount)
-    const c0 = converted[0]
-    let conv = d.vec3f(c0.x, c0.y, c0.z)
-    let alpha = colors[0].w
-    for (let i = 1; i < n; i++) {
-        const va = positions[(i - 1) >> 2]
-        const vb = positions[i >> 2]
-        const posA = va[(i - 1) & 3]
-        const posB = vb[i & 3]
-        // Segments before/after the active one clamp to 0/1 so the running color passes through
-        // exactly; only the active segment interpolates (per-segment linstep).
-        const seg = std.clamp((clampedT - posA) / std.max(posB - posA, 1e-6), 0.0, 1.0)
-        const step = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg)
-        conv = d.vec3f(step.conv.x, step.conv.y, step.conv.z)
-        alpha = step.alpha
-    }
-    return MixStep({conv, alpha})
-})
+/** The packed stop arrays the loop reads: rgba per stop, 8 positions 4-per-vec4, working-space rgb. */
+export const STOP_COLORS_SCHEMA = d.arrayOf(d.vec4f, MAX_COLOR_STOPS)
+export const STOP_POSITIONS_SCHEMA = d.arrayOf(d.vec4f, MAX_COLOR_STOPS / 4)
+export const STOP_CONVERTED_SCHEMA = d.arrayOf(d.vec3f, MAX_COLOR_STOPS)
+export const stopColorsAccess = tgpu.accessor(STOP_COLORS_SCHEMA).$name('stopColors')
+export const stopPositionsAccess = tgpu.accessor(STOP_POSITIONS_SCHEMA).$name('stopPositions')
+export const stopConvertedAccess = tgpu.accessor(STOP_CONVERTED_SCHEMA).$name('stopConverted')
 
 /** Same loop with a pluggable in-space step (the hue-aware cylindrical variants below). */
 function makeGradientStopsInSpace(step: InSpaceStep) {
-    return tgpu.fn(
-        [d.f32, d.arrayOf(d.vec4f, MAX_COLOR_STOPS), d.arrayOf(d.vec4f, MAX_COLOR_STOPS / 4), d.arrayOf(d.vec3f, MAX_COLOR_STOPS), d.f32],
-        MixStep,
-    )((t, colors, positions, converted, stopCount) => {
+    return tgpu.fn([d.f32, d.f32], MixStep)((t, stopCount) => {
         'use gpu'
         const clampedT = std.clamp(t, 0.0, 1.0)
         const n = d.i32(stopCount)
-        const c0 = converted[0]
+        const c0 = stopConvertedAccess.$[0]
         let conv = d.vec3f(c0.x, c0.y, c0.z)
-        let alpha = colors[0].w
+        let alpha = stopColorsAccess.$[0].w
         for (let i = 1; i < n; i++) {
-            const va = positions[(i - 1) >> 2]
-            const vb = positions[i >> 2]
+            const va = stopPositionsAccess.$[(i - 1) >> 2]
+            const vb = stopPositionsAccess.$[i >> 2]
             const posA = va[(i - 1) & 3]
             const posB = vb[i & 3]
             // Segments before/after the active one clamp to 0/1 so the running color passes through
             // exactly; only the active segment interpolates (per-segment linstep).
             const seg = std.clamp((clampedT - posA) / std.max(posB - posA, 1e-6), 0.0, 1.0)
-            const res = step(conv, alpha, converted[i], colors[i].w, seg)
+            const res = step(conv, alpha, stopConvertedAccess.$[i], stopColorsAccess.$[i].w, seg)
             conv = d.vec3f(res.conv.x, res.conv.y, res.conv.z)
             alpha = res.alpha
         }
         return MixStep({conv, alpha})
     })
 }
+
+/**
+ * Working-space multi-stop accumulation at scalar `t` (runtime loop, bound by `stopCount`). See
+ * the section note. `stopConverted` holds each stop's color ALREADY in the working space (mode 0 =
+ * raw P3); `stopColors[i].w` is the alpha; `stopPositions` packs the 8 stop positions 4-per-vec4.
+ * Returns the accumulated working-space color + alpha (`MixStep`) — the builder does the closing
+ * back-conversion. Its three arrays are accessors: call it through {@link stopArrays}.
+ */
+export const gradientStopsInSpace = makeGradientStopsInSpace(mixPreconvertedInSpace).$name('gradientStopsInSpace')
 
 /**
  * {@link gradientStopsInSpace} per compile-time colorSpace mode: the cylindrical modes (OKLCh,
@@ -374,6 +361,18 @@ export interface ColorStopRuntimeUniforms {
 }
 
 /**
+ * The stops loop's three array accessors bound to a layer's packed stop uniforms, for
+ * `callModuleScoped` on {@link gradientStopsInSpace} or any fn that calls it.
+ */
+export function stopArrays(uniforms: Pick<ColorStopRuntimeUniforms, 'colorsArray' | 'positionsArray' | 'convertedColorsArray'>) {
+    return [
+        [stopColorsAccess, uniforms.colorsArray, STOP_COLORS_SCHEMA],
+        [stopPositionsAccess, uniforms.positionsArray, STOP_POSITIONS_SCHEMA],
+        [stopConvertedAccess, uniforms.convertedColorsArray, STOP_CONVERTED_SCHEMA],
+    ] as const
+}
+
+/**
  * Composition-time multi-stop color for a gradient parameter `t` (0–1). Runs the working-space
  * accumulation loop over the packed stop uniforms, then back-converts to P3-linear at the
  * compile-time `colorSpaceMode`, returning `vec4(rgb, alpha)`. The caller gates this behind
@@ -383,13 +382,7 @@ export interface ColorStopRuntimeUniforms {
 export function mixColorStopsRuntime(t: Expr, uniforms: ColorStopRuntimeUniforms, colorSpaceMode: number): Expr {
     // Hoisted: `.conv` and `.alpha` are both read — without the local the stop loop runs twice.
     const stopsFn = gradientStopsInSpaceVariants[colorSpaceMode as keyof typeof gradientStopsInSpaceVariants] ?? gradientStopsInSpace
-    const acc = asLocal(call(stopsFn, 'gradientStopsInSpace', [
-        t,
-        uniforms.colorsArray,
-        uniforms.positionsArray,
-        uniforms.convertedColorsArray,
-        uniforms.stopCount,
-    ]), 'stopMix')
+    const acc = asLocal(callModuleScoped(stopsFn, 'gradientStopsInSpace', stopArrays(uniforms), [t, uniforms.stopCount]), 'stopMix')
     const rgb = backConvertToP3(acc.member('conv'), colorSpaceMode)
     return vec4(rgb, acc.member('alpha'))
 }

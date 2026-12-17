@@ -271,12 +271,21 @@ describe('LinearGradient (e) CPU golden — multi-stop accumulation', () => {
     converted[0] = d.vec3f(1, 0, 0)
     converted[1] = d.vec3f(0, 1, 0)
     converted[2] = d.vec3f(0, 0, 1)
+    // The GPU loop reads these arrays in place through accessors, which only exist on the GPU, so
+    // the CPU golden runs the same per-segment math through the build-time chain (`mixColorStops`,
+    // linear mode: no back-conversion). The GPU loop itself is checked for the same step below.
+    const stopsAt: colorStops.StopAccessors = {
+        convAt: (i) => converted[i]!,
+        alphaAt: (i) => colors[i]!.w,
+        positionAt: (i) => positions[i >> 2]![i & 3]!,
+    }
+    const run = (t: number) => {
+        const v = colorStops.mixColorStops(3, 0, t, stopsAt)!
+        return {conv: {x: v.x, y: v.y, z: v.z}, alpha: v.w}
+    }
 
     it('accumulates in-space with per-segment linstep', () => {
-        const out = gradientStopsInSpace(0.25, colors as never, positions as never, converted as never, 3) as unknown as {
-            conv: {x: number; y: number; z: number}
-            alpha: number
-        }
+        const out = run(0.25)
         // seg(0→0.5) at t=0.25 = 0.5 → lerp(red, green, 0.5) = (0.5, 0.5, 0); seg(0.5→1) clamps to 0.
         expect(out.conv.x).toBeCloseTo(0.5, 5)
         expect(out.conv.y).toBeCloseTo(0.5, 5)
@@ -285,10 +294,7 @@ describe('LinearGradient (e) CPU golden — multi-stop accumulation', () => {
     })
 
     it('at t=1 the running color reaches the last stop', () => {
-        const out = gradientStopsInSpace(1, colors as never, positions as never, converted as never, 3) as unknown as {
-            conv: {x: number; y: number; z: number}
-            alpha: number
-        }
+        const out = run(1)
         expect(out.conv.x).toBeCloseTo(0, 5)
         expect(out.conv.y).toBeCloseTo(0, 5)
         expect(out.conv.z).toBeCloseTo(1, 5)

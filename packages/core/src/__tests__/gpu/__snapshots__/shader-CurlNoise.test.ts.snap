@@ -138,7 +138,48 @@ struct final_Input {
 `;
 
 exports[`CurlNoise (b) multi-stop path > emits the working-space stop accumulation when >1 stops are active > final-pass-multi-stop 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+"struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  colorA: vec4f,
+  colorB: vec4f,
+  colorsArray: array<vec4f, 8>,
+  positionsArray: array<vec4f, 2>,
+  convertedColorsArray: array<vec3f, 8>,
+  stopCount: f32,
+  colorSpace: f32,
+  scale: f32,
+  contrast: f32,
+  balance: f32,
+  seed: f32,
+  speed: f32,
+  _opacity: f32,
+  _animTime: f32,
+}
+
+struct struct_2 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_cn: struct_1,
+  _sys: struct_2,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
   return (((a * wA) + (b * wB)) / sw);
 }
 
@@ -155,21 +196,21 @@ fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, 
   return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
 }
 
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
   let clampedT = clamp(t, 0f, 1f);
   let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
+  let c0 = (&uniforms.n_cn.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_cn.colorsArray[0i].w;
   for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
+    let va = (&uniforms.n_cn.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_cn.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
     let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_cn.convertedColorsArray[i], uniforms.n_cn.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
   }
   return MixStep(conv, alpha);
 }
@@ -234,47 +275,6 @@ fn aspectScaledDomain(uv: vec2f, viewport: vec2f, scale: f32, seed: f32) -> vec2
   return ((aspectUV * exp(scale)) + seed);
 }
 
-struct padded {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct struct_1 {
-  colorA: vec4f,
-  colorB: vec4f,
-  colorsArray: array<vec4f, 8>,
-  positionsArray: array<vec4f, 2>,
-  convertedColorsArray: array<vec3f, 8>,
-  stopCount: f32,
-  colorSpace: f32,
-  scale: f32,
-  contrast: f32,
-  balance: f32,
-  seed: f32,
-  speed: f32,
-  _opacity: f32,
-  _animTime: f32,
-}
-
-struct struct_2 {
-  time: f32,
-  viewportSize: vec2f,
-  logicalViewportSize: vec2f,
-  aspect: f32,
-  pointer: vec2f,
-  pointerActive: f32,
-}
-
-struct combined {
-  n_root: padded,
-  n_cn: struct_1,
-  _sys: struct_2,
-}
-
-@group(0) @binding(0) var<uniform> uniforms: combined;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -292,7 +292,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let stopMix_0 = gradientStopsInSpace(noiseToneKColor(curlMagnitude(aspectScaledDomain(uv, uniforms._sys.viewportSize, uniforms.n_cn.scale, uniforms.n_cn.seed), (uniforms.n_cn._animTime * 0.2)), uniforms.n_cn.contrast, uniforms.n_cn.balance), uniforms.n_cn.colorsArray, uniforms.n_cn.positionsArray, uniforms.n_cn.convertedColorsArray, uniforms.n_cn.stopCount);
+  let stopMix_0 = gradientStopsInSpace(noiseToneKColor(curlMagnitude(aspectScaledDomain(uv, uniforms._sys.viewportSize, uniforms.n_cn.scale, uniforms.n_cn.seed), (uniforms.n_cn._animTime * 0.2)), uniforms.n_cn.contrast, uniforms.n_cn.balance), uniforms.n_cn.stopCount);
   var composed_1 = vec4f(stopMix_0.conv, stopMix_0.alpha);
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"

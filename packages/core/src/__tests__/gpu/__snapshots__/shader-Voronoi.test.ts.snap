@@ -240,21 +240,21 @@ fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, 
   return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
 }
 
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
   let clampedT = clamp(t, 0f, 1f);
   let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
+  let c0 = (&uniforms.n_vo.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_vo.colorsArray[0i].w;
   for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
+    let va = (&uniforms.n_vo.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_vo.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
     let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_vo.convertedColorsArray[i], uniforms.n_vo.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
   }
   return MixStep(conv, alpha);
 }
@@ -289,7 +289,7 @@ struct final_Input {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let field_3 = voronoiNearest2Len((aspectPlane(uv, uniforms._sys.viewportSize) * uniforms.n_vo.scale), uniforms.n_vo._animTime, uniforms.n_vo.seed);
   let field_2 = cellFill(field_3, uniforms.n_vo.edgeIntensity);
-  let stopMix_1 = gradientStopsInSpace(field_2, uniforms.n_vo.colorsArray, uniforms.n_vo.positionsArray, uniforms.n_vo.convertedColorsArray, uniforms.n_vo.stopCount);
+  let stopMix_1 = gradientStopsInSpace(field_2, uniforms.n_vo.stopCount);
   let base_0 = vec4f(stopMix_1.conv, stopMix_1.alpha);
   var composed_4 = vec4f(mix(uniforms.n_vo.colorBorder.rgb, base_0.rgb, cellBorders(field_3, uniforms.n_vo.edgeSoftness, uniforms.n_vo.scale)), base_0.a);
   return vec4f(linearToSrgb(tone_linear(composed_4.rgb)), composed_4.a);

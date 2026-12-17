@@ -425,11 +425,15 @@ export const spiralScatter = tgpu.fn([d.f32, d.f32, d.f32, d.f32, d.f32, d.f32],
  * and writes them through an extraFields array. Per pixel this removes 8 × (4 hashes + 4 trig +
  * sqrt) of pixel-invariant work; the blend itself is unchanged, and the per-point unit value
  * `ti` is the same golden-ratio sequence as before (its seed hash is hoisted out of the loop —
- * it never depended on i).
+ * it never depended on i). The anchors are read in place through {@link scatterAnchorsAccess}
+ * rather than taken as an array parameter, which the driver would copy per pixel.
  */
+export const SCATTER_ANCHORS_SCHEMA = d.arrayOf(d.vec4f, SCATTER_MAX / 2)
+/** The packed anchors {@link scatterFieldAnchored} reads in place (bind with `callModuleScoped`). */
+export const scatterAnchorsAccess = tgpu.accessor(SCATTER_ANCHORS_SCHEMA).$name('scatterAnchors')
 export const scatterFieldAnchored = tgpu.fn(
-    [d.vec2f, d.f32, d.f32, d.arrayOf(d.vec4f, SCATTER_MAX / 2), d.f32], d.f32)(
-    (q, count, seed, anchors, power) => {
+    [d.vec2f, d.f32, d.f32, d.f32], d.f32)(
+    (q, count, seed, power) => {
         'use gpu'
         let num = d.f32(0)
         let den = d.f32(0)
@@ -437,7 +441,7 @@ export const scatterFieldAnchored = tgpu.fn(
         for (let i = 0; i < SCATTER_MAX; i++) {
             const fi = d.f32(i)
             const active = std.select(d.f32(0), d.f32(1), fi < count - 0.5)
-            const pair = anchors[i / 2]
+            const pair = scatterAnchorsAccess.$[i / 2]
             const anchor = std.select(pair.xy, pair.zw, (i & 1) === 1)
             const dist = std.max(std.length(q.sub(anchor)), 0.01)
             const w = active / std.pow(dist, power)

@@ -10,9 +10,13 @@ import {
     mixColorStops,
     colorStopsPropConfig,
     gradientStopsInSpaceVariants,
+    stopColorsAccess,
+    stopPositionsAccess,
+    stopConvertedAccess,
     type ColorStop,
     type ToRGBA,
 } from '@coreroot/gpu/kit/colorStops'
+import {mixPreconvertedInSpaceVariants} from '@coreroot/gpu/kit/colorMixing'
 
 /**
  * B6 kit colorStops gate. CPU golden values for the sort/pack/resolve logic; resolve gate for
@@ -162,12 +166,22 @@ describe('colorStops — cylindrical modes chain the hue-aware step', () => {
     it('OKLCh stops loop interpolates hue along the shortest arc', () => {
         const hA = converted[0].z, hB = converted[1].z
         expect(Math.abs(hB - hA)).toBeGreaterThan(Math.PI) // the endpoints really straddle the seam
-        const out = gradientStopsInSpaceVariants[1](0.5, colors as never, positions as never, converted as never, 2) as unknown as {
+        // The OKLCh loop chains this hue-aware step for each segment (checked in its WGSL below);
+        // the loop's arrays are GPU-only accessors, so the step is what runs on the CPU.
+        const out = mixPreconvertedInSpaceVariants[1](converted[0]!, colors[0]!.w, converted[1]!, colors[1]!.w, 0.5) as unknown as {
             conv: {x: number; y: number; z: number}
         }
         const deg = (((out.conv.z * 180) / Math.PI) % 360 + 360) % 360
         expect(deg).toBeGreaterThan(150)
         expect(deg).toBeLessThan(190)
+    })
+    it('the OKLCh loop reads the stop arrays in place and chains the hue-aware step', () => {
+        const wgsl = tgpu.resolve([gradientStopsInSpaceVariants[1]
+            .with(stopColorsAccess, colors as never)
+            .with(stopPositionsAccess, positions as never)
+            .with(stopConvertedAccess, converted as never)], {names: 'strict'})
+        expect(wgsl).toMatch(/fn gradientStopsInSpaceOklch\(t: f32, stopCount: f32\) -> MixStep/)
+        expect(wgsl).toMatch(/mixPreconvertedInSpaceOklch\(/)
     })
     it('linear/OKLAB modes keep the plain loop', () => {
         expect(gradientStopsInSpaceVariants[0]).toBe(gradientStopsInSpaceVariants[2])

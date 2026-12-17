@@ -87,14 +87,22 @@ export interface EmitContext {
 export class Expr {
     /** @internal */
     readonly _emit: (ctx: EmitContext) => string
+    /**
+     * @internal Set when the expression names a module-scope resource (a field of the uniform
+     * buffer) rather than computing a value: a function can then read it in place instead of
+     * taking it as a by-value parameter (see `moduleScoped` in the composer).
+     */
+    readonly _ref?: ModuleRef
 
-    constructor(emit: (ctx: EmitContext) => string) {
+    constructor(emit: (ctx: EmitContext) => string, ref?: ModuleRef) {
         this._emit = emit
+        if (ref) this._ref = ref
     }
 
     /** `expr.<prop>` — member/swizzle access (`.rgb`, `.a`, `.xyz`, `.x`, or a struct field). */
     member(prop: string): Expr {
-        return new Expr((ctx) => `${wrap(this._emit(ctx))}.${prop}`)
+        const ref = this._ref ? {wgsl: `${this._ref.wgsl}.${prop}`, uses: this._ref.uses} : undefined
+        return new Expr((ctx) => `${wrap(this._emit(ctx))}.${prop}`, ref)
     }
 
     /** `expr * other` — scalar/vector multiply (WGSL infix; both operands parenthesised). */
@@ -106,6 +114,15 @@ export class Expr {
     add(other: Expr | number): Expr {
         return new Expr((ctx) => `(${this._emit(ctx)} + ${emitOperand(other, ctx)})`)
     }
+}
+
+/**
+ * A module-scope resource an `Expr` names: its raw WGSL text (`uni.$.uniforms.n_3.colorsArray`)
+ * and the externals that text refers to (`{uni: <uniform layout>}`).
+ */
+export interface ModuleRef {
+    readonly wgsl: string
+    readonly uses: Readonly<Record<string, unknown>>
 }
 
 /** True when a value is a KitExpr. */

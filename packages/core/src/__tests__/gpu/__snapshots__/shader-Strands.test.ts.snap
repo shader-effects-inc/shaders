@@ -45,93 +45,6 @@ fn ribbonPathFrame(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, pinFlag
   return vec4f(progress, perpDist, pinch, edgeFade);
 }
 
-fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
-  return (((a * wA) + (b * wB)) / sw);
-}
-
-struct MixStep {
-  conv: vec3f,
-  alpha: f32,
-}
-
-fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
-  let weightA = (alphaA * (1f - t));
-  let weightB = (alphaB * t);
-  let totalWeight = (weightA + weightB);
-  let safeWeight = max(totalWeight, 1e-3f);
-  return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
-}
-
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
-  let clampedT = clamp(t, 0f, 1f);
-  let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
-  for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
-    let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
-  }
-  return MixStep(conv, alpha);
-}
-
-fn ribbonsField(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, packed1: vec4f, packed2: vec4f, packed3: vec4f, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>) -> vec4f {
-  let amplitude = packed1.x;
-  let frequency = packed1.y;
-  let lineCount = packed1.z;
-  let lineWidth = packed1.w;
-  let softnessP = packed2.x;
-  let spread = packed2.y;
-  let colorScale = packed2.z;
-  let colorVariance = packed2.w;
-  let waveT = packed3.y;
-  let colorT = packed3.z;
-  let stopCount = packed3.w;
-  let frame = ribbonPathFrame(uv, viewport, start, end, packed3.x);
-  let progress = frame.x;
-  let perpDist = frame.y;
-  let pinch = frame.z;
-  let edgeFade = frame.w;
-  let thickness = (lineWidth * 0.07f);
-  let softness = ((softnessP * 0.08f) + 8e-4f);
-  let denom = max((lineCount - 1f), 1f);
-  var accumColor = vec3f();
-  var accumWeight = 0f;
-  let waveBase = ((progress * 6.283185307179586f) * frequency);
-  let shimmerBase = ((progress * 8f) + (waveT * 2f));
-  let colorBase = ((progress * colorScale) + colorT);
-  let n = i32(round(lineCount));
-  for (var idx = 0; (idx < n); idx++) {
-    let fi = f32(idx);
-    let norm = (fi / denom);
-    let phase = (fi * 0.9f);
-    let strandT = (waveT * ((norm * 0.6f) + 0.7f));
-    let wave = (sin(((waveBase + strandT) + phase)) + (sin((((waveBase * 2.1f) - (strandT * 0.7f)) + phase)) * 0.5f));
-    let displacement = ((wave * amplitude) * 0.06f);
-    let baseline = ((norm - 0.5f) * spread);
-    let centre = ((baseline + displacement) * pinch);
-    let dd = abs((perpDist - centre));
-    let line = (1f - smoothstep(thickness, (thickness + softness), dd));
-    let shimmer = ((sin((shimmerBase + fi)) * 0.15f) + 0.85f);
-    let cc = (colorBase + (norm * colorVariance));
-    let colorCoord = (1f - abs(((fract((cc * 0.5f)) * 2f) - 1f)));
-    var stepRes = gradientStopsInSpace(colorCoord, colors, positions, converted, stopCount);
-    let strandColor = (&stepRes.conv);
-    let weight = (line * shimmer);
-    accumColor = (accumColor + ((*strandColor) * weight));
-    accumWeight = (accumWeight + weight);
-  }
-  let workingColor = (accumColor / max(accumWeight, 1e-4f));
-  let alpha = clamp((accumWeight * edgeFade), 0f, 1f);
-  return vec4f(workingColor, alpha);
-}
-
 struct padded {
   _opacity: f32,
   _pad0: f32,
@@ -180,6 +93,93 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+  return (((a * wA) + (b * wB)) / sw);
+}
+
+struct MixStep {
+  conv: vec3f,
+  alpha: f32,
+}
+
+fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
+  let weightA = (alphaA * (1f - t));
+  let weightB = (alphaB * t);
+  let totalWeight = (weightA + weightB);
+  let safeWeight = max(totalWeight, 1e-3f);
+  return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
+}
+
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
+  let clampedT = clamp(t, 0f, 1f);
+  let n = i32(stopCount);
+  let c0 = (&uniforms.n_sd.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_sd.colorsArray[0i].w;
+  for (var i = 1; (i < n); i++) {
+    let va = (&uniforms.n_sd.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_sd.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
+    let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_sd.convertedColorsArray[i], uniforms.n_sd.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
+  }
+  return MixStep(conv, alpha);
+}
+
+fn ribbonsField(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, packed1: vec4f, packed2: vec4f, packed3: vec4f) -> vec4f {
+  let amplitude = packed1.x;
+  let frequency = packed1.y;
+  let lineCount = packed1.z;
+  let lineWidth = packed1.w;
+  let softnessP = packed2.x;
+  let spread = packed2.y;
+  let colorScale = packed2.z;
+  let colorVariance = packed2.w;
+  let waveT = packed3.y;
+  let colorT = packed3.z;
+  let stopCount = packed3.w;
+  let frame = ribbonPathFrame(uv, viewport, start, end, packed3.x);
+  let progress = frame.x;
+  let perpDist = frame.y;
+  let pinch = frame.z;
+  let edgeFade = frame.w;
+  let thickness = (lineWidth * 0.07f);
+  let softness = ((softnessP * 0.08f) + 8e-4f);
+  let denom = max((lineCount - 1f), 1f);
+  var accumColor = vec3f();
+  var accumWeight = 0f;
+  let waveBase = ((progress * 6.283185307179586f) * frequency);
+  let shimmerBase = ((progress * 8f) + (waveT * 2f));
+  let colorBase = ((progress * colorScale) + colorT);
+  let n = i32(round(lineCount));
+  for (var idx = 0; (idx < n); idx++) {
+    let fi = f32(idx);
+    let norm = (fi / denom);
+    let phase = (fi * 0.9f);
+    let strandT = (waveT * ((norm * 0.6f) + 0.7f));
+    let wave = (sin(((waveBase + strandT) + phase)) + (sin((((waveBase * 2.1f) - (strandT * 0.7f)) + phase)) * 0.5f));
+    let displacement = ((wave * amplitude) * 0.06f);
+    let baseline = ((norm - 0.5f) * spread);
+    let centre = ((baseline + displacement) * pinch);
+    let dd = abs((perpDist - centre));
+    let line = (1f - smoothstep(thickness, (thickness + softness), dd));
+    let shimmer = ((sin((shimmerBase + fi)) * 0.15f) + 0.85f);
+    let cc = (colorBase + (norm * colorVariance));
+    let colorCoord = (1f - abs(((fract((cc * 0.5f)) * 2f) - 1f)));
+    var stepRes = gradientStopsInSpace(colorCoord, stopCount);
+    let strandColor = (&stepRes.conv);
+    let weight = (line * shimmer);
+    accumColor = (accumColor + ((*strandColor) * weight));
+    accumWeight = (accumWeight + weight);
+  }
+  let workingColor = (accumColor / max(accumWeight, 1e-4f));
+  let alpha = clamp((accumWeight * edgeFade), 0f, 1f);
+  return vec4f(workingColor, alpha);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -197,7 +197,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(toneLift(sRGBToP3(oklabToRgb((ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount), uniforms.n_sd.colorsArray, uniforms.n_sd.positionsArray, uniforms.n_sd.convertedColorsArray)).rgb))), (ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount), uniforms.n_sd.colorsArray, uniforms.n_sd.positionsArray, uniforms.n_sd.convertedColorsArray)).a);
+  var composed_0 = vec4f(toneLift(sRGBToP3(oklabToRgb((ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount))).rgb))), (ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount))).a);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

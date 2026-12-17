@@ -259,7 +259,7 @@ struct MixStep {
   alpha: f32,
 }
 
-fn mixInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
+fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
   let weightA = (alphaA * (1f - t));
   let weightB = (alphaB * t);
   let totalWeight = (weightA + weightB);
@@ -502,20 +502,20 @@ struct final_Input {
   let dens5_77 = ((smoothstep(0.0, 0.5, ((fbm5_78 + macro_37) - cav_38)) * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337))) * (0.65 + ((1.0 - clamp((abs(fine5_84) * 1.6), 0.0, 1.0)) * 0.7)));
   let dust5_85 = ((smoothstep(0.45, 0.75, mid5_83) * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337))) * uniforms.n_n.dust);
   let transmit5_5 = (transmit4_6 * exp((-((vec3f((dens5_77 * aGain_39)) + (vec3f(1.5, 1.0, 0.55) * (dust5_85 * (aGain_39 * 2.2))))))));
-  let cB0AB_88 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens0_11));
+  let cB0AB_88 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens0_11));
   let cB0_87 = mixPreconvertedColors(cB0AB_88.conv, uniforms.n_n.convCore, cB0AB_88.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens0_11));
   let coreRgb_89 = uniforms.n_n.coreColor.rgb;
   let veilRgb_90 = uniforms.n_n.veilColor.rgb;
   let eGain_91 = ((0.3 + (rayLen_25 * 0.9)) * 1.0);
-  let cB1AB_93 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens1_41));
+  let cB1AB_93 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens1_41));
   let cB1_92 = mixPreconvertedColors(cB1AB_93.conv, uniforms.n_n.convCore, cB1AB_93.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens1_41));
-  let cB2AB_95 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens2_50));
+  let cB2AB_95 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens2_50));
   let cB2_94 = mixPreconvertedColors(cB2AB_95.conv, uniforms.n_n.convCore, cB2AB_95.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens2_50));
-  let cB3AB_97 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens3_59));
+  let cB3AB_97 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens3_59));
   let cB3_96 = mixPreconvertedColors(cB3AB_97.conv, uniforms.n_n.convCore, cB3AB_97.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens3_59));
-  let cB4AB_99 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens4_68));
+  let cB4AB_99 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens4_68));
   let cB4_98 = mixPreconvertedColors(cB4AB_99.conv, uniforms.n_n.convCore, cB4AB_99.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens4_68));
-  let cB5AB_101 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens5_77));
+  let cB5AB_101 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens5_77));
   let cB5_100 = mixPreconvertedColors(cB5AB_101.conv, uniforms.n_n.convCore, cB5AB_101.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens5_77));
   let gasAcc_86 = ((((((vec3f(0.0, 0.0, 0.0) + (((((cB0_87.rgb * (dens0_11 * 0.9625)) + (coreRgb_89 * (pow(dens0_11, 3.0) * (uniforms.n_n.glow * 1.155)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm0_12) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333333)))) * 0.9625))) * vec3f(1.0)) * vec3f(eGain_91))) + (((((cB1_92.rgb * (dens1_41 * 0.8875)) + (coreRgb_89 * (pow(dens1_41, 3.0) * (uniforms.n_n.glow * 1.065)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm1_42) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.25)))) * 0.8875))) * transmit0_10) * vec3f(eGain_91))) + (((((cB2_94.rgb * (dens2_50 * 0.8125)) + (coreRgb_89 * (pow(dens2_50, 3.0) * (uniforms.n_n.glow * 0.975)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm2_51) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.4166666666666667)))) * 0.8125))) * transmit1_9) * vec3f(eGain_91))) + (((((cB3_96.rgb * (dens3_59 * 0.7375)) + (coreRgb_89 * (pow(dens3_59, 3.0) * (uniforms.n_n.glow * 0.885)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm3_60) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.41666666666666663)))) * 0.7375))) * transmit2_8) * vec3f(eGain_91))) + (((((cB4_98.rgb * (dens4_68 * 0.6625)) + (coreRgb_89 * (pow(dens4_68, 3.0) * (uniforms.n_n.glow * 0.7949999999999999)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm4_69) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.25)))) * 0.6625))) * transmit3_7) * vec3f(eGain_91))) + (((((cB5_100.rgb * (dens5_77 * 0.5875)) + (coreRgb_89 * (pow(dens5_77, 3.0) * (uniforms.n_n.glow * 0.705)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm5_78) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337)))) * 0.5875))) * transmit4_6) * vec3f(eGain_91)));
   let farZ_104 = (rayEntry_24 + (rayLen_25 * 1.1));
@@ -815,7 +815,7 @@ struct MixStep {
   alpha: f32,
 }
 
-fn mixInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
+fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
   let weightA = (alphaA * (1f - t));
   let weightB = (alphaB * t);
   let totalWeight = (weightA + weightB);
@@ -1058,20 +1058,20 @@ struct final_Input {
   let dens5_77 = ((smoothstep(0.0, 0.5, ((fbm5_78 + macro_37) - cav_38)) * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337))) * (0.65 + ((1.0 - clamp((abs(fine5_84) * 1.6), 0.0, 1.0)) * 0.7)));
   let dust5_85 = ((smoothstep(0.45, 0.75, mid5_83) * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337))) * uniforms.n_n.dust);
   let transmit5_5 = (transmit4_6 * exp((-((vec3f((dens5_77 * aGain_39)) + (vec3f(1.5, 1.0, 0.55) * (dust5_85 * (aGain_39 * 2.2))))))));
-  let cB0AB_88 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens0_11));
+  let cB0AB_88 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens0_11));
   let cB0_87 = mixPreconvertedColors(cB0AB_88.conv, uniforms.n_n.convCore, cB0AB_88.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens0_11));
   let coreRgb_89 = uniforms.n_n.coreColor.rgb;
   let veilRgb_90 = uniforms.n_n.veilColor.rgb;
   let eGain_91 = ((0.3 + (rayLen_25 * 0.9)) * 1.0);
-  let cB1AB_93 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens1_41));
+  let cB1AB_93 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens1_41));
   let cB1_92 = mixPreconvertedColors(cB1AB_93.conv, uniforms.n_n.convCore, cB1AB_93.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens1_41));
-  let cB2AB_95 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens2_50));
+  let cB2AB_95 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens2_50));
   let cB2_94 = mixPreconvertedColors(cB2AB_95.conv, uniforms.n_n.convCore, cB2AB_95.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens2_50));
-  let cB3AB_97 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens3_59));
+  let cB3AB_97 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens3_59));
   let cB3_96 = mixPreconvertedColors(cB3AB_97.conv, uniforms.n_n.convCore, cB3AB_97.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens3_59));
-  let cB4AB_99 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens4_68));
+  let cB4AB_99 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens4_68));
   let cB4_98 = mixPreconvertedColors(cB4AB_99.conv, uniforms.n_n.convCore, cB4AB_99.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens4_68));
-  let cB5AB_101 = mixInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens5_77));
+  let cB5AB_101 = mixPreconvertedInSpace(uniforms.n_n.convVeil, uniforms.n_n.veilColor.a, uniforms.n_n.convGas, uniforms.n_n.gasColor.a, smoothstep(0.05, 0.75, dens5_77));
   let cB5_100 = mixPreconvertedColors(cB5AB_101.conv, uniforms.n_n.convCore, cB5AB_101.alpha, uniforms.n_n.coreColor.a, smoothstep(0.68, 1.0, dens5_77));
   let gasAcc_86 = ((((((vec3f(0.0, 0.0, 0.0) + (((((cB0_87.rgb * (dens0_11 * 0.9625)) + (coreRgb_89 * (pow(dens0_11, 3.0) * (uniforms.n_n.glow * 1.155)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm0_12) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333333)))) * 0.9625))) * vec3f(1.0)) * vec3f(eGain_91))) + (((((cB1_92.rgb * (dens1_41 * 0.8875)) + (coreRgb_89 * (pow(dens1_41, 3.0) * (uniforms.n_n.glow * 1.065)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm1_42) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.25)))) * 0.8875))) * transmit0_10) * vec3f(eGain_91))) + (((((cB2_94.rgb * (dens2_50 * 0.8125)) + (coreRgb_89 * (pow(dens2_50, 3.0) * (uniforms.n_n.glow * 0.975)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm2_51) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.4166666666666667)))) * 0.8125))) * transmit1_9) * vec3f(eGain_91))) + (((((cB3_96.rgb * (dens3_59 * 0.7375)) + (coreRgb_89 * (pow(dens3_59, 3.0) * (uniforms.n_n.glow * 0.885)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm3_60) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.41666666666666663)))) * 0.7375))) * transmit2_8) * vec3f(eGain_91))) + (((((cB4_98.rgb * (dens4_68 * 0.6625)) + (coreRgb_89 * (pow(dens4_68, 3.0) * (uniforms.n_n.glow * 0.7949999999999999)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm4_69) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.25)))) * 0.6625))) * transmit3_7) * vec3f(eGain_91))) + (((((cB5_100.rgb * (dens5_77 * 0.5875)) + (coreRgb_89 * (pow(dens5_77, 3.0) * (uniforms.n_n.glow * 0.705)))) + (veilRgb_90 * ((smoothstep(-0.7, 0.3, fbm5_78) * (0.05 * smoothstep(0.0, 0.11, (rayLen_25 * 0.08333333333333337)))) * 0.5875))) * transmit4_6) * vec3f(eGain_91)));
   let farZ_104 = (rayEntry_24 + (rayLen_25 * 1.1));

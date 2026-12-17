@@ -23,6 +23,9 @@ export type {GpuUniformsMap, GpuUniformInput} from './index'
 // shader imports contract types + factories + transforms from this ONE facade; the `'use gpu'`
 // bodies themselves still import `tgpu`/`d`/`std` + kit helpers from `@coreroot/gpu/kit`.
 export {expr, floatE, call, vec4, mixExpr, arrayExpr, asLocal, ZERO, WHITE0} from './composer'
+// A fn that indexes a uniform array with a runtime index reads it in place through a
+// `tgpu.accessor` (never a by-value `d.arrayOf` parameter): bind it with `callModuleScoped`.
+export {moduleScoped, withModuleScoped, callModuleScoped, type ModuleScoped} from './composer'
 // compute-pipeline primitive. A compute shader that builds its OWN kernel pass (a blur-map fill,
 // a bright-extract pre-pass — TiltShift/ProgressiveBlur/Glow) wraps its `'use gpu'` kernel in a
 // guarded pipeline here, exactly as kit/blur does internally. Shaders that only consume a kit blur

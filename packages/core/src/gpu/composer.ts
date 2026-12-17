@@ -122,6 +122,128 @@ export function asLocal(e: Expr, hint: string): Expr {
     )
 }
 
+// ── Module-scope reads (arrays a fn indexes) ────────────────────────────────────────────
+//
+// WGSL passes arrays by value. A fn that takes `array<vec4f, 8>` as a parameter and indexes it
+// with a runtime index makes the driver build the whole array per invocation: on Apple GPUs that
+// copy spills to memory (a list-heavy custom component measured ~6x slower than with constant
+// indices) and large ones have crashed the Metal compiler. A fn that reads the array where it
+// lives, a field of the uniform buffer, pays nothing. `moduleScoped` turns an Expr into that
+// in-place resource: a raw snippet of the uniform field when the Expr names one, else (an array
+// the fragment computes) a module-scope private variable written once per pixel before the call,
+// which still saves every per-call copy.
+
+/** A resource a fn reads in place of a by-value array parameter (see `moduleScoped`). */
+export interface ModuleScoped {
+    /**
+     * What to bind: a `tgpu.accessor` fill (`fn.with(acc, value)`) or an external of a string-form
+     * fn. The same uniform field always gives the same object, so fns specialised on it are shared.
+     */
+    readonly value: object
+    /** Wraps the Expr that calls the fn, writing the private copy first when there is one. */
+    readonly around: (e: Expr) => Expr
+}
+
+const usesByLayout = new WeakMap<object, Readonly<Record<string, unknown>>>()
+/** The externals a uniform accessor's text refers to: one shared object per layout. */
+function uniformUses(layout: object): Readonly<Record<string, unknown>> {
+    let uses = usesByLayout.get(layout)
+    if (!uses) usesByLayout.set(layout, (uses = Object.freeze({uni: layout})))
+    return uses
+}
+
+/** A cache keyed by a path of objects, held weakly so a dropped renderer's entries go with it. */
+export interface WeakTrie {
+    readonly next: WeakMap<object, WeakTrie>
+    hit: boolean
+    value: unknown
+}
+
+export function weakTrie(): WeakTrie {
+    return {next: new WeakMap(), hit: false, value: undefined}
+}
+
+/** The value cached under `path` in `trie`, made by `make` the first time. */
+export function weakMemo<T>(trie: WeakTrie, path: readonly object[], make: () => T): T {
+    let node = trie
+    for (const key of path) {
+        let child = node.next.get(key)
+        if (!child) node.next.set(key, (child = weakTrie()))
+        node = child
+    }
+    if (!node.hit) {
+        node.value = make()
+        node.hit = true
+    }
+    return node.value as T
+}
+
+const snippetsByUses = new WeakMap<object, Map<string, object>>()
+let privateCopies = 0
+
+/**
+ * The module-scope resource `e` reads, for a fn to index in place. `schema` is its data type
+ * (`d.arrayOf(d.vec4f, 8)`), `hint` names the private copy when one is needed.
+ */
+export function moduleScoped(e: Expr, schema: d.AnyWgslData, hint: string): ModuleScoped {
+    const ref = e._ref
+    if (ref) {
+        let snippets = snippetsByUses.get(ref.uses)
+        if (!snippets) snippetsByUses.set(ref.uses, (snippets = new Map()))
+        // A uniform field has one type, so its path alone keys the snippet.
+        let value = snippets.get(ref.wgsl)
+        if (!value) {
+            value = tgpu['~unstable'].rawCodeSnippet(ref.wgsl, schema, 'uniform', false).$uses({...ref.uses})
+            snippets.set(ref.wgsl, value)
+        }
+        return {value, around: (call) => call}
+    }
+    const copy = tgpu.privateVar(schema).$name(hint)
+    const id = privateCopies++
+    return {
+        value: copy,
+        around: (call) => new Expr((ctx) => {
+            ctx.memo(`moduleScoped:${id}`, () => {
+                const source = e._emit(ctx)
+                const name = ctx.external(copy, hint)
+                ctx.statement(`${name} = ${source};`)
+                return name
+            })
+            return call._emit(ctx)
+        }),
+    }
+}
+
+interface WithAccessor<T> {
+    with(accessor: never, value: never): T
+}
+
+const specialisations = weakTrie()
+
+/**
+ * `fn` with each `tgpu.accessor` it reads bound to a module-scope resource. The same fn and
+ * resources give back the same specialised fn, so a layer that calls it twice links it once.
+ */
+export function withModuleScoped<T extends WithAccessor<T>>(fn: T, bindings: ReadonlyArray<readonly [accessor: object, scoped: ModuleScoped]>): T {
+    const path = [fn, ...bindings.flatMap(([accessor, scoped]) => [accessor, scoped.value])]
+    return weakMemo(specialisations, path, () => bindings.reduce<T>((f, [accessor, scoped]) => f.with(accessor as never, scoped.value as never), fn))
+}
+
+/**
+ * `call(fn, hint, args)` where `fn` reads its arrays through accessors: each `[accessor, expr,
+ * schema]` binds the accessor to where `expr` lives (see `moduleScoped`).
+ */
+export function callModuleScoped<T extends WithAccessor<T>>(
+    fn: T,
+    hint: string,
+    arrays: ReadonlyArray<readonly [accessor: object, value: Expr, schema: d.AnyWgslData]>,
+    args: Expr[],
+): Expr {
+    const scoped = arrays.map(([accessor, value, schema]) => [accessor, moduleScoped(value, schema, `${hint}_copy`)] as const)
+    const result = call(withModuleScoped(fn, scoped), hint, args)
+    return scoped.reduce((e, [, s]) => s.around(e), result)
+}
+
 /** Transparent-black `vec4f(0.0, 0.0, 0.0, 0.0)`. */
 export const ZERO = expr('vec4f(0.0, 0.0, 0.0, 0.0)')
 /** `vec4f(1.0, 1.0, 1.0, 0.0)` — the first-child blend base. */
@@ -465,12 +587,15 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     if (uniformLayout) uniformLayout.$idx(BIND_GROUPS.uniforms)
     layouts.uniform = uniformLayout
 
-    // Emit a fully-formed uniform accessor string, registering the `uni` layout external.
+    // Emit a fully-formed uniform accessor string, registering the `uni` layout external. The
+    // Expr also carries the path as a module-scope reference, so a fn can read the field in place
+    // (`moduleScoped`) instead of taking an array of it by value.
+    const uniUses = uniformLayout ? uniformUses(uniformLayout) : null
     const uniAccessorRaw = (fullPath: string): Expr =>
         new Expr((ctx) => {
             if (uniformLayout) ctx.external(uniformLayout, 'uni')
             return fullPath
-        })
+        }, uniUses ? {wgsl: fullPath, uses: uniUses} : undefined)
     // Synthetic-field accessor (`_opacity`, `_bbox_*`, `_xform_*`, `_map_*`, `_smoothed_*`) —
     // hand-built by the composer (these live under the same `n_<id>` struct as the props). Prop
     // accessors use `store.gpuAccessor`.
