@@ -1,5 +1,11 @@
 # Changelog
 
+## v5.1.1
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.0...v5.1.1)
+
+_3 commits since v5.1.0, none with a conventional type (feat, fix, docs, …). Describe the changes here before merging._
+
 ## v5.1.0
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.2...v5.1.0)
