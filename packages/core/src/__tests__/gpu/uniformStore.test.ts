@@ -193,6 +193,97 @@ describe('uniformStore — ArrayFieldHandle (colorStops shape)', () => {
     })
 })
 
+describe('uniformStore — an array assigned the values the buffer already holds', () => {
+    function arrayStore() {
+        const {root, buffer} = mockRoot()
+        const store = createUniformStore(root)
+        const {colors} = store.defineNode('grad', [
+            {name: 'colors', schema: d.arrayOf(d.vec4f, 2), initial: [1, 0, 0, 1, 0, 0, 1, 1]},
+        ]) as {colors: ArrayFieldHandle}
+        store.finalize()
+        store.takeChangedMembers()
+        buffer.patch.mockClear()
+        return {store, buffer, colors}
+    }
+
+    it('patches nothing and reports no change for an equal array (packed again from the same values)', () => {
+        const {store, buffer, colors} = arrayStore()
+        colors.array = [1, 0, 0, 1, 0, 0, 1, 1]
+        store.flush()
+        expect(buffer.patch).not.toHaveBeenCalled()
+        expect(store.takeChangedMembers().size).toBe(0)
+        // Equal as the GPU stores it: a float32 rounding apart is the same value
+        colors.array = [1, 0, 0, 1, 0, 0, 1 + 1e-12, 1]
+        store.flush()
+        expect(buffer.patch).not.toHaveBeenCalled()
+    })
+
+    it('patches a different array, then rests again on the new values', () => {
+        const {store, buffer, colors} = arrayStore()
+        colors.array = [0, 1, 0, 1, 0, 0, 1, 1]
+        expect(store.takeChangedMembers().size).toBe(1)
+        store.flush()
+        expect(buffer.patch).toHaveBeenCalledWith({n_grad: {colors: [[0, 1, 0, 1], [0, 0, 1, 1]]}})
+        buffer.patch.mockClear()
+        colors.array = [0, 1, 0, 1, 0, 0, 1, 1]
+        store.flush()
+        expect(buffer.patch).not.toHaveBeenCalled()
+        // Back to the first values: a change again
+        colors.array = [1, 0, 0, 1, 0, 0, 1, 1]
+        store.flush()
+        expect(buffer.patch).toHaveBeenCalledTimes(1)
+    })
+
+    it('still flushes the same reference re-assigned (changed in place)', () => {
+        const {store, buffer, colors} = arrayStore()
+        const arr = colors.array
+        arr[0] = 0.25
+        colors.array = arr
+        store.flush()
+        expect(buffer.patch).toHaveBeenCalledWith({n_grad: {colors: [[0.25, 0, 0, 1], [0, 0, 1, 1]]}})
+    })
+
+    it('compares with what the buffer holds, not with a mirror changed in place', () => {
+        const {store, buffer, colors} = arrayStore()
+        // Changed in place and never re-assigned: the buffer still holds the first values
+        colors.array[0] = 0.25
+        // A copy of the changed mirror is news to the buffer
+        colors.array = colors.array.slice()
+        store.flush()
+        expect(buffer.patch).toHaveBeenCalledWith({n_grad: {colors: [[0.25, 0, 0, 1], [0, 0, 1, 1]]}})
+    })
+
+    it('follows single-element writes: the buffer holds them once flushed', () => {
+        const {store, buffer, colors} = arrayStore()
+        colors.setElement(4, 0.5)
+        store.flush()
+        buffer.patch.mockClear()
+        // The old values are now a change…
+        colors.array = [1, 0, 0, 1, 0, 0, 1, 1]
+        store.flush()
+        expect(buffer.patch).toHaveBeenCalledTimes(1)
+        buffer.patch.mockClear()
+        // …and the element write's values are what an equal array must match
+        colors.setElement(4, 0.5)
+        store.flush()
+        buffer.patch.mockClear()
+        colors.array = [1, 0, 0, 1, 0.5, 0, 1, 1]
+        store.flush()
+        expect(buffer.patch).not.toHaveBeenCalled()
+    })
+
+    it('treats a shorter array, or one holding NaN, as a change', () => {
+        const {store, buffer, colors} = arrayStore()
+        colors.array = [1, 0, 0, 1]
+        expect(store.takeChangedMembers().size).toBe(1)
+        store.flush()
+        buffer.patch.mockClear()
+        colors.array = [1, 0, 0, 1, 0, 0, Number.NaN, 1]
+        colors.array = [1, 0, 0, 1, 0, 0, Number.NaN, 1]
+        expect(store.takeChangedMembers().size).toBe(1)
+    })
+})
+
 describe('uniformStore — transform integration (§5.2)', () => {
     it('applies transforms and unwraps the { node, data } pair via setFromRaw', () => {
         const {root, buffer} = mockRoot()

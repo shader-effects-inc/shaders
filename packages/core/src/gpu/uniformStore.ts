@@ -528,6 +528,11 @@ export class ArrayFieldHandle {
     readonly elementKind: FieldKind
 
     private _mirror: number[]
+    /**
+     * The values last handed to the buffer (a whole-array write or flush), or null before the
+     * first. Kept apart from the mirror, which a caller may change in place before re-assigning.
+     */
+    private _sent: number[] | null = null
     private readonly _sink: DirtySink
     private readonly _same: SameOnGpu
 
@@ -559,9 +564,27 @@ export class ArrayFieldHandle {
         return this._mirror
     }
     set array(next: number[]) {
-        // Re-assigning the SAME reference must still flush.
-        if (next !== this._mirror) this._mirror = next.slice()
+        // Re-assigning the SAME reference must still flush: it was changed in place.
+        if (next !== this._mirror) {
+            this._mirror = next.slice()
+            // Another array holding what the buffer already holds changes nothing: a list or
+            // colour stops packed again from the same values (a host re-sending a prop, a
+            // pointer-driven item while the pointer rests) patches nothing and leaves the frame
+            // unchanged, as an equal scalar write does (see FieldHandle._assign).
+            if (this._holds(next)) return
+        }
         this._sink.markArray(this, 'all')
+    }
+
+    /** Whether the buffer already holds `next`, compared as the GPU stores it. */
+    private _holds(next: number[]): boolean {
+        const sent = this._sent
+        if (!sent) return false
+        const n = this.flatLength
+        for (let i = 0; i < n; i++) {
+            if (!this._same(sent[i], next[i])) return false
+        }
+        return true
     }
 
     /** Coalesced single-element write → sparse patch. */
@@ -569,6 +592,13 @@ export class ArrayFieldHandle {
         const prev = this._mirror[index]
         this._mirror[index] = value
         if (!this._same(prev, value)) this._sink.markArray(this, index)
+    }
+
+    /** @internal a sparse flush handed these mirror values to the buffer. */
+    private _noteSent(from: number, to: number): void {
+        const sent = this._sent
+        if (!sent) return
+        for (let i = from; i < to; i++) sent[i] = this._mirror[i]
     }
 
     /** Components per element (1 for scalar element arrays). */
@@ -584,6 +614,7 @@ export class ArrayFieldHandle {
      */
     _wholeArray(): number[] | number[][] {
         const flat = this._mirror.slice(0, this.flatLength)
+        this._sent = flat.slice()
         const comps = this.componentsPerElement
         if (comps === 1) return flat
         const out: number[][] = []
@@ -592,11 +623,13 @@ export class ArrayFieldHandle {
     }
     /** @internal single-element patch payload (scalar element arrays; flat index). */
     _elementAt(index: number): number {
+        this._noteSent(index, index + 1)
         return this._mirror[index]
     }
     /** @internal element tuple at ELEMENT index (vec element arrays). */
     _elementTuple(elemIndex: number): number[] {
         const comps = this.componentsPerElement
+        this._noteSent(elemIndex * comps, (elemIndex + 1) * comps)
         return this._mirror.slice(elemIndex * comps, (elemIndex + 1) * comps)
     }
 }

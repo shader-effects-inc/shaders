@@ -5,6 +5,22 @@
  * variants, adaptive resolution) is defined in exactly ONE place.
  */
 
+// The renderer asks every frame (the pixel ratio cap), and parsing a media query each time is
+// the costliest part of asking. A query's `matches` stays live, so one is kept per `matchMedia`
+// (a page or a test that swaps the function gets a new query).
+let coarseQuery: MediaQueryList | null = null
+let coarseQueryFrom: unknown = null
+
+function coarsePointerQuery(): MediaQueryList | null {
+    const matchMedia = window.matchMedia
+    if (!matchMedia) return null
+    if (coarseQueryFrom !== matchMedia) {
+        coarseQuery = window.matchMedia('(pointer: coarse)')
+        coarseQueryFrom = matchMedia
+    }
+    return coarseQuery
+}
+
 /**
  * True for a coarse-pointer (touch) device with a phone/tablet-sized viewport —
  * i.e. a mobile/tablet GPU that can't afford the full desktop per-pixel budget.
@@ -17,7 +33,7 @@
  */
 export function isMobileGpuViewport(): boolean {
     if (typeof window === 'undefined') return false
-    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
+    const coarse = !!coarsePointerQuery()?.matches
     const cssLong = Math.max(window.innerWidth || 0, window.innerHeight || 0)
     return coarse && cssLong > 0 && cssLong <= 1366
 }
