@@ -4,7 +4,8 @@
  * `directionalBlur` smears a source along a direction.
  */
 import type {WgslBody} from '../wgsl'
-import {appendCallArgs, createComputeModule, helperReach, rewriteForModule, type ModuleTextureRead} from './module'
+import {appendCallArgs, createComputeModule, FRAME_FIELDS, helperReach, rewriteForModule, type ModuleTextureRead} from './module'
+import {inputReuse} from './reuse'
 import {bodyText, canvasTexture, finiteOption, moduleFor, siblingReads, texelPrelude, uniformBlock} from './common'
 import {bufferOf, structDecls, type BufferHandle} from './compute'
 import {identifiersIn} from '../wgslSource'
@@ -27,8 +28,10 @@ export interface PassInput extends InputNode {
 }
 
 /**
- * Your own WGSL, rendered into a texture every frame before the body runs, read by name:
- * `clouds(uv)`. The body is like a `paint:` body (it gets `uv`, `time`, props, other inputs,
+ * Your own WGSL, rendered into a texture before the body runs, read by name: `clouds(uv)`. It
+ * runs again only when something it reads changes: the clock or the pointer when it names them,
+ * a prop it reads, an input or the `child` it reads, or the canvas size. A pass that reads a
+ * buffer, or an input that can't say when it changes, runs every frame. The body is like a `paint:` body (it gets `uv`, `time`, props, other inputs,
  * library functions, and returns a `vec4f`), but it runs in a compute pass: no `dpdx`, `fwidth`
  * or `discard`, and `textureSample` becomes `textureSampleLevel` for you. Reading `child` gives
  * the layer inside at this `uv`. Only number, colour and position props are bound: feed an image
@@ -90,11 +93,41 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
             workgroup: [8, 8],
         })
         const step = module.step(() => [target.width(), target.height()])
+        // What the body (and the helpers it reaches) can read, for the reuse key. A name it only
+        // happens to share (a local called `time`) just costs a skip it could have had.
+        const frameRead = FRAME_FIELDS.filter((name) => ids.has(name))
+        const propsRead = mod.propSlots.filter((slot) => ids.has(slot.name)).map((slot) => slot.name)
+        const textures = reads.map((r) => r.texture)
+        const reuse = inputReuse()
+        let runs = 0
         return {
-            outputs: {'': target},
-            steps: () => [step],
+            outputs: {'': {...target, version: () => runs}},
+            steps() {
+                // A buffer can change without telling anyone; a module still compiling can't run
+                if (used.length || !module.ready()) {
+                    reuse.reset()
+                    runs++
+                    return [step]
+                }
+                const frameValues = frameRead.map((name) => ctx.frame.values[name])
+                const propValues = propsRead.map((name) => propSnapshot(mod.params.getCpuValue(name)))
+                if (reuse.same(textures, [target.width(), target.height(), frameValues, propValues])) return []
+                runs++
+                return [step]
+            },
         }
     })
+}
+
+/**
+ * A prop's value as plain numbers, read the way the uniform writer reads it. A colour or position
+ * comes as a live view of its field (which refers back to itself), so it is copied component by
+ * component, never serialised as an object.
+ */
+function propSnapshot(raw: unknown): number | number[] {
+    if (typeof raw === 'number') return raw
+    const view = raw as {x?: number; y?: number; z?: number; w?: number} | undefined
+    return [view?.x ?? 0, view?.y ?? 0, view?.z ?? 0, view?.w ?? 0]
 }
 
 export interface DownsampleInput extends InputNode {
@@ -167,7 +200,18 @@ export function downsample(source: InputSource, opts: {scale: number}): Downsamp
             includeShared: false,
         })
         const step = module.step(() => [target.width(), target.height()])
-        return {outputs: {'': target}, steps: () => (input.current() ? [step] : [])}
+        const reuse = inputReuse()
+        let runs = 0
+        return {
+            outputs: {'': {...target, version: () => runs}},
+            steps() {
+                if (!input.current()) return []
+                if (!module.ready()) reuse.reset()
+                else if (reuse.same(input, [target.width(), target.height()])) return []
+                runs++
+                return [step]
+            },
+        }
     })
 }
 
@@ -219,13 +263,19 @@ export function directionalBlur(source: InputSource, opts: {angle: ScalarArg; le
             includeShared: false,
         })
         const step = module.step(() => [target.width(), target.height()])
+        const reuse = inputReuse()
+        let runs = 0
         return {
-            outputs: {'': target},
+            outputs: {'': {...target, version: () => runs}},
             steps() {
                 if (!input.current()) return []
                 const angle = (scalarValue(node.angle, ctx.params, 0) * Math.PI) / 180
-                args.write([angle, scalarValue(node.length, ctx.params, 40)])
-                return [step]
+                const length = scalarValue(node.length, ctx.params, 40)
+                if (!module.ready()) reuse.reset()
+                else if (reuse.same(input, [target.width(), target.height(), angle, length])) return []
+                runs++
+                // In the dispatch, not here: a write during collection counts as new content
+                return [() => args.write([angle, length]), step]
             },
         }
     })
