@@ -20,7 +20,7 @@ import {transformPosition} from '../../utilities/transformations'
 import {wgslTypeForProp} from '../wgsl'
 import {isResourceProp, resourcePlan, type HostCoords} from '../wgslResources'
 import {libSource, type WgslLibFn} from '../wgslLibrary'
-import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceIdentifiers} from '../wgslSource'
+import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceFreeIdentifiersInCode} from '../wgslSource'
 
 export {appendCallArgs}
 import type {FrameTracker} from './frame'
@@ -29,14 +29,14 @@ import type {InputReadKind, InputTexture} from './types'
 // ── Shared per-component context ────────────────────────────────────────────────────────
 
 /** The names every module binds without declaration, and the uniform field each reads. */
-export const FRAME_FIELDS = ['time', 'dt', 'frame', 'aspect', 'viewport', 'pointer', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver'] as const
+export const FRAME_FIELDS = ['time', 'dt', 'frame', 'aspect', 'viewport', 'pointer', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver', 'pointerPresence'] as const
 
 const FRAME_STRUCT = `struct _Frame {
   time: f32, dt: f32, frame: f32, aspect: f32,
   viewport: vec2f, pointer: vec2f, pointerVelocity: vec2f,
-  pointerDown: f32, idle: f32, pointerOver: f32,
+  pointerDown: f32, idle: f32, pointerOver: f32, pointerPresence: f32,
 }`
-// 13 floats (52 bytes, 56 with the struct's 8-byte alignment), rounded up to a 16-byte multiple.
+// 14 floats (56 bytes, a multiple of the struct's 8-byte alignment), rounded up to a 16-byte multiple.
 const FRAME_BYTES = 64
 
 interface PropSlot {
@@ -190,7 +190,7 @@ export function moduleContext(init: {
             if (v.frame === writtenFrame) return
             writtenFrame = v.frame
             frameData.set([v.time, v.dt, v.frame, v.aspect, v.viewport[0], v.viewport[1], v.pointer[0], v.pointer[1],
-                v.pointerVelocity[0], v.pointerVelocity[1], v.pointerDown, v.idle, v.pointerOver])
+                v.pointerVelocity[0], v.pointerVelocity[1], v.pointerDown, v.idle, v.pointerOver, v.pointerPresence])
             device.queue.writeBuffer(frameBuffer, 0, frameData)
             for (const slot of slots) {
                 const raw = params.getCpuValue(slot.name)
@@ -279,9 +279,18 @@ export function helperReach(helpers: string | null, code: string): {fns: Set<str
 /**
  * Rewrite an author's WGSL so it compiles inside a module: frame names and props read their
  * uniforms, input calls read their textures, and `textureSample` (no implicit derivatives in
- * compute) becomes `textureSampleLevel(…, 0.0)`.
+ * compute) becomes `textureSampleLevel(…, 0.0)`. `code` is declarations (a wrapped body, the
+ * helpers) or a body. Only free names are rewritten: a parameter, a local in scope or a
+ * declaration of the code or the component's helpers that shares a frame or prop name is the
+ * author's own, and a call (`name(`) is never a uniform. `names` are extra bare names this module
+ * gives the code (a grid's `gridSize` in helpers), with their WGSL.
  */
-export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlots'> & Partial<Pick<ModuleContext, 'unboundProps'>>, reads: readonly ModuleTextureRead[]): string {
+export function rewriteForModule(
+    code: string,
+    ctx: Pick<ModuleContext, 'propSlots'> & Partial<Pick<ModuleContext, 'unboundProps' | 'helpers'>>,
+    reads: readonly ModuleTextureRead[],
+    names?: ReadonlyMap<string, string>,
+): string {
     let text = code
     const ids = readIds(reads)
     // Named outputs before plain names: `field.slope(` must not become `field(`.
@@ -299,7 +308,19 @@ export function rewriteForModule(code: string, ctx: Pick<ModuleContext, 'propSlo
     const uniforms = new Map<string, string>()
     for (const {name} of ctx.propSlots) uniforms.set(name, `_p.${name}`)
     for (const name of FRAME_FIELDS) uniforms.set(name, `_f.${name}`)
-    return replaceIdentifiers(text, uniforms)
+    for (const [name, value] of names ?? []) uniforms.set(name, value)
+    return replaceFreeIdentifiersInCode(text, uniforms, {bound: helperDeclNames(ctx.helpers ?? null), skipCalls: true})
+}
+
+/** The module-scope names a component's helpers declare (fns, structs, consts). */
+function helperDeclNames(helpers: string | null): string[] {
+    if (!helpers) return []
+    try {
+        const decls = parseWgslDecls(helpers)
+        return [...decls.fns, ...decls.structs, ...decls.consts].map((x) => x.name)
+    } catch {
+        return []
+    }
 }
 
 /** True for a 32-bit float texture, which needs an unfilterable binding and `_bilinear` reads. */
@@ -377,6 +398,8 @@ export interface ModuleSpec {
     readonly workgroup: readonly [number, number]
     /** Include the listed library functions and the component's helpers (default true). */
     readonly includeShared?: boolean
+    /** Bare names the component's helpers may read in this module, with their WGSL (a grid's `gridSize`). */
+    readonly helperNames?: ReadonlyMap<string, string>
 }
 
 export interface ComputeModule {
@@ -403,7 +426,7 @@ function rawTexture(params: GpuFragmentParams, tex: unknown): GPUTexture | null 
 }
 
 /** The helpers and library source a module's code reaches (transitively), rewritten for compute. */
-function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleTextureRead[]): {lib: string; helpers: string} {
+function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleTextureRead[], names?: ReadonlyMap<string, string>): {lib: string; helpers: string} {
     const {fns: keep, ids: reached} = helperReach(ctx.helpers, code)
     let helperText = ''
     if (ctx.helpers) {
@@ -413,7 +436,7 @@ function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleText
             ...decls.consts.map((x) => x.text),
             ...decls.fns.filter((f) => keep.has(f.name)).map((f) => f.text),
         ]
-        helperText = parts.length ? rewriteForModule(parts.join('\n\n'), ctx, reads) : ''
+        helperText = parts.length ? rewriteForModule(parts.join('\n\n'), ctx, reads, names) : ''
     }
     const lib = ctx.lib.filter((f) => reached.has(f.name) || f.structs.some((st) => reached.has(st)))
     return {lib: lib.length ? libSource(lib) : '', helpers: helperText}
@@ -425,7 +448,7 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     const includeShared = spec.includeShared ?? true
     // Only the helpers and library functions this module's code reaches are pasted in: a fragment-only
     // function (one using `fwidth`, like the anti-aliasing family) would not compile in compute.
-    const shared = includeShared ? sharedCode(ctx, [spec.decls ?? '', spec.entry, ...spec.segments.map((x) => x.text)].join('\n'), spec.textureReads ?? []) : {lib: '', helpers: ''}
+    const shared = includeShared ? sharedCode(ctx, [spec.decls ?? '', spec.entry, ...spec.segments.map((x) => x.text)].join('\n'), spec.textureReads ?? [], spec.helperNames) : {lib: '', helpers: ''}
     const {lib, helpers} = shared
     const props = ctx.propSlots.length
         ? `struct _Props {\n${ctx.propSlots.map((s) => `  ${s.name}: ${s.type},`).join('\n')}\n}`

@@ -424,6 +424,29 @@ describe('driver state re-seed (cache-hit rebind path)', () => {
         input.end()
     })
 
+    it('a mouse-position driver rests at its origin until the first pointer event, then snaps', () => {
+        const r = shaderRendererGPU()
+        r.__testing.setTestReady({width: 100, height: 100})
+        r.registerNode('root', Root.fragment, null, meta(), {}, Root)
+        r.registerNode('g1', Gen.fragment, 'root', meta({
+            maps: {center: {type: 'mouse-position', originX: 0.3, originY: 0.7, reach: 2, smoothing: 0.5}},
+        } as never), {center: {value: {x: 0.5, y: 0.5}}}, Gen)
+        r.__testing.ensureDriverState('g1')
+        // No pointer yet: the origin, not the parked cursor (-10) carried off-frame by reach
+        r.__testing.stepMouseDrivers(0.016)
+        let live = r.getLiveDriverValue('g1', 'center')!
+        expect(live.x).toBeCloseTo(0.3, 6)
+        expect(live.y).toBeCloseTo(0.7, 6)
+        // The first real position snaps (no spring across the frame), reach applied about the origin
+        const input = r.beginScriptedInput()
+        input.move(0.4, 0.6)
+        r.__testing.stepMouseDrivers(0.016)
+        live = r.getLiveDriverValue('g1', 'center')!
+        expect(live.x).toBeCloseTo(0.5, 6)
+        expect(live.y).toBeCloseTo(0.5, 6)
+        input.end()
+    })
+
     it('a composition built after a driver step seeds _smoothed_ fields from the live values', () => {
         // A structure the driver step itself selected (compileTimeWhen) binds a fresh composition
         // after that step: its first frame must draw the driven value, not outputMin.

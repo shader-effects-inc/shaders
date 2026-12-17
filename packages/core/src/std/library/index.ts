@@ -12,4 +12,5 @@ export {easeIn, easeOut, easeInOut, pingPong, cycle, stagger, springStep, impuls
 export {bands, isolines, quantize, proximity, relief} from './fields'
 export {dashAlong} from './paths'
 export {normalFromHeight, fresnel, specular, envGradient} from './surface'
-export {directionalLight, fog, phaseHG, gerstner} from './light'
+export {directionalLight, fog, phaseHG, gerstner, erf, gaussianSlab} from './light'
+export {sdSphere, sdBox3, sdRoundBox3, sdCapsule3, sdTorus, sdRoundCone, sdEllipsoid, smin} from './solids'

@@ -104,8 +104,10 @@ export interface DownsampleInput extends InputNode {
 }
 
 /**
- * A smaller copy of a source, box-filtered so it does not alias. Read it by name. Use it to
- * make an expensive read cheap: sample the small copy many times instead of the full one.
+ * A smaller copy of a source, box-filtered so it does not alias. Each texel is the average of the
+ * whole patch of source it covers, at any scale (past 32 × 32 source texels per texel the taps
+ * spread out to span the patch). Read it by name. Use it to make an expensive read cheap: sample
+ * the small copy many times instead of the full one.
  *
  * @example
  * ```ts
@@ -125,11 +127,20 @@ export function downsample(source: InputSource, opts: {scale: number}): Downsamp
         const module = createComputeModule(mod, {
             label: `downsample '${ctx.name}'`,
             segments: [],
+            // A grid of bilinear taps across the output texel's footprint, one per 2 × 2 source
+            // texels (each bilinear tap averages four), at least 2 × 2 and at most 16 × 16.
             entry: `${texelPrelude('_out')}
-  let texel = 0.25 / vec2f(_size);
-  let c = (_read__src(uv + vec2f(-texel.x, -texel.y)) + _read__src(uv + vec2f(texel.x, -texel.y))
-         + _read__src(uv + vec2f(-texel.x, texel.y)) + _read__src(uv + vec2f(texel.x, texel.y))) * 0.25;
-  textureStore(_out, gid.xy, c);`,
+  let ratio = vec2f(textureDimensions(_t__src)) / vec2f(_size);
+  let n = clamp(vec2i(ceil(ratio * 0.5)), vec2i(2), vec2i(16));
+  let tap = 1.0 / (vec2f(_size) * vec2f(n));
+  let origin = uv - 0.5 / vec2f(_size) + 0.5 * tap;
+  var c = vec4f(0.0);
+  for (var j = 0; j < n.y; j++) {
+    for (var i = 0; i < n.x; i++) {
+      c += _read__src(origin + vec2f(f32(i), f32(j)) * tap);
+    }
+  }
+  textureStore(_out, gid.xy, c / f32(n.x * n.y));`,
             resources: [{kind: 'storageTexture', name: '_out', format: 'rgba16float', texture: target.current}],
             textureReads: reads,
             workgroup: [8, 8],

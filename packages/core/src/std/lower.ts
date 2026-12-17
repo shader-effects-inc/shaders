@@ -49,7 +49,8 @@ import type {TextInput} from './inputs/text'
 import {isPropRef} from './inputs/types'
 import {typographyBounds, typographyProps} from '../utilities/typography'
 import {LOWER_DISPLACE, type DisplaceLowering} from './displaceSymbol'
-import {freeIdentifiersInCode, identifiersIn} from './wgslSource'
+import {callsIn, freeIdentifiersInCode, identifiersIn, WGSL_BUILTIN_FNS, WGSL_RESERVED, WGSL_TYPE_NAME} from './wgslSource'
+import {FRAME_FIELDS} from './inputs/module'
 import {Scalar} from './values'
 import {shapedSurface} from './paint/shapedSurface'
 import {shapeEffectBoundingBoxDeclaration} from '../utilities/shapeEffectBounds'
@@ -574,6 +575,35 @@ function validatePropNames(name: string, props: Record<string, unknown>): void {
     }
 }
 
+/** Names a grid or fluid body is given as parameters (`fn _cell(cell, cellUV, gridSize)`). */
+const CELL_NAMES = new Set(['cell', 'cellUV', 'gridSize'])
+
+/**
+ * Prop names a component written in WGSL can't use, because its code would read the name as
+ * something else: a WGSL keyword or type name (never a valid name), and a built-in function the
+ * code calls, a frame built-in (`time`, `dt`, `pointer`…) the code reads, or a grid or fluid body
+ * parameter the code reads, where the same word would mean two things. Unread, those last three
+ * stay allowed, so components saved with such a prop keep loading.
+ */
+function validateWgslPropNames(name: string, props: Record<string, unknown>, code: readonly string[], plan: InputPlan | null): void {
+    const calls = new Set<string>()
+    const reads = new Set<string>()
+    for (const part of code) {
+        for (const id of callsIn(part)) calls.add(id)
+        for (const id of freeIdentifiersInCode(part)) reads.add(id)
+    }
+    const cells = plan?.inputs.some((i) => i.node.kind === 'simulate.grid' || i.node.kind === 'simulate.fluid') ?? false
+    const frame = new Set<string>(FRAME_FIELDS)
+    for (const prop of Object.keys(props)) {
+        let why: string | null = null
+        if (WGSL_RESERVED.has(prop) || WGSL_TYPE_NAME.test(prop)) why = 'is a WGSL keyword or type name'
+        else if (WGSL_BUILTIN_FNS.has(prop) && calls.has(prop)) why = `has the name of the WGSL built-in ${prop}(), which the code calls: the prop would hide the function`
+        else if (frame.has(prop) && reads.has(prop)) why = `has the name of the built-in ${prop}, which the code reads: it would read the frame's ${prop}, never the prop`
+        else if (cells && CELL_NAMES.has(prop) && reads.has(prop)) why = `has the name of a grid and fluid body parameter (cell, cellUV, gridSize), which the code reads: a body would read its parameter, never the prop`
+        if (why) throw new Error(`defineShader("${name}"): prop '${prop}' ${why} — rename the prop`)
+    }
+}
+
 // Lowers a std definition to the engine contract: validates prop names, dispatches on the
 // inferred role, and stamps a `revision` fingerprint when the definition carries `wgsl` bodies.
 function defineShaderImpl<T extends ComponentProps>(input: StdDefinition<T>): GpuShaderDefinition<T> {
@@ -585,6 +615,11 @@ function defineShaderImpl<T extends ComponentProps>(input: StdDefinition<T>): Gp
     const extraCode = [...(helpersText ? [helpersText] : []), ...(plan?.inputs.map((i) => codeIn(i.node)) ?? [])]
     const definition = withImpliedProps(withTypography(rest as StdDefinition<T>, plan), extraCode)
     if ('props' in definition && definition.props) validatePropNames(definition.name, definition.props as Record<string, unknown>)
+    const writtenInWgsl = !!plan || ['paint', 'effect', 'surface', 'map', 'shape'].some((f) => isWgslBody((definition as unknown as Record<string, unknown>)[f]))
+    if (writtenInWgsl && 'props' in definition && definition.props) {
+        const code = definitionCode(definition as unknown as Record<string, unknown>, helpersText, plan ?? planInputs(undefined))
+        validateWgslPropNames(definition.name, definition.props as Record<string, unknown>, code, plan)
+    }
     if (plan?.invalid.length) {
         throw new Error(`defineShader("${definition.name}"): inputs ${plan.invalid.map((n) => `'${n}'`).join(', ')} must be input words (blur, previousFrame, pass, …) or library functions from shaders/std/wgsl`)
     }
@@ -689,7 +724,7 @@ function withInputs<T extends ComponentProps>(
 ): GpuShaderDefinition<T> {
     const ids = definitionIdentifiers(definition as unknown as Record<string, unknown>, helpers, plan)
     const builtins = BUILTIN_FIELDS.filter((b) => ids.has(b))
-    const pointerish = ['pointer', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver'].some((n) => ids.has(n))
+    const pointerish = ['pointer', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver', 'pointerPresence'].some((n) => ids.has(n))
         || plan.inputs.some((i) => i.node.kind === 'events' || i.node.kind === 'pointerTrail' || i.node.readsPointer)
     const out: GpuShaderDefinition<T> = {...lowered}
     if (plan.inputs.length) {

@@ -10,7 +10,7 @@
 // Maintainer notes. The grid's cells hold positions: `.xy` in uv (y down), `.z` depth in 0–1
 // (0 nearest). Every cell is two triangles (`holes` can skip some). One raw render pass per frame
 // with a depth buffer; the vertex stage reads the grid with textureLoad. Normals come from the
-// neighbouring positions, flipped to face the viewer.
+// neighbouring positions; each fragment flips its interpolated normal to face the viewer.
 import type {GridSim} from '../sim'
 import {canvasTexture, finiteOption} from './common'
 import {trackInputPipeline} from '../../gpu/compute'
@@ -51,8 +51,12 @@ fn keepCell(cell: vec2i, cellUV: vec2f) -> bool { ${holes ? holes : 'return true
   let sx = vec3f(_view.x, 1.0, 1.0);
   let tx = (at(c + vec2i(1, 0)) - at(c - vec2i(1, 0))) * sx;
   let ty = (at(c + vec2i(0, 1)) - at(c - vec2i(0, 1))) * sx;
-  var n = normalize(cross(vec3f(tx.xy, -tx.z), vec3f(ty.xy, -ty.z)));
-  n = select(n, -n, n.z < 0.0);
+  // Left unflipped: flipping each vertex toward the viewer here would make the corner
+  // normals of a triangle across a fold point opposite ways, and their blend cancel to zero.
+  // The fragment stage flips the interpolated normal instead.
+  let nc = cross(vec3f(tx.xy, -tx.z), vec3f(ty.xy, -ty.z));
+  let nl = length(nc);
+  let n = select(vec3f(0.0, 0.0, 1.0), nc / max(nl, 1e-20), nl > 1e-20);
   var o: V;
   o.pos = vec4f(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, clamp(p.z, 0.0, 1.0), 1.0);
   o.sheetUV = vec2f(c) / vec2f(d - vec2i(1));
@@ -65,7 +69,11 @@ struct Out { @location(0) sheet: vec4f, @location(1) normal: vec4f }
   if (v.keep < 0.5) { discard; }
   var o: Out;
   o.sheet = vec4f(v.sheetUV, v.pos.z, 1.0);
-  o.normal = vec4f(normalize(v.n), 1.0);
+  // Toward the viewer per fragment. The guard covers a sheet creased flat back on itself, where
+  // the blend of the corner normals can still be (near) zero.
+  let n = select(v.n, -v.n, v.n.z < 0.0);
+  let len = length(n);
+  o.normal = vec4f(select(vec3f(0.0, 0.0, 1.0), n / max(len, 1e-6), len > 1e-6), 1.0);
   return o;
 }`
 
@@ -73,7 +81,9 @@ struct Out { @location(0) sheet: vec4f, @location(1) normal: vec4f }
  * Draw a grid's cells as a sheet of triangles into a texture. Each cell of `grid` holds a
  * position: `.xy` in uv, `.z` depth (0 nearest, 1 farthest). Read `name(uv)`: `.xy` the sheet's
  * own coordinate at this pixel (0–1 across the grid: cell `c` sits at `vec2f(c) / vec2f(gridSize - 1)`),
- * `.z` depth, `.w` 1 where the sheet covers the pixel; and `name.normal(uv).xyz`, the facing
+ * `.z` depth, `.w` 1 where the sheet covers the pixel (the texture clears to 0, so where a sample
+ * straddles the silhouette `.w` is the sheet's share of it: use it as alpha, and `.xy / .w` gives the
+ * sheet coordinate back); and `name.normal(uv).xyz`, the facing
  * direction (toward the viewer, in true proportions on any frame shape). Give the grid
  * `precision: 'full'` when cells hold positions: half precision rounds a cloth's small per-frame
  * moves to nothing. `holes` is WGSL returning
@@ -85,8 +95,8 @@ struct Out { @location(0) sheet: vec4f, @location(1) normal: vec4f }
  * inputs: {cloth, sheet: rasterize(cloth)},
  * effect: wgsl`
  *   let s = sheet(uv);
- *   if (s.w < 0.5) { return vec4f(0.0); }
- *   return textureSample(childTexture, childSampler, s.xy);
+ *   let c = textureSample(childTexture, childSampler, s.xy / max(s.w, 1e-4));
+ *   return c * s.w;
  * `,
  * ```
  */

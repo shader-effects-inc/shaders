@@ -86,15 +86,23 @@ describe('GradientMap (c) CPU goldens — levels/contrast + custom phase', () =>
             expect(out).toBeCloseTo(t, 5)
         }
     })
-    it('gradientMapCustomPhase: (fract(t3), floor(t3)) for t3 = fract(t+phase)*3', () => {
+    it('gradientMapCustomPhase: (fract(t3), floor(t3)) for t3 = fract(t*2/3+phase)*3', () => {
         const cases: [number, number][] = [
             [0.1, 0], [0.7, 0.4], [0.9, 0.5],
         ]
         for (const [t, phase] of cases) {
-            const t3 = fract(t + phase) * 3
+            const t3 = fract(t * (2 / 3) + phase) * 3
             const out = gradientMapCustomPhase(d.f32(t), d.f32(phase)) as unknown as {x: number; y: number}
             expect(out.x).toBeCloseTo(fract(t3), 5)
             expect(out.y).toBeCloseTo(Math.floor(t3), 5)
         }
+    })
+    it('gradientMapCustomPhase: with no scroll, t 0 → low, 0.5 → mid, 1 → high (never wraps to low)', () => {
+        const at = (t: number) => gradientMapCustomPhase(d.f32(t), d.f32(0)) as unknown as {x: number; y: number}
+        // Segment i blends stop i → stop i+1 (low, mid, high, low); position = i + fraction.
+        const pos = (t: number) => at(t).y + at(t).x
+        expect(pos(0)).toBeCloseTo(0, 5)
+        expect(pos(0.5)).toBeCloseTo(1, 5)
+        expect(pos(1)).toBeCloseTo(2, 5)
     })
 })

@@ -374,3 +374,75 @@ describe('composer — structural hash inputs', () => {
         expect(structuralHash(a)).not.toBe(structuralHash(b))
     })
 })
+
+describe('composer (h) RTT reuse: no layer evaluated twice', () => {
+    const BBOX = ['centerX', 'centerY', 'halfWidth', 'halfHeight', 'cornerRadius', 'rotation', 'aspectRatio']
+    const boxFields = BBOX.map((k) => ({name: `_bbox_${k}`, initial: k.startsWith('half') ? 0.25 : k === 'aspectRatio' ? 1 : 0.5}))
+    const BoxFilter: GpuShaderDefinition = {...Filter, name: 'BoxFilter', boundingBoxDeclaration: {aspectRatio: null} as never}
+
+    it('gives one Expr one RTT, however many callers convert it', () => {
+        const keys: string[] = []
+        const Twice: GpuShaderDefinition = {
+            ...Filter,
+            name: 'Twice',
+            // A compute hook and the fragment both convert the child (a gather effect and its inputs).
+            compute: (params: GpuFragmentParams) => {
+                keys.push(params.convertToTexture(params.childNode!).key)
+                return null
+            },
+            fragment: (params: GpuFragmentParams): Expr => {
+                const tex = params.convertToTexture(params.childNode!)
+                keys.push(tex.key)
+                return call(filterBody, 'filterBody', [tex.sample(params.ctx.uv), params.uniforms.amount])
+            },
+        }
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'g1', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'f1', def: Twice, parentId: 'root', metadata: {renderOrder: 1}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.rttPasses.length).toBe(1)
+        expect(keys).toEqual(['rtt_0', 'rtt_0'])
+    })
+
+    it('reads the layers beneath a boxed filter back from its RTT, not inline', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'g1', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'g2', def: MaskShape, parentId: 'root', metadata: {renderOrder: 1, blendMode: 'multiply'}},
+            {id: 'f1', def: BoxFilter, parentId: 'root', metadata: {renderOrder: 2, boundingBox: {}}, fields: boxFields},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.rttPasses.length).toBe(1)
+        const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
+        expect(finalWgsl).toMatch(/bboxClipMask/)
+        // The generators ran once, in the RTT pass; outside the box the final pass reads them back.
+        expect(finalWgsl).not.toMatch(/genBody/)
+        expect(finalWgsl).toMatch(/unpremultiplyAlpha\(textureSample\(rtt_0/)
+    })
+
+    it('keeps a single raw layer inline beneath a boxed filter (its colour under transparency survives)', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'g1', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'f1', def: BoxFilter, parentId: 'root', metadata: {renderOrder: 1, boundingBox: {}}, fields: boxFields},
+        ])
+        const finalWgsl = resolveFinal(registry)
+        expect(finalWgsl).toMatch(/bboxClipMask/)
+        expect(finalWgsl).toMatch(/genBody/)
+    })
+
+    it('reads a boxed filter\'s nested children back from its RTT', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'f1', def: BoxFilter, parentId: 'root', metadata: {renderOrder: 0, boundingBox: {}}, fields: boxFields},
+            {id: 'g1', def: Generator, parentId: 'f1', metadata: {renderOrder: 0}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.rttPasses.length).toBe(1)
+        const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
+        expect(finalWgsl).toMatch(/bboxClipMask/)
+        expect(finalWgsl).not.toMatch(/genBody/)
+    })
+})

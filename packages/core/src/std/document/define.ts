@@ -31,6 +31,7 @@ import type {StdPropConfig} from '../types'
 import * as m from '../math'
 import {CATALOG, animatedTime, colorSpaceModeOf, isNumVal, num, uniformOf, volumeMarch, type BuildCtx, type InputSpec, type InputType, type NumericType, type OpDef, type StaticType, type Val} from './catalog'
 import {STD_GRAPH_LIMITS, StdGraphError, type GraphArg, type GraphNode, type GraphPropKind, type GraphPropSpec, type GraphValueType, type StdGraphEnvelope} from './types'
+import {WGSL_RESERVED, WGSL_TYPE_NAME} from '../wgslSource'
 
 
 // ── Shared: references ──────────────────────────────────────────────────────────────────
@@ -439,27 +440,7 @@ const WGSL_MAX_CODE = 3000
 const WGSL_FORBIDDEN = /\b(fn|struct|var\s*<|textureSample\w*|textureLoad|textureStore|storage|uniform|workgroup|bind_group|binding|group|override|const_assert|discard|import|enable|requires)\b|@|\$/
 const WGSL_TYPES: Record<string, NumericType> = {f32: 'f32', vec2: 'vec2', vec3: 'vec3', vec4: 'vec4'}
 /** Names a hand-rolled input can't take: WGSL's keywords and reserved words, and its type names. */
-export const WGSL_RESERVED = new Set([
-    'alias', 'break', 'case', 'const', 'const_assert', 'continue', 'continuing', 'default', 'diagnostic', 'discard',
-    'else', 'enable', 'false', 'fn', 'for', 'if', 'let', 'loop', 'override', 'requires', 'return', 'struct', 'switch',
-    'true', 'var', 'while',
-    'NULL', 'Self', 'abstract', 'active', 'alignas', 'alignof', 'as', 'asm', 'asm_fragment', 'async', 'attribute',
-    'auto', 'await', 'become', 'cast', 'catch', 'class', 'co_await', 'co_return', 'co_yield', 'coherent',
-    'column_major', 'common', 'compile', 'compile_fragment', 'concept', 'const_cast', 'consteval', 'constexpr',
-    'constinit', 'crate', 'debugger', 'decltype', 'delete', 'demote', 'demote_to_helper', 'do', 'dynamic_cast', 'enum',
-    'explicit', 'export', 'extends', 'extern', 'external', 'fallthrough', 'filter', 'final', 'finally', 'friend',
-    'from', 'fxgroup', 'get', 'goto', 'groupshared', 'highp', 'impl', 'implements', 'import', 'inline', 'instanceof',
-    'interface', 'layout', 'lowp', 'macro', 'macro_rules', 'match', 'mediump', 'meta', 'mod', 'module', 'move', 'mut',
-    'mutable', 'namespace', 'new', 'nil', 'noexcept', 'noinline', 'nointerpolation', 'non_coherent', 'noncoherent',
-    'noperspective', 'null', 'nullptr', 'of', 'operator', 'package', 'packoffset', 'partition', 'pass', 'patch',
-    'pixelfragment', 'precise', 'precision', 'premerge', 'priv', 'protected', 'pub', 'public', 'readonly', 'ref',
-    'regardless', 'register', 'reinterpret_cast', 'require', 'resource', 'restrict', 'self', 'set', 'shared', 'sizeof',
-    'smooth', 'snorm', 'static', 'static_assert', 'static_cast', 'std', 'subroutine', 'super', 'target', 'template',
-    'this', 'thread_local', 'throw', 'trait', 'try', 'type', 'typedef', 'typeid', 'typename', 'typeof', 'union',
-    'unless', 'unorm', 'unsafe', 'unsized', 'use', 'using', 'varying', 'virtual', 'volatile', 'wgsl', 'where', 'with',
-    'writeonly', 'yield',
-])
-const WGSL_TYPE_NAME = /^(bool|f16|f32|i32|u32|vec[234][fhiu]?|mat[234]x[234][fh]?|array|atomic|ptr|sampler|sampler_comparison|texture_\w+)$/
+export {WGSL_RESERVED}
 const WGSL_TYPE_NAMES: Record<NumericType, string> = {f32: 'f32', vec2: 'vec2f', vec3: 'vec3f', vec4: 'vec4f'}
 const WGSL_SCHEMAS = {f32: d.f32, vec2: d.vec2f, vec3: d.vec3f, vec4: d.vec4f} as const
 

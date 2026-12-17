@@ -70,10 +70,15 @@ async function loadMappableProps(
         const mappable: string[] = []
         const props = shader.definition?.props || {}
         for (const [propName, propConfig] of Object.entries(props)) {
-          const uiType = (propConfig as any)?.ui?.type
-          if (Array.isArray(uiType) && uiType.includes('map')) {
-            mappable.push(propName)
-          } else if (uiType === 'position') {
+          const config = propConfig as { ui?: { type?: string | string[] }, compileTime?: boolean }
+          const uiType = config?.ui?.type
+          const types = Array.isArray(uiType) ? uiType : [uiType]
+          // The renderer drives any prop that reaches the shader as a uniform: every numeric range
+          // prop takes a map / mouse / auto-animate driver (not only the ones whose ui offers 'map'),
+          // and a position takes a mouse-position driver. A compile-time prop is baked into the
+          // shader, so a driver on it can't move it.
+          if (config?.compileTime) continue
+          if (types.includes('map') || types.includes('range') || uiType === 'position') {
             mappable.push(propName)
           }
         }

@@ -1,15 +1,15 @@
 import {describe, it, expect} from 'vitest'
 import {tgpu} from '@coreroot/gpu/kit'
 import {composeNodeTree} from '@coreroot/gpu/composer'
-import {defineShader, wgsl, p} from '@coreroot/std'
+import {defineShader, wgsl, p, simulate} from '@coreroot/std'
 import {child, blur, bloom, previousFrame, pass, downsample, directionalBlur, text} from '@coreroot/std/inputs'
-import {buildOrder, planInputs} from '@coreroot/std/inputs/graph'
+import {buildOrder, inputsCompute, planInputs} from '@coreroot/std/inputs/graph'
 import {buffer, events, kernel, struct} from '@coreroot/std/inputs'
 import {canvasTextureSize, floatLiteral} from '@coreroot/std/inputs/common'
 import {structDecls, type BufferHandle} from '@coreroot/std/inputs/compute'
 import {helperReach, rewriteForModule, unboundPropsOf, type ModuleTextureRead} from '@coreroot/std/inputs/module'
 import {colorStopsTransform, listPropTransform} from '@coreroot/std'
-import type {InputTexture} from '@coreroot/std/inputs/types'
+import {withBuilder, type InputTexture} from '@coreroot/std/inputs/types'
 import {libFn} from '@coreroot/std/wgslLibrary'
 import {transformColor} from '@coreroot/utilities/transformations'
 import {buildRegistry, RootContainer} from './_patternHarness'
@@ -125,6 +125,28 @@ describe('inputs in a body', () => {
         expect(out).toMatch(/textureSampleLevel/)
     })
 
+    it('reads `child` back from the texture its inputs read, so the layers inside run once', () => {
+        const {ir, wgsl: out} = resolveTree([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'd', def: Dreamy, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'd', metadata: {renderOrder: 0}},
+        ])
+        // One texture of the layer inside (the inputs bind it once a device composes them).
+        expect(ir.rttPasses.length).toBe(1)
+        expect(tgpu.resolve([ir.rttPasses[0].fragment.entry], {names: 'strict'})).toMatch(/genBody/)
+        expect(out).not.toMatch(/genBody/)
+    })
+
+    it('mixes a faded effect over the layers beneath from that same texture', () => {
+        const {ir, wgsl: out} = resolveTree([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'gen', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'd', def: Dreamy, parentId: 'root', metadata: {renderOrder: 1, opacity: 0.5}},
+        ])
+        expect(ir.rttPasses.length).toBe(1)
+        expect(out).not.toMatch(/genBody/)
+    })
+
     it('plans nested and named inputs deps-first', () => {
         const small = downsample(child, {scale: 0.25})
         const plan = planInputs({
@@ -213,6 +235,60 @@ describe('text shape outputs (distance, nearest, letters)', () => {
 
 describe('input kit edge cases', () => {
     const tex = (format: GPUTextureFormat = 'rgba16float'): InputTexture => ({current: () => null, premultiplied: false, format, size: () => ({width: 1, height: 1})})
+
+    it('reads only WGSL fields for names, never option strings (splat: \'soft\' is not an input read)', () => {
+        const motes = simulate.particles({count: 10, spawn: 'ring'})
+        // The particles' default `splat: 'soft'` once looked like a read of `soft`: a false loop.
+        const plan = planInputs({motes, soft: blur(motes, {radius: 4})})
+        expect(plan.inputs.map((i) => i.name)).toEqual(['motes', 'soft'])
+        // Code still orders by name: a step that reads `glow` builds after it.
+        const ordered = planInputs({
+            dust: simulate.particles({count: 10, step: wgsl`p.vel += glow(p.pos).xy * dt; return p;`}),
+            glow: pass(wgsl`return vec4f(uv, 0.0, 1.0);`),
+        })
+        expect(ordered.inputs.map((i) => i.name)).toEqual(['glow', 'dust'])
+        // A kernel's `over` names its buffer: the buffer is built first.
+        const stars = buffer(struct('Star', {pos: 'vec2f'}), 8)
+        const move = kernel(wgsl`let i = index;`, {over: 'stars'})
+        expect(planInputs({move, stars}).inputs.map((i) => i.name)).toEqual(['stars', 'move'])
+    })
+
+    it('reads a late texture live: a swap or in-place resize is seen without rebinding, at its real size', () => {
+        let seen: InputTexture | null = null
+        const probe = withBuilder({kind: 'probe'}, (ctx) => {
+            seen = ctx.source(child)
+            return {outputs: {}, steps: () => []}
+        })
+        const hook = inputsCompute(planInputs({probe}), {name: 'Probe', props: {}, animated: false, helpers: null})
+        const params = {
+            gpu: {root: {}, device: {}},
+            dimensions: {width: 800, height: 600},
+            childNode: {},
+            convertToTexture: () => ({key: 'rtt_child'}),
+            registerMediaTexture: () => ({key: 'media_0'}),
+            onBeforeRender: () => {},
+            onCleanup: () => {},
+            onResize: () => {},
+            getCpuValue: () => undefined,
+        } as unknown as GpuFragmentParams
+        const node = hook(params)!
+        const a = {label: 'a'}
+        const b = {label: 'b'}
+        // A RenderTexture: its own width/height, never the compose-time canvas size.
+        const rt: {texture: unknown; width: number; height: number} = {texture: a, width: 400, height: 300}
+        node.bindInputs!(() => rt as never)
+        const input = seen as InputTexture | null
+        expect(input!.current()).toBe(a)
+        expect(input!.size()).toEqual({width: 400, height: 300})
+        rt.texture = b
+        rt.width = 1024
+        rt.height = 512
+        expect(input!.current()).toBe(b)
+        expect(input!.size()).toEqual({width: 1024, height: 512})
+        // A media resource: the size is the TypeGPU texture's props.size.
+        node.bindInputs!(() => ({texture: {props: {size: [64, 32]}}}))
+        expect(input!.size()).toEqual({width: 64, height: 32})
+    })
 
     it('never gives a nested input the name of a listed one', () => {
         const plan = planInputs({

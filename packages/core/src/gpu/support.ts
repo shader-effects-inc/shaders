@@ -246,15 +246,16 @@ export function __resetWebGPUSupportProbe(): void {
  * several shaders, each independently requesting a device and each independently
  * exhausting the same GPU) is what turns "one effect didn't load" into "the tab froze".
  *
- * Deliberately excludes `init-failed`, `render-failed` and `device-lost`: those can be
- * specific to one shader's pipeline or one tile's device, and must not blank the page.
+ * Deliberately excludes `init-failed`, `render-failed`, `gpu-error` and `device-lost`:
+ * those can be specific to one shader's pipeline or one tile's device, and must not blank
+ * the page. (`gpu-error` once latched here, so one tile's bad pipeline on a shared device
+ * stopped every other shader in the editor until a reload.)
  */
 const PAGE_WIDE_REASONS: ReadonlySet<GpuFailureReason> = new Set<GpuFailureReason>([
     'unsupported',
     'no-adapter',
     'no-device',
     'out-of-memory',
-    'gpu-error',
 ])
 
 let gpuUnusableReason: GpuFailureReason | null = null
@@ -276,7 +277,15 @@ export function getGpuUnusableReason(): GpuFailureReason | null {
     return gpuUnusableReason
 }
 
-/** Testing seam — clear the page-level latch. */
-export function __resetGpuUnusable(): void {
+/**
+ * Forget the page-level verdict, so renderers started from now on ask the GPU again. For a
+ * host that restarts its stopped shaders on request (the editor's "restart renderers"):
+ * without this, a page that once latched a verdict starts nothing new until a reload.
+ * Running renderers are untouched; a stopped one restarts by being created again.
+ */
+export function resetGpuUnusable(): void {
     gpuUnusableReason = null
 }
+
+/** Testing seam — clear the page-level latch. */
+export const __resetGpuUnusable = resetGpuUnusable

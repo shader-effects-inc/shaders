@@ -1,6 +1,7 @@
 /**
- * Light and volume: diffuse light, fog, scattering and waves. Same direction convention as the
- * surface family: z toward the viewer, light directions point toward the light.
+ * Light and volume: diffuse light, fog, scattering, waves, and the gaussian integrals a volume
+ * march accumulates. Same direction convention as the surface family: z toward the viewer, light
+ * directions point toward the light.
  */
 import {libFn} from '../wgslLibrary'
 
@@ -58,6 +59,45 @@ fn gerstner(p: vec2f, t: f32, dir: vec2f, steepness: f32, wavelength: f32) -> ve
     let a = clamp(steepness, 0.0, 1.0) / k;
     let c = cos(f);
     return vec3f(dn * (a * c), a * sin(f));
+}
+`,
+})
+
+export const erf = libFn({
+    name: 'erf',
+    family: 'light',
+    signature: 'erf(x: f32) -> f32  // -1..1, within 1.5e-7 of the true value',
+    doc: 'The error function: how much of a bell curve lies left of x, scaled to -1..1 (0 at x = 0). 0.5 + 0.5 * erf(d / (w * 1.41421356)) is the exact coverage of an edge blurred by a gaussian of width w; it is also the integral of gaussian fog (see gaussianSlab).',
+    // Abramowitz & Stegun 7.1.26 on |x|, mirrored for negative x.
+    code: `
+fn erf(x: f32) -> f32 {
+    let ax = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    let y = 1.0 - poly * exp(-ax * ax);
+    return select(y, -y, x < 0.0);
+}
+`,
+})
+
+export const gaussianSlab = libFn({
+    name: 'gaussianSlab',
+    family: 'light',
+    signature: 'gaussianSlab(f0: f32, f1: f32, width: f32, ds: f32) -> f32  // >= 0, in the units of ds',
+    doc: 'The exact amount of a gaussian density exp(-(f / width)^2) crossed in one march step of length ds, where the field f runs linearly from f0 to f1 (e.g. a distance at the step\'s two ends, for a glowing shell around a surface). Accumulate it (times a density) instead of sampling the midpoint, and thin shells never flicker or vanish between steps.',
+    deps: [erf],
+    // Integral of exp(-(f / w)^2) ds along the step = ds * w * sqrt(pi) / 2 * (erf(f1 / w) - erf(f0 / w)) / (f1 - f0).
+    // When f barely changes the erf difference cancels, so the density at the middle stands in
+    // (accurate to well under 0.1% at that step size).
+    code: `
+fn gaussianSlab(f0: f32, f1: f32, width: f32, ds: f32) -> f32 {
+    let w = max(width, 1e-6);
+    let df = f1 - f0;
+    if (abs(df) < 0.01 * w) {
+        let fm = 0.5 * (f0 + f1) / w;
+        return ds * exp(-fm * fm);
+    }
+    return max(ds * w * 0.886226925 * (erf(f1 / w) - erf(f0 / w)) / df, 0.0);
 }
 `,
 })

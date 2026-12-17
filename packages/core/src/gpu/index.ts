@@ -93,7 +93,7 @@ export {acquireRoot, configureCanvasContext, getRootForDevice, destroyDefaultGpu
 export type {AcquireRootOptions, RootContext} from './root'
 
 // Availability probing + the quiet-by-default diagnostics channel.
-export {isWebGPUSupported, getWebGPUSupport, setShadersDebug, isShadersDebug, GpuUnavailableError, isGpuUnavailableError} from './support'
+export {isWebGPUSupported, getWebGPUSupport, setShadersDebug, isShadersDebug, GpuUnavailableError, isGpuUnavailableError, getGpuUnusableReason, resetGpuUnusable} from './support'
 export type {GpuFailureReason, WebGPUSupportInfo} from './support'
 
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -110,6 +110,18 @@ export type {GpuFailureReason, WebGPUSupportInfo} from './support'
 const MAX_UNCAPTURED_VALIDATION_ERRORS = 32
 /** Uncaptured validation errors count toward MAX_UNCAPTURED_VALIDATION_ERRORS within this window. */
 const VALIDATION_ERROR_WINDOW_MS = 5000
+
+/**
+ * Frames a renderer wraps in its own error scopes after an uncaptured error on a device it
+ * shares with other renderers. An uncaptured error can't say whose call raised it, so instead
+ * of every renderer counting it (one tile's bad pipeline stopping every tile in the editor),
+ * each one scopes its next frames: the culprit's errors then land in its own scope and count
+ * against it alone, while the rest find their scopes clean and keep drawing.
+ */
+const ATTRIBUTION_FRAMES = 60
+
+/** How many live renderers listen on each device: one alone can own its uncaptured errors. */
+const deviceListeners = new WeakMap<GPUDevice, number>()
 
 /**
  * Consecutive frames that may throw before we give up. One-off exceptions (a texture that
@@ -249,8 +261,9 @@ interface MouseDriverState {
     velocityY: number
     /**
      * Set once the state has seen a REAL pointer position. A state created before any pointer
-     * event seeds from the off-screen park (-10) — on the first real event it must SNAP to the
-     * cursor, not spring across the canvas (content visibly flying in from off-screen).
+     * event rests at its driver's origin (mouse-position) or seeds from the off-screen park
+     * (-10, the scalar `mouse` driver) — on the first real event it must SNAP to the cursor, not
+     * spring across the canvas (content visibly flying in).
      */
     pointerSnapped?: boolean
     /** Live pre-flip box-local point for UI readback (mouse-position). */
@@ -598,6 +611,8 @@ export function shaderRendererGPU() {
     let uncapturedErrorDevice: GPUDevice | null = null
     let uncapturedErrorHandler: ((event: Event) => void) | null = null
     let uncapturedValidationErrors = 0
+    /** Frames left to run inside this renderer's own error scopes (see ATTRIBUTION_FRAMES). */
+    let attributionFrames = 0
     /**
      * Structural hashes whose composition failed to BUILD (a layer threw while composing), with
      * why. Remembered so a broken structure is reported once and not rebuilt every frame (which
@@ -1102,9 +1117,11 @@ export function shaderRendererGPU() {
         if (driver.type === 'mouse-position') {
             const trackX = driver.x === undefined || driver.x === 'mouse'
             const trackY = driver.y === undefined || driver.y === 'mouse'
+            // No pointer yet: the driver rests at its origin rather than the off-screen park, so a
+            // position it drives sits in the frame (see updateMouseDrivers)
             s = {
-                currentX: trackX ? pointerX : (driver.x as number),
-                currentY: trackY ? pointerY : (driver.y as number),
+                currentX: trackX ? (pointerSeen ? pointerX : driver.originX ?? 0.5) : (driver.x as number),
+                currentY: trackY ? (pointerSeen ? pointerY : driver.originY ?? 0.5) : (driver.y as number),
                 velocityX: 0,
                 velocityY: 0,
                 pointerSnapped: pointerSeen,
@@ -2494,17 +2511,32 @@ export function shaderRendererGPU() {
                     const trackX = driver.x === undefined || driver.x === 'mouse'
                     const trackY = driver.y === undefined || driver.y === 'mouse'
 
-                    // First real pointer event after seeding from the park: snap, don't spring.
+                    const reach = driver.reach ?? 1
+                    const originX = driver.originX ?? 0.5
+                    const originY = driver.originY ?? 0.5
+
+                    // First real pointer event after resting at the origin: snap, don't spring.
                     if (!state.pointerSnapped && pointerSeen) {
                         state.pointerSnapped = true
                         if (trackX) { state.currentX = pointerX; state.velocityX = 0 }
                         if (trackY) { state.currentY = pointerY; state.velocityY = 0 }
                     }
+                    // Before any pointer event the tracked axes rest at the driver's origin, not the
+                    // parked cursor (-10): reach would carry that far off the frame (a ZoomBlur
+                    // centre smearing everything, a custom component drawing nothing, thumbnails and
+                    // touch screens never seeing the shader as designed). The park itself stays put
+                    // for every other consumer of the pointer.
+                    const targetX = pointerSeen ? pointerX : originX
+                    const targetY = pointerSeen ? pointerY : originY
+                    if (!pointerSeen) {
+                        if (trackX) { state.currentX = originX; state.velocityX = 0 }
+                        if (trackY) { state.currentY = originY; state.velocityY = 0 }
+                    }
 
                     let finalX: number
                     let finalY: number
                     if (trackX) {
-                        const [nx, vx] = applySpring(state.currentX, state.velocityX, pointerX, smoothing, momentum, deltaTime)
+                        const [nx, vx] = applySpring(state.currentX, state.velocityX, targetX, smoothing, momentum, deltaTime)
                         state.currentX = nx
                         state.velocityX = vx
                         finalX = nx
@@ -2513,7 +2545,7 @@ export function shaderRendererGPU() {
                         state.velocityX = 0
                     }
                     if (trackY) {
-                        const [ny, vy] = applySpring(state.currentY, state.velocityY, pointerY, smoothing, momentum, deltaTime)
+                        const [ny, vy] = applySpring(state.currentY, state.velocityY, targetY, smoothing, momentum, deltaTime)
                         state.currentY = ny
                         state.velocityY = vy
                         finalY = ny
@@ -2522,9 +2554,6 @@ export function shaderRendererGPU() {
                         state.velocityY = 0
                     }
 
-                    const reach = driver.reach ?? 1
-                    const originX = driver.originX ?? 0.5
-                    const originY = driver.originY ?? 0.5
                     const xSign = driver.invertX ? -1 : 1
                     const ySign = driver.invertY ? -1 : 1
                     const scaledX = originX + xSign * (finalX - originX) * reach
@@ -2911,6 +2940,15 @@ export function shaderRendererGPU() {
         // RTT allocation) happens inside `ensureComposition`, and on a driver that can't
         // honour our shaders that throws every single frame. Unguarded it escapes the RAF
         // callback as an uncaught error — one console entry per frame, forever.
+        //
+        // After an uncaptured error on a shared device, the frame (build included) also runs
+        // inside this renderer's own scopes, so an error it raises is pinned on it alone.
+        const scopeDevice = attributionFrames > 0 ? root?.device : undefined
+        if (scopeDevice) {
+            attributionFrames--
+            scopeDevice.pushErrorScope('internal')
+            scopeDevice.pushErrorScope('validation')
+        }
         try {
             runFrameSequence({
                 updateDrivers: () => {
@@ -3012,6 +3050,19 @@ export function shaderRendererGPU() {
         } catch (error) {
             noteRenderFailure(error)
             return
+        } finally {
+            // Popped in `finally` (innermost first) so a throwing frame can't leave them open
+            if (scopeDevice) {
+                for (let i = 0; i < 2; i++) {
+                    scopeDevice.popErrorScope().then((gpuError) => {
+                        if (!gpuError) return
+                        attributionFrames = ATTRIBUTION_FRAMES // still failing: keep watching
+                        noteOwnGpuError(gpuError)
+                    }).catch(() => {
+                        /* device lost mid-frame — the loss handler owns recovery */
+                    })
+                }
+            }
         }
 
         if (enablePerformanceTracking) {
@@ -3549,11 +3600,18 @@ export function shaderRendererGPU() {
      *   - validation    → tolerated up to {@link MAX_UNCAPTURED_VALIDATION_ERRORS}, because a
      *     healthy renderer produces none and we don't want a single transient one to blank a
      *     working page.
+     *
+     * On a device other renderers share (the editor's tiles, the page-wide default device) an
+     * uncaptured error can't be pinned on anyone, so validation and internal errors only arm
+     * {@link ATTRIBUTION_FRAMES} of scoped frames here; the renderer whose own scope then
+     * catches errors is the one that counts them (`noteOwnGpuError`). Out-of-memory stays
+     * fatal for everyone: it is the device as a whole running out.
      */
     const attachUncapturedErrorHandler = (device: GPUDevice): void => {
         if (!device || typeof device.addEventListener !== 'function') return
         detachUncapturedErrorHandler()
         uncapturedErrorDevice = device
+        deviceListeners.set(device, (deviceListeners.get(device) ?? 0) + 1)
         uncapturedErrorHandler = (event: Event): void => {
             try {
                 event.preventDefault()
@@ -3561,25 +3619,17 @@ export function shaderRendererGPU() {
                 /* non-cancelable in some polyfills — nothing else we can do */
             }
             const gpuError = (event as {error?: unknown}).error
-            authorError('[gpu] uncaptured device error (a custom WGSL body that fails to compile reports here — read the message for the line):', gpuError)
             if (typeof GPUOutOfMemoryError !== 'undefined' && gpuError instanceof GPUOutOfMemoryError) {
+                authorError('[gpu] uncaptured device error:', gpuError)
                 fail('out-of-memory', gpuError)
                 return
             }
-            if (typeof GPUInternalError !== 'undefined' && gpuError instanceof GPUInternalError) {
-                fail('gpu-error', gpuError)
+            if ((deviceListeners.get(device) ?? 0) > 1) {
+                // Shared: find out whose it is before anyone stops (logged by whoever owns it)
+                attributionFrames = ATTRIBUTION_FRAMES
                 return
             }
-            // Counted within a window, not for the renderer's life: an author iterating on WGSL
-            // trips a few per broken edit, and a lifetime count latched the frame black until a
-            // page reload, with every fixed revision after it drawing nothing.
-            const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-            if (now - validationWindowStart > VALIDATION_ERROR_WINDOW_MS) {
-                validationWindowStart = now
-                uncapturedValidationErrors = 0
-            }
-            uncapturedValidationErrors++
-            if (uncapturedValidationErrors >= MAX_UNCAPTURED_VALIDATION_ERRORS) fail('gpu-error', gpuError)
+            noteOwnGpuError(gpuError)
         }
         device.addEventListener('uncapturederror', uncapturedErrorHandler)
     }
@@ -3591,9 +3641,45 @@ export function shaderRendererGPU() {
             } catch {
                 /* ignore */
             }
+            const left = (deviceListeners.get(uncapturedErrorDevice) ?? 1) - 1
+            if (left > 0) deviceListeners.set(uncapturedErrorDevice, left)
+            else deviceListeners.delete(uncapturedErrorDevice)
         }
         uncapturedErrorDevice = null
         uncapturedErrorHandler = null
+        attributionFrames = 0
+    }
+
+    /**
+     * A device error known to be this renderer's: raised in one of its own scoped frames, or
+     * uncaptured on a device nobody else uses. Internal errors stop it at once; validation
+     * errors stop it only past {@link MAX_UNCAPTURED_VALIDATION_ERRORS} within a window, and a
+     * composition carrying custom WGSL is marked broken instead (it draws nothing until a fixed
+     * body or another structural change), which a later edit can recover from.
+     */
+    const noteOwnGpuError = (gpuError: unknown): void => {
+        if (failureReason) return
+        authorError('[gpu] device error (a custom WGSL body that fails to compile reports here — read the message for the line):', gpuError)
+        if (typeof GPUInternalError !== 'undefined' && gpuError instanceof GPUInternalError) {
+            fail('gpu-error', gpuError)
+            return
+        }
+        const onScreen = boundComposition
+        if (onScreen?.ir.usesCustomWgsl && !onScreen.broken) {
+            const message = (gpuError as {message?: unknown} | null)?.message
+            markBroken(onScreen, typeof message === 'string' ? message : String(gpuError))
+            return
+        }
+        // Counted within a window, not for the renderer's life: an author iterating on WGSL
+        // trips a few per broken edit, and a lifetime count latched the frame black until a
+        // page reload, with every fixed revision after it drawing nothing.
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        if (now - validationWindowStart > VALIDATION_ERROR_WINDOW_MS) {
+            validationWindowStart = now
+            uncapturedValidationErrors = 0
+        }
+        uncapturedValidationErrors++
+        if (uncapturedValidationErrors >= MAX_UNCAPTURED_VALIDATION_ERRORS) fail('gpu-error', gpuError)
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────

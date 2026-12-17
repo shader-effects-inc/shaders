@@ -40,3 +40,38 @@ describe('frame tracker — once per frame', () => {
         expect(t.values.frame).toBe(2)
     })
 })
+
+describe('frame tracker — pointerPresence', () => {
+    it('eases in over ~0.35 s when the pointer arrives and back out when it leaves, at any frame rate', () => {
+        const run = (fps: number) => {
+            const t = createFrameTracker(params(), false)
+            const dt = 1 / fps
+            const seen: number[] = []
+            let id = 0
+            // 0.2 s over the canvas, then 0.5 s away
+            for (let s = 0; s < 0.2 - 1e-9; s += dt) {
+                t.update(frame({elapsed: ++id * dt, frameId: id, deltaTime: dt}))
+                seen.push(t.values.pointerPresence)
+            }
+            const midway = t.values.pointerPresence
+            for (let s = 0; s < 0.5 - 1e-9; s += dt) t.update(frame({elapsed: ++id * dt, frameId: id, deltaTime: dt, pointerActive: false}))
+            return {midway, seen, after: t.values.pointerPresence, over: t.values.pointerOver}
+        }
+        const at60 = run(60)
+        const at120 = run(120)
+        expect(at60.seen[0]).toBeGreaterThan(0)
+        expect(at60.seen[0]).toBeLessThan(0.05)
+        expect(at60.midway).toBeGreaterThan(0.4)
+        expect(at60.midway).toBeLessThan(1)
+        expect(Math.abs(at60.midway - at120.midway)).toBeLessThan(0.02)
+        for (let i = 1; i < at60.seen.length; i++) expect(at60.seen[i]).toBeGreaterThanOrEqual(at60.seen[i - 1])
+        expect(at60.over).toBe(0)
+        expect(at60.after).toBe(0)
+    })
+
+    it('reaches exactly 1 while the pointer stays', () => {
+        const t = createFrameTracker(params(), false)
+        for (let id = 1; id <= 30; id++) t.update(frame({elapsed: id / 60, frameId: id, deltaTime: 1 / 60}))
+        expect(t.values.pointerPresence).toBe(1)
+    })
+})

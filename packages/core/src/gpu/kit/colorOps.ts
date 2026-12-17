@@ -12,6 +12,7 @@ import {hash12} from './noise'
 import {luma709Dot} from './tone'
 
 const TWO_PI = TAU
+const TWO_THIRDS = 0.6666666666666666
 
 /**
  * Hue rotation via Rodrigues' rotation of RGB around the (1,1,1) achromatic axis. Takes RAW
@@ -231,11 +232,14 @@ export const gradientMapCosine = tgpu.fn([d.f32, d.f32, d.vec3f, d.vec3f, d.vec3
 
 /**
  * Custom cyclic ramp phase: t → (segmentFraction, segmentIndex) for the low→mid→high→low cycle,
- * scrolled by phase. The per-segment color blends happen at builder level.
+ * scrolled by phase. t spans the first two thirds of the ring (low→mid→high), so with no scroll
+ * the darkest pixels map to low and the brightest to high; the third segment (high→low) only shows
+ * while phase scrolls, and keeps the loop seamless. The per-segment color blends happen at
+ * builder level.
  */
 export const gradientMapCustomPhase = tgpu.fn([d.f32, d.f32], d.vec2f)((t, phase) => {
     'use gpu'
-    const t01 = std.fract(t + phase)
+    const t01 = std.fract(t * TWO_THIRDS + phase)
     const t3 = t01 * 3.0
     return d.vec2f(std.fract(t3), std.floor(t3))
 })

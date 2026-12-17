@@ -55,6 +55,8 @@ function makeRoot(device: unknown) {
 function makeDevice(limits: Record<string, number> = {}): GPUDevice & {
     dispatch: (error: unknown) => boolean
     lose: (reason: string) => void
+    /** What every popErrorScope resolves to (null: the scope was clean). */
+    scopeError: unknown
 } {
     const target = new EventTarget()
     let resolveLost!: (info: {reason: string; message: string}) => void
@@ -69,6 +71,9 @@ function makeDevice(limits: Record<string, number> = {}): GPUDevice & {
         addEventListener: target.addEventListener.bind(target),
         removeEventListener: target.removeEventListener.bind(target),
         destroy: () => {},
+        scopeError: null as unknown,
+        pushErrorScope: () => {},
+        popErrorScope: () => Promise.resolve(device.scopeError),
         dispatch(error: unknown): boolean {
             // `cancelable` mirrors the real GPUUncapturedErrorEvent; dispatchEvent returns
             // false once a listener has called preventDefault(), which is exactly the signal
@@ -78,7 +83,7 @@ function makeDevice(limits: Record<string, number> = {}): GPUDevice & {
             return target.dispatchEvent(event)
         },
     }
-    return device as unknown as GPUDevice & {dispatch: (error: unknown) => boolean; lose: (reason: string) => void}
+    return device as unknown as GPUDevice & {dispatch: (error: unknown) => boolean; lose: (reason: string) => void; scopeError: unknown}
 }
 
 /**
@@ -110,7 +115,7 @@ function mountOneNode(r: ReturnType<typeof shaderRendererGPU>): void {
 }
 
 const {shaderRendererGPU} = await import('@coreroot/gpu/index')
-const {__resetWebGPUSupportProbe, __resetGpuUnusable, isWebGPUSupported} = await import('@coreroot/gpu/support')
+const {__resetWebGPUSupportProbe, __resetGpuUnusable, getGpuUnusableReason, isWebGPUSupported} = await import('@coreroot/gpu/support')
 const {__resetDefaultRoot} = await import('@coreroot/gpu/root')
 
 /** Spies on every console method, asserting the library stays silent by default. */
@@ -316,6 +321,63 @@ describe('uncaptured device errors', () => {
 
         expect(device.dispatch(new Error('late error'))).toBe(true) // nobody canceled it
         expect(r.getFailureReason()).toBeNull()
+    })
+})
+
+describe('errors on a device several renderers share', () => {
+    /**
+     * The editor's tiles (and every shader on a page, through the default device) share one
+     * GPUDevice. An uncaptured error there can't say whose call raised it, so it must not count
+     * against every renderer: one tile's bad pipeline once stopped every tile in the editor.
+     */
+    it('an uncaptured flood stops nobody, and leaves no page-wide verdict', async () => {
+        const device = makeDevice()
+        mocks.device = device
+        silenceGuard()
+        const a = shaderRendererGPU()
+        const b = shaderRendererGPU()
+        await a.initialize({canvas: makeCanvas()})
+        await b.initialize({canvas: makeCanvas()})
+
+        for (let i = 0; i < 40; i++) device.dispatch(new Error('validation error'))
+        await settle()
+
+        expect(a.getFailureReason()).toBeNull()
+        expect(b.getFailureReason()).toBeNull()
+        expect(getGpuUnusableReason()).toBeNull()
+        a.cleanup()
+        b.cleanup()
+    })
+
+    it('stops only the renderer whose own scoped frames catch the errors', async () => {
+        const device = makeDevice()
+        mocks.device = device
+        silenceGuard()
+        const culprit = shaderRendererGPU()
+        const neighbour = shaderRendererGPU()
+        const culpritSaw = vi.fn()
+        culprit.setOnUnavailable(culpritSaw)
+        await culprit.initialize({canvas: makeCanvas()})
+        await neighbour.initialize({canvas: makeCanvas()})
+
+        // Arms both renderers' scoped frames; only the culprit's frames raise errors
+        device.dispatch(new Error('validation error'))
+        device.scopeError = new Error('Invalid ShaderModule')
+        for (let i = 0; i < 20; i++) await culprit.renderAndWait()
+        await settle()
+        device.scopeError = null
+        for (let i = 0; i < 5; i++) await neighbour.renderAndWait()
+        await settle()
+
+        expect(culpritSaw).toHaveBeenCalledWith('gpu-error', expect.anything())
+        expect(neighbour.getFailureReason()).toBeNull()
+
+        // Renderer-specific: a new shader on the page still starts
+        const next = shaderRendererGPU()
+        await next.initialize({canvas: makeCanvas()})
+        expect(next.getFailureReason()).toBeNull()
+        next.cleanup()
+        neighbour.cleanup()
     })
 })
 

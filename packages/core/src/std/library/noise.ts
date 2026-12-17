@@ -44,7 +44,14 @@ export const hash21 = libFn({
     family: 'noise',
     signature: 'hash21(p: vec2f) -> f32  // 0..1',
     doc: 'A random number from a 2D point, e.g. one value per grid cell with hash21(floor(uv * 10.0)).',
+    // Each component goes through lowbias32 first (as in hash11), y with its own seed so (a, b)
+    // and (b, a) differ: raw float bits of whole numbers differ only in their top bits.
     code: `
+fn _hash21_mix(v: u32) -> u32 {
+    var x = (v ^ (v >> 16u)) * 0x7feb352du;
+    x = (x ^ (x >> 15u)) * 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
 fn _hash21_pcg(v: u32) -> u32 {
     let state = v * 747796405u + 2891336453u;
     let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -52,7 +59,9 @@ fn _hash21_pcg(v: u32) -> u32 {
 }
 fn hash21(p: vec2f) -> f32 {
     let bits = bitcast<vec2u>(select(p, vec2f(0.0), p == vec2f(0.0)));
-    return f32(_hash21_pcg(bits.x + _hash21_pcg(bits.y)) >> 8u) * (1.0 / 16777216.0);
+    let mx = _hash21_mix(bits.x);
+    let my = _hash21_mix(bits.y ^ 0x9e3779b9u);
+    return f32(_hash21_pcg(mx + _hash21_pcg(my)) >> 8u) * (1.0 / 16777216.0);
 }
 `,
 })
@@ -62,7 +71,13 @@ export const hash22 = libFn({
     family: 'noise',
     signature: 'hash22(p: vec2f) -> vec2f  // each 0..1',
     doc: 'Two independent random numbers from a 2D point, e.g. a random offset per cell.',
+    // lowbias32 per component first, as in hash21.
     code: `
+fn _hash22_mix(v: u32) -> u32 {
+    var x = (v ^ (v >> 16u)) * 0x7feb352du;
+    x = (x ^ (x >> 15u)) * 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
 fn _hash22_pcg2d(u: vec2u) -> vec2u {
     var v = u * 1664525u + 1013904223u;
     v.x += v.y * 1664525u;
@@ -75,7 +90,8 @@ fn _hash22_pcg2d(u: vec2u) -> vec2u {
 }
 fn hash22(p: vec2f) -> vec2f {
     let bits = bitcast<vec2u>(select(p, vec2f(0.0), p == vec2f(0.0)));
-    return vec2f(_hash22_pcg2d(bits) >> vec2u(8u)) * (1.0 / 16777216.0);
+    let mixed = vec2u(_hash22_mix(bits.x), _hash22_mix(bits.y ^ 0x9e3779b9u));
+    return vec2f(_hash22_pcg2d(mixed) >> vec2u(8u)) * (1.0 / 16777216.0);
 }
 `,
 })
@@ -85,7 +101,13 @@ export const hash33 = libFn({
     family: 'noise',
     signature: 'hash33(p: vec3f) -> vec3f  // each 0..1',
     doc: 'Three independent random numbers from a 3D point, e.g. a random colour per cell, or a per-cell value that also depends on a seed in z.',
+    // lowbias32 per component first, as in hash21.
     code: `
+fn _hash33_mix(v: u32) -> u32 {
+    var x = (v ^ (v >> 16u)) * 0x7feb352du;
+    x = (x ^ (x >> 15u)) * 0x846ca68bu;
+    return x ^ (x >> 16u);
+}
 fn _hash33_pcg3d(u: vec3u) -> vec3u {
     var v = u * 1664525u + 1013904223u;
     v.x += v.y * v.z;
@@ -99,7 +121,8 @@ fn _hash33_pcg3d(u: vec3u) -> vec3u {
 }
 fn hash33(p: vec3f) -> vec3f {
     let bits = bitcast<vec3u>(select(p, vec3f(0.0), p == vec3f(0.0)));
-    return vec3f(_hash33_pcg3d(bits) >> vec3u(8u)) * (1.0 / 16777216.0);
+    let mixed = vec3u(_hash33_mix(bits.x), _hash33_mix(bits.y ^ 0x9e3779b9u), _hash33_mix(bits.z ^ 0x85ebca6bu));
+    return vec3f(_hash33_pcg3d(mixed) >> vec3u(8u)) * (1.0 / 16777216.0);
 }
 `,
 })

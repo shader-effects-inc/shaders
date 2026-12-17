@@ -28,7 +28,9 @@ function argExpr(arg: OpArg | undefined, props: Readonly<Record<string, PropConf
     if (arg === undefined) return floatLiteral(fallback, what)
     if (typeof arg === 'number') return floatLiteral(arg, what)
     if (!props[arg.name]) throw new Error(`p('${arg.name}') is not a prop of this component`)
-    return arg.name
+    // The uniform itself, not the bare name: the op bodies declare locals (`c`, `r`, `n`…) that
+    // would hide a prop of the same name.
+    return `_p.${arg.name}`
 }
 
 /** A grid step's per-cell WGSL body (returns the cell's new vec4f). */
@@ -112,6 +114,9 @@ function deriveBody(op: GridDeriveOp): string {
     return op.body
 }
 
+/** What `gridSize` reads in a helper a grid body calls: the size of the texture the step writes. */
+const GRID_HELPER_NAMES: ReadonlyMap<string, string> = new Map([['gridSize', 'vec2i(textureDimensions(_out))']])
+
 /** The cell-step prelude every grid module gets: read/readPrev/cellUV/gridSize. */
 const GRID_DECLS = `fn read(c: vec2i) -> vec4f { return textureLoad(_cur, clamp(c, vec2i(0), vec2i(textureDimensions(_cur)) - vec2i(1)), 0); }
 fn readPrev(c: vec2i) -> vec4f { return textureLoad(_prev, clamp(c, vec2i(0), vec2i(textureDimensions(_prev)) - vec2i(1)), 0); }
@@ -191,6 +196,8 @@ export function buildGrid(ctx: InputBuildContext, config: GridSimConfig): InputI
             ],
             textureReads: reads,
             workgroup: [8, 8],
+            // A body gets gridSize as a parameter; a helper it calls reads the same size by name.
+            helperNames: GRID_HELPER_NAMES,
         })
     }
     const threads = () => [size.width, size.height] as const

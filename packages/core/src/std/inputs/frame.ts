@@ -1,6 +1,7 @@
 /**
  * The per-frame values a component's WGSL reads by name: `time`, `dt`, `frame`, `pointer`,
- * `pointerVelocity`, `pointerDown`, `idle`, plus the press log `events` reads. One tracker per
+ * `pointerVelocity`, `pointerDown`, `idle`, `pointerOver`, `pointerPresence`, plus the press log
+ * `events` reads. One tracker per
  * component instance, updated once per frame and shared by its inputs and its body.
  */
 // Maintainer notes. The renderer hands `onBeforeRender` callbacks its reusable frame params
@@ -18,6 +19,8 @@ export const MAX_DT = 1 / 20
 const TELEPORT_UV = 0.25
 /** How quickly the velocity estimate follows the pointer (per second). */
 const VELOCITY_RESPONSE = 18
+/** Seconds `pointerPresence` takes to ease fully in when the pointer arrives (and out when it leaves). */
+export const PRESENCE_SECONDS = 0.35
 
 export interface FramePress {
     readonly x: number
@@ -42,6 +45,12 @@ export interface FrameValues {
     idle: number
     /** 1 while a real pointer is over the canvas, else 0 (the pointer then holds its last place). */
     pointerOver: number
+    /**
+     * `pointerOver` eased over {@link PRESENCE_SECONDS}, in real seconds whatever the layer's
+     * speed: 0 → 1 as the pointer arrives and back as it leaves, so an effect can blend between
+     * a rest state and the pointer (`mix(rest, pointer, pointerPresence)`) without a jump.
+     */
+    pointerPresence: number
 }
 
 export interface FrameTracker {
@@ -78,7 +87,7 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
     const values: FrameValues = {
         time: 0, dt: 0, frame: 0, aspect: 1,
         viewport: [params.dimensions.width, params.dimensions.height],
-        pointer: [0.5, 0.5], pointerVelocity: [0, 0], pointerDown: 0, idle: 0, pointerOver: 0,
+        pointer: [0.5, 0.5], pointerVelocity: [0, 0], pointerDown: 0, idle: 0, pointerOver: 0, pointerPresence: 0,
     }
     let lastFrameKey = Number.NaN
     let prevLayerTime = 0
@@ -90,6 +99,8 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
     })
     let ownClock = 0
     let havePointer = false
+    /** `pointerPresence` before easing: a linear ramp toward pointerOver. */
+    let presenceRamp = 0
     let pressIds = new WeakMap<object, number>()
     let pressCount = 0
     let clicks: readonly {x: number; y: number; time: number}[] = []
@@ -172,6 +183,13 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
             // a pointer leaving keeps its place), which must not count as hovering.
             const inside = px >= 0 && px <= 1 && py >= 0 && py <= 1
             values.pointerOver = inside && (frame as {pointerActive?: boolean}).pointerActive ? 1 : 0
+            // A linear ramp by the real (clamped) frame step, eased with smoothstep: frame-rate
+            // independent, and it starts and settles gently
+            const step = dt / PRESENCE_SECONDS
+            presenceRamp = values.pointerOver > presenceRamp
+                ? Math.min(values.pointerOver, presenceRamp + step)
+                : Math.max(values.pointerOver, presenceRamp - step)
+            values.pointerPresence = presenceRamp * presenceRamp * (3 - 2 * presenceRamp)
             if (frame.clicks !== clicks) {
                 clicks = frame.clicks ?? []
             }
