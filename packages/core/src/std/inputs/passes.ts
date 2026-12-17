@@ -110,13 +110,24 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
                     return [step]
                 }
                 const frameValues = frameRead.map((name) => ctx.frame.values[name])
-                const propValues = propsRead.map((name) => mod.params.getCpuValue(name))
+                const propValues = propsRead.map((name) => propSnapshot(mod.params.getCpuValue(name)))
                 if (reuse.same(textures, [target.width(), target.height(), frameValues, propValues])) return []
                 runs++
                 return [step]
             },
         }
     })
+}
+
+/**
+ * A prop's value as plain numbers, read the way the uniform writer reads it. A colour or position
+ * comes as a live view of its field (which refers back to itself), so it is copied component by
+ * component, never serialised as an object.
+ */
+function propSnapshot(raw: unknown): number | number[] {
+    if (typeof raw === 'number') return raw
+    const view = raw as {x?: number; y?: number; z?: number; w?: number} | undefined
+    return [view?.x ?? 0, view?.y ?? 0, view?.z ?? 0, view?.w ?? 0]
 }
 
 export interface DownsampleInput extends InputNode {

@@ -4,6 +4,9 @@ import {pass, buffer, struct, directionalBlur, downsample} from '@coreroot/std/i
 import {inputsCompute, planInputs} from '@coreroot/std/inputs/graph'
 import {withBuilder, type InputTexture} from '@coreroot/std/inputs/types'
 import type {GpuFragmentParams} from '@coreroot/gpu/contract'
+import {createUniformStore, type FieldHandle} from '@coreroot/gpu/uniformStore'
+import {d} from '@coreroot/gpu/kit'
+import {transformColor} from '@coreroot/utilities/transformations'
 
 /**
  * `pass`, `downsample` and `directionalBlur` run again only when something they read changes.
@@ -90,7 +93,25 @@ describe('pass — runs again only when something it reads changes', () => {
         expect(steps()).toBe(0)
     })
 
-    it('runs every frame while it reads the clock', async () => {
+    it('keys a colour prop by its components: the live field view the renderer hands over', async () => {
+        // The composer's getCpuValue returns the field's VectorFieldView, which refers back to its
+        // handle (and the handle to it): serialising it whole would throw
+        const store = createUniformStore({createBuffer: vi.fn()} as never)
+        const {tint} = store.defineNode('n', [{name: 'tint', schema: d.vec3f, initial: [1, 0.5, 0]}]) as unknown as {tint: FieldHandle}
+        const {steps} = await build(
+            {glow: pass(wgsl`return vec4f(tint, 1.0);`)},
+            {tint: tint.value},
+            {tint: {default: '#ff8800', transform: transformColor}},
+        )
+        expect(steps()).toBe(1)
+        expect(steps()).toBe(0)
+        // The same view, a new colour inside it
+        tint.value = [0, 0.5, 1]
+        expect(steps()).toBe(1)
+        expect(steps()).toBe(0)
+    })
+
+        it('runs every frame while it reads the clock', async () => {
         const {steps} = await build({waves: pass(wgsl`return vec4f(sin(time), 0.0, 0.0, 1.0);`)})
         expect(steps()).toBe(1)
         expect(steps()).toBe(1)
