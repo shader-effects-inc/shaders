@@ -197,6 +197,13 @@ export interface FrameGateState {
      * off-screen 1 FPS throttle.
      */
     minInterval?: number
+    /**
+     * The last frame had nothing to compose (it drew nothing) and layers have registered since.
+     * The on-screen cap spaces out frames that draw, so it doesn't hold this one back: a host
+     * that registers its layers right after `initialize()` starts building on the very next
+     * frame instead of one frame later. The off-screen throttle is unchanged.
+     */
+    afterEmptyFrame?: boolean
 }
 
 export interface FrameGateResult {
@@ -226,7 +233,7 @@ export function frameGate(now: number, state: FrameGateState): FrameGateResult {
         if (!isVisible && !forceFullFrameRate && sinceLast < OFF_SCREEN_FPS_INTERVAL) {
             return {render: false, deltaTime}
         }
-        if ((isVisible || forceFullFrameRate) && sinceLast < Math.max(MIN_FRAME_INTERVAL, minInterval)) {
+        if ((isVisible || forceFullFrameRate) && !state.afterEmptyFrame && sinceLast < Math.max(MIN_FRAME_INTERVAL, minInterval)) {
             return {render: false, deltaTime}
         }
     }

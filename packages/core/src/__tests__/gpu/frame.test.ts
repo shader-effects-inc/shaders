@@ -132,6 +132,20 @@ describe('frameGate (throttle port of renderer.ts:4108)', () => {
         expect(frameGate(now, {lastRenderTime: now - 100, isVisible: false, forceFullFrameRate: true}).render).toBe(true)
         expect(frameGate(now, {lastRenderTime: now - 5, isVisible: false, forceFullFrameRate: true}).render).toBe(false)
     })
+    it('lets the frame after an empty one through the 60fps cap, with its real delta', () => {
+        // initialize() draws a frame before the host has registered a root; the layers that
+        // arrive right after must not wait out the cap for a frame that drew nothing
+        const now = 5000
+        const held = frameGate(now, {lastRenderTime: now - 5, isVisible: true, forceFullFrameRate: false})
+        expect(held.render).toBe(false)
+        const through = frameGate(now, {lastRenderTime: now - 5, isVisible: true, forceFullFrameRate: false, afterEmptyFrame: true})
+        expect(through.render).toBe(true)
+        expect(through.deltaTime).toBeCloseTo(0.005, 9)
+        // A host's own frame-rate cap is skipped the same way
+        expect(frameGate(now, {lastRenderTime: now - 5, isVisible: true, forceFullFrameRate: false, minInterval: 66, afterEmptyFrame: true}).render).toBe(true)
+        // Off-screen keeps its 1 FPS throttle
+        expect(frameGate(now, {lastRenderTime: now - 5, isVisible: false, forceFullFrameRate: false, afterEmptyFrame: true}).render).toBe(false)
+    })
     it('clamps a long delta to 0.1s', () => {
         const r = frameGate(10000, {lastRenderTime: 5000, isVisible: true, forceFullFrameRate: false})
         expect(r.render).toBe(true)
