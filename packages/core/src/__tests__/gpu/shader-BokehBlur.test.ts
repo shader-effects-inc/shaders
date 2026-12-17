@@ -205,7 +205,7 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         expect(after).toBeGreaterThan(before)
     })
 
-    it('getComputeNodes returns the prefilter then the gather each frame', () => {
+    it('getComputeNodes returns the params write, the prefilter and the gather', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'bokeh', def: BokehBlur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
@@ -213,8 +213,9 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         ])
         const ir = composeNodeTree(registry, composeOpts(root))
         const steps = ir.computeSteps[0].getComputeNodes({})
-        // Downsample the child to the gather's resolution, then gather from that small copy.
-        expect(steps?.length).toBe(2)
+        // Write the params, downsample the child to the gather's resolution, then gather from
+        // that small copy.
+        expect(steps?.length).toBe(3)
     })
 })
 
@@ -315,7 +316,7 @@ describe('BokehBlur (d) map-driven radius → variable gather', () => {
     it('getComputeNodes still returns a single pass (per-pixel radius folded into the gather)', () => {
         const {ir} = mapDrivenIr()
         const steps = ir.computeSteps[0].getComputeNodes({})
-        expect(steps?.length).toBe(1)
+        expect(steps?.length).toBe(2) // the params write + the gather
     })
 })
 

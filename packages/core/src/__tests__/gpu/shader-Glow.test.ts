@@ -124,10 +124,10 @@ describe('Glow (a) compute → RTT input → bloom composite', () => {
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the pre-pass + the two variable-blur passes (3 steps)', () => {
+    it('getComputeNodes returns the params write, the pre-pass and the two variable-blur passes (4 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
     })
 
     it('bindInputs resolves the child RTT key and builds the pre-pass bind group', () => {
@@ -224,7 +224,7 @@ describe('Glow (c3) size map driver activates the variable pre-pass path', () =>
     it('a `map` driver on size binds child + map source; a map keeps the pass even when base size is 0', () => {
         const {result, steps, requested} = invokeCompute(true, 0)
         expect(result).not.toBeNull() // size=0 bypass does NOT apply to the map path
-        expect(steps).toBe(3) // pre-pass + variable H + variable V
+        expect(steps).toBe(4) // params write + pre-pass + variable H + variable V
         expect(new Set(requested).size).toBe(2) // child RTT + map source both resolved
         expect(requested).toContain('src')
     })

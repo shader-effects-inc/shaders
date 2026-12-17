@@ -43,6 +43,7 @@ import {createGuardedCompute, type ComputeStep, type KitComputePipeline} from '.
 import {call, ZERO} from '../composer'
 import type {Expr, GpuComputeNode, GpuFragmentParams, GpuMapInfo, GpuMapWindow, KitTexture} from '../contract'
 import {unpremultiplyAlpha} from './blend'
+import {computeReuse} from './reuse'
 import * as constants from './constants'
 
 /** Degrees → radians (module const; `Math.*` inside a `'use gpu'` body is unproven — kit convention). */
@@ -1062,6 +1063,8 @@ export function aspectAwareComputeRes(canvasWidth: number, canvasHeight: number)
 // compute-unavailable fallback covers both (see `composeBlurredOverSharp`).
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
+export {computeReuse, type ComputeReuse} from './reuse'
+
 /** What a `compute` hook returns. */
 type BlurComputeNode = NonNullable<ReturnType<GpuComputeNode>>
 
@@ -1095,9 +1098,12 @@ export function withFixedBlurCompute(params: GpuFragmentParams, config: FixedBlu
     const gaussian = createGaussianBlurCompute(root, null, canvas.width, canvas.height, onCleanup, config.halfKernel)
     const blurredTexture = registerComputeTexture(gaussian.outputTexture)
 
+    // Same child and radius as the last dispatch: the blurred buffer already holds the result
+    const reuse = computeReuse()
     onResize(({width, height}) => {
         const next = canvasPixels({width, height})
         gaussian.setInputDimensions(next.width, next.height)
+        reuse.reset()
     })
 
     return {
@@ -1105,9 +1111,12 @@ export function withFixedBlurCompute(params: GpuFragmentParams, config: FixedBlu
         bindInputs: (resolve) => {
             const src = resolve(childTexture.key)
             if (src) gaussian.setInputTexture(src.texture as never)
+            reuse.reset()
         },
         getComputeNodes: () => {
-            gaussian.updateRadius(config.radius())
+            const radius = config.radius()
+            if (reuse.same([childTexture], radius)) return []
+            gaussian.updateRadius(radius)
             return gaussian.computeSteps
         },
     }
@@ -1174,14 +1183,17 @@ export function withVariableBlurCompute(params: GpuFragmentParams, config: Varia
             fill.kernel(cx, cy)
         }, {...fillStepOpts, bindGroup: root.createBindGroup(fill.layout as never, {blurMap, params: fillParams.buffer} as never)})
 
+    const reuse = computeReuse()
     onResize(({width, height}) => {
         canvas = canvasPixels({width, height})
         variable.setInputDimensions(canvas.width, canvas.height)
+        reuse.reset()
     })
 
     return {
         outputs: {childTexture, [outputKey]: blurredTexture},
         bindInputs: (resolve) => {
+            reuse.reset()
             const src = resolve(childTexture.key)
             if (src) variable.setInputTexture(src.texture as never)
             if (!source) return
@@ -1194,13 +1206,15 @@ export function withVariableBlurCompute(params: GpuFragmentParams, config: Varia
             }
         },
         getComputeNodes: () => {
-            fillParams.write(config.fillValues(canvas, source?.window()) as never)
-            if (config.detail) {
-                const dials = config.detail()
-                variable.setDetail(dials.jitter, dials.dispersion)
-            }
-            // Fill the radius map first; the variable H/V passes then read it per pixel.
-            return [fillStep, ...variable.computeSteps]
+            const values = config.fillValues(canvas, source?.window())
+            const dials = config.detail?.()
+            // Same child, map source and values as the last dispatch: the result is already there
+            if (reuse.same([childTexture, source?.sourceTexture], [values, dials])) return []
+            if (dials) variable.setDetail(dials.jitter, dials.dispersion)
+            // The params write is a step of the dispatch: it's this compute's own buffer, not new
+            // content for the frame's passes (the renderer counts other queue writes as content).
+            // Then fill the radius map; the variable H/V passes read it per pixel.
+            return [() => fillParams.write(values as never), fillStep, ...variable.computeSteps]
         },
     }
 }
@@ -1254,8 +1268,10 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
     const blurredTexture = registerComputeTexture(variable.outputTexture)
 
     // Only the extract's child-RTT coord scaling changes on resize; the compute buffers are fixed.
+    const reuse = computeReuse()
     onResize(({width, height}) => {
         canvas = canvasPixels({width, height})
+        reuse.reset()
     })
 
     const graph = mapInfo && config.buildExtractMap
@@ -1272,6 +1288,7 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
         outputs: {childTexture, [outputKey]: blurredTexture},
         // The child RTT (and the size-map source) are allocated after composition.
         bindInputs: (resolve) => {
+            reuse.reset()
             const src = resolve(childTexture.key)
             if (!src) return
             const mapSrc = mapInfo ? resolve(mapInfo.sourceTexture.key) : undefined
@@ -1291,8 +1308,9 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
             const values: Record<string, number> = mapInfo
                 ? {threshold, inputWidth: canvas.width, inputHeight: canvas.height, ...remapWindowValues(mapInfo.window())}
                 : {threshold, size: config.radius(), inputWidth: canvas.width, inputHeight: canvas.height}
-            prepassParams.write(values as never)
-            return [prepassStep, ...variable.computeSteps]
+            if (reuse.same([childTexture, mapInfo?.sourceTexture], values)) return []
+            // Written as a step of the dispatch (see withVariableBlurCompute)
+            return [() => prepassParams.write(values as never), prepassStep, ...variable.computeSteps]
         },
     }
 }

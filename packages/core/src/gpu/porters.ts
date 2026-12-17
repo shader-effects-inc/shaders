@@ -31,6 +31,7 @@ export {moduleScoped, withModuleScoped, callModuleScoped, type ModuleScoped} fro
 // guarded pipeline here, exactly as kit/blur does internally. Shaders that only consume a kit blur
 // (Blur/ChannelBlur) don't need it. Types come along for the compute hook's step arrays.
 export {createGuardedCompute, type ComputeStep, type KitComputePipeline} from './compute'
+export {computeReuse, type ComputeReuse} from './kit/reuse'
 // state-buffer primitives for standalone simulation compute shaders (PixelSort's odd-even sort
 // offset buffers, and the particle/feedback sims). `createStateBuffer` allocates a persistent GPU
 // array buffer. `createPingPongPair` is the ping-pong primitive to reach for: it is generic over one
@@ -234,6 +235,18 @@ export const rootPassthrough: GpuShaderDefinition = {
  *                  Pass `_animTime_<key>` to read an EXTRA clock declared via
  *                  `extraAnimatedTimes: {<key>: '<speedProp>'}` (FlowField's evolution clock).
  */
+/**
+ * The global clock as this node should read it: its `_clock` field when the definition declares
+ * `clockGates` (held still while those props are 0, so a still layer can skip frames), else
+ * `ctx.time`. Same value as `ctx.time` whenever the layer moves.
+ */
+export function nodeClock(params: {uniforms: Record<string, Expr>; ctx?: {time: Expr}}): Expr {
+    const clock = params.uniforms._clock
+    if (clock) return clock
+    if (!params.ctx) throw new Error('nodeClock: no ctx and no `_clock` field (declare clockGates)')
+    return params.ctx.time
+}
+
 export function animatedTime(
     params: {props: Expr; uniforms: Record<string, Expr>},
     seedName?: string,

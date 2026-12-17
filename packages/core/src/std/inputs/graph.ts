@@ -16,6 +16,7 @@ import {isWgslLibFn, type WgslLibFn} from '../wgslLibrary'
 import {identifiersIn} from '../wgslSource'
 import {imageTexture, layerTexture} from '../wgslResources'
 import {frameTracker} from './frame'
+import {textureVersion} from '../../gpu/passManager'
 import {helperReach} from './module'
 import {premultipliedKeys} from './self'
 import {
@@ -274,6 +275,7 @@ export function inputsCompute(
                 current: () => entry.resource?.texture ?? null,
                 premultiplied,
                 format,
+                version: () => textureVersion(kit.key),
                 size: () => lateSize(entry.resource) ?? {width: params.dimensions.width, height: params.dimensions.height},
             }
         }

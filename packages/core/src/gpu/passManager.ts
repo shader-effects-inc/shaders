@@ -23,6 +23,36 @@ import type {SharedPass} from './sharedPipelines'
 /** The last pass draws every layer that isn't rendered to a texture of its own, so their cost is in it. */
 const FINAL_PASS_LABEL = 'final composite (every layer drawn straight to the frame)'
 import {debugError, debugWarn} from './support'
+import {uncounted} from './queueWrites'
+
+/**
+ * What changed since the last frame, for skipping passes whose inputs didn't (see `render`).
+ * Read once per frame, after compute collection and its uniform flush.
+ */
+export interface FrameChanges {
+    /** Draw every pass: first frame, resize, a synthetic/export frame, a GPU profile. */
+    force: boolean
+    /** Uniform struct members whose values changed (`n_<k>`, `_sys.<field>`). */
+    members: ReadonlySet<string>
+    /**
+     * Something wrote to the GPU queue outside the uniform flush and compute dispatch (a texture
+     * re-rastered or uploaded in place): every media texture may have changed.
+     */
+    mediaWritten: boolean
+}
+
+/** The pass manager rendering right now, so a compute hook can read texture versions (see textureVersion). */
+let rendering: {textureVersion(key: string): number} | null = null
+
+/**
+ * The content version of a composition texture, for a compute hook deciding whether its input
+ * changed since it last ran. Moves whenever the texture may hold new content: an RTT when its pass
+ * draws, a compute output when its compute dispatches, a media texture when it's swapped or written.
+ * NaN outside a render, so a guard comparing it never matches and the compute runs.
+ */
+export function textureVersion(key: string): number {
+    return rendering ? rendering.textureVersion(key) : Number.NaN
+}
 
 /** A color-attachment target: the canvas context view, or an RTT texture by key. */
 type PassTarget = {kind: 'canvas'} | {kind: 'rtt'; key: string}
@@ -48,6 +78,10 @@ interface ExecutablePass {
     mediaReads?: string[]
     /** The backing texture identity per media read the current `textureBindGroup` was built with. */
     mediaSnapshot?: Map<string, unknown>
+    /** The version of each read when this pass last drew; null until it first draws. */
+    drawnVersions: Map<string, number> | null
+    /** `fragment.uniformReads` as a set; null reads everything. */
+    uniformReads: ReadonlySet<string> | null
 }
 
 export interface PassManagerOptions {
@@ -96,8 +130,14 @@ export interface PassManager {
      * (the GPU-free test mocks).
      */
     compile(): Promise<void> | null
-    /** Execute the current composition: compute → RTT passes → final pass to `canvasView`. */
-    render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer): void
+    /**
+     * Execute the current composition: compute → RTT passes → final pass to `canvasView`. With
+     * `changes`, a pass whose inputs didn't change is skipped, and when no pass needs drawing the
+     * canvas isn't touched (it keeps the last frame). Returns whether it drew to the canvas.
+     */
+    render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: () => FrameChanges): boolean
+    /** The content version of a texture key (see the exported `textureVersion`). */
+    textureVersion(key: string): number
     /**
      * Re-execute only the RTT passes (no compute, no final pass). `resize` recreates every RTT
      * texture zero-initialized, and `render` runs compute FIRST — so a compute step that reads a
@@ -137,6 +177,16 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     // RTT textures for the CURRENT composition, keyed + Set-tracked for lifecycle.
     const rttTextures = new Map<string, RenderTexture>()
     const liveTextures = new Set<RenderTexture>()
+
+    // Content versions per texture key (see `textureVersion`), the backing texture each media key
+    // had last frame, and whether the next render must draw everything (resize recreated the RTTs).
+    const versions = new Map<string, number>()
+    const mediaIdentity = new Map<string, unknown>()
+    let forceNext = true
+    const bump = (key: string): void => {
+        versions.set(key, (versions.get(key) ?? 0) + 1)
+    }
+    const versionOf = (key: string): number => versions.get(key) ?? 0
 
     let current: {
         ir: CompositionIR
@@ -317,6 +367,8 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
             target,
             mediaReads,
             mediaSnapshot,
+            drawnVersions: null,
+            uniformReads: fragment.uniformReads ? new Set(fragment.uniformReads) : null,
         }
     }
 
@@ -347,6 +399,10 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         }))
         const finalPass = buildExecutablePass(ir.finalPass, {kind: 'canvas'}, mediaResources, externalSources, shared?.[ir.rttPasses.length])
         current = {ir, uniformBindGroup, samplerBindGroup, computeSteps: ir.computeSteps, rttPasses, finalPass, size, mediaResources}
+        // RTT textures can carry over by key from the last composition, with its content: draw
+        // everything once (the new passes have never drawn anyway).
+        mediaIdentity.clear()
+        forceNext = true
     }
 
     function sharedPasses(): SharedPass[] {
@@ -371,7 +427,8 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     }
 
     // ── execute one pass ────────────────────────────────────────────────────────────────
-    function execPass(pass: ExecutablePass, view: unknown, timer?: GpuPassTimer, label?: string, encoder?: GPUCommandEncoder): void {
+    /** Draw one pass. False when it couldn't draw (an external texture isn't ready yet). */
+    function execPass(pass: ExecutablePass, view: unknown, timer?: GpuPassTimer, label?: string, encoder?: GPUCommandEncoder): boolean {
         let p = pass.pipeline
         // Record into the frame's shared encoder (one submit per frame, see beginFrameEncoder);
         // without one, TypeGPU makes and submits its own per draw
@@ -406,13 +463,14 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
                     debugWarn(`[${LABEL}] external texture not ready — skipping pass (${pass.fragment.externalReads.join(', ')})`)
                     pass.externalSkipLogged = true
                 }
-                return
+                return false
             }
             p = p.with(bg)
         }
         const writes = timer?.next(label)
         if (writes) p = p.withTimestampWrites(writes)
         p.withColorAttachment({view} as never).draw(3)
+        return true
     }
 
     /**
@@ -430,12 +488,35 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         if (encoder) root.device.queue.submit([encoder.finish()])
     }
 
-    function render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer): void {
-        if (!current) return
-        // 1. Compute passes (registry order).
-        for (const step of current.computeSteps) {
+    function render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: () => FrameChanges): boolean {
+        if (!current) return false
+        const previous = rendering
+        rendering = api
+        try {
+            return renderCurrent(current, canvasView, frameParams, afterCompute, timer, changes)
+        } finally {
+            rendering = previous
+        }
+    }
+
+    function renderCurrent(
+        comp: NonNullable<typeof current>,
+        canvasView: unknown,
+        frameParams: unknown,
+        afterCompute?: () => void,
+        timer?: GpuPassTimer,
+        changes?: () => FrameChanges,
+    ): boolean {
+        // 1. Compute passes (registry order). A compute that dispatches has new outputs; one that
+        // outputs a storage buffer (which passes don't list as a read) redraws everything.
+        let buffersWritten = false
+        for (const step of comp.computeSteps) {
             const steps = step.getComputeNodes(frameParams)
-            if (steps && steps.length) dispatcher.dispatch(steps, labelledTimer(timer, step.label ?? 'compute'))
+            if (!steps || !steps.length) continue
+            // Its own writes (inline uniform steps) are this dispatch, not a media change.
+            uncounted(() => dispatcher.dispatch(steps, labelledTimer(timer, step.label ?? 'compute')))
+            for (const key of step.outputKeys ?? []) bump(key)
+            if (step.writesBuffers) buffersWritten = true
         }
         // Uniform patches written DURING compute collection (a compute node's setExtraField —
         // e.g. the volumetric field's _vf* sample-domain params on an activeRes bucket crossing)
@@ -444,24 +525,82 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         // flash on every bucket crossing (scale drags cross buckets constantly). The flush is
         // dirty-coalesced, so this is a no-op on frames where collection patched nothing.
         afterCompute?.()
+
+        // What changed this frame. Without `changes` (tests, hand-driven renders) draw everything.
+        const frame = changes?.()
+        const force = !frame || frame.force || forceNext || buffersWritten
+        forceNext = false
+        // A media texture swapped (an image loaded at its native size, text re-rastered into a
+        // new texture) or written in place has new content.
+        if (comp.mediaResources) {
+            for (const [key, resource] of Object.entries(comp.mediaResources)) {
+                if (rttTextures.has(key)) continue
+                const texture = (resource as {texture: unknown}).texture
+                if (mediaIdentity.get(key) !== texture) {
+                    mediaIdentity.set(key, texture)
+                    bump(key)
+                } else if (frame?.mediaWritten) {
+                    bump(key)
+                }
+            }
+        }
+        const needsDraw = (pass: ExecutablePass): boolean => {
+            if (force || !pass.drawnVersions || pass.fragment.externalReads.length > 0) return true
+            if (frame!.members.size > 0) {
+                if (!pass.uniformReads) return true
+                for (const member of frame!.members) if (pass.uniformReads.has(member)) return true
+            }
+            for (const [key, version] of pass.drawnVersions) if (versionOf(key) !== version) return true
+            return false
+        }
+
         // 2 + 3 share one encoder and one submit. Compute keeps its own submits above: the
         // afterCompute flush is a queue.writeBuffer, which takes effect at the NEXT submit, so
         // compute recorded into this encoder would run after it and read the wrong values.
-        const encoder = beginFrameEncoder()
-        // 2. RTT passes (leaves→root — the IR order is a valid topological order).
-        encodeRtt(timer, encoder ?? undefined)
-        // 3. Final pass → canvas.
-        execPass(current.finalPass, canvasView, timer, FINAL_PASS_LABEL, encoder ?? undefined)
-        submitFrameEncoder(encoder)
+        let encoder: GPUCommandEncoder | null | undefined
+        const encoderFor = (): GPUCommandEncoder | undefined => {
+            if (encoder === undefined) encoder = beginFrameEncoder()
+            return encoder ?? undefined
+        }
+        // 2. RTT passes (leaves→root — the IR order is a valid topological order, so a pass sees
+        // the versions its inputs got this frame).
+        for (const pass of comp.rttPasses) {
+            const key = (pass.target as {key: string}).key
+            const rt = rttTextures.get(key)
+            if (!rt || !needsDraw(pass)) continue
+            if (execPass(pass, renderView(rt), timer, `${pass.label ?? 'layer'} · render to texture`, encoderFor())) {
+                bump(key)
+                markDrawn(pass)
+            }
+        }
+        // 3. Final pass → canvas. Skipped when nothing it reads changed: the canvas keeps the last frame.
+        let drewCanvas = false
+        if (needsDraw(comp.finalPass)) {
+            drewCanvas = execPass(comp.finalPass, canvasView, timer, FINAL_PASS_LABEL, encoderFor())
+            if (drewCanvas) markDrawn(comp.finalPass)
+        }
+        if (encoder) submitFrameEncoder(encoder)
+        return drewCanvas
     }
 
     function encodeRtt(timer?: GpuPassTimer, encoder?: GPUCommandEncoder): void {
         if (!current) return
         for (const pass of current.rttPasses) {
-            const rt = rttTextures.get((pass.target as {key: string}).key)
+            const key = (pass.target as {key: string}).key
+            const rt = rttTextures.get(key)
             if (!rt) continue
-            execPass(pass, renderView(rt), timer, `${pass.label ?? 'layer'} · render to texture`, encoder)
+            if (execPass(pass, renderView(rt), timer, `${pass.label ?? 'layer'} · render to texture`, encoder)) {
+                bump(key)
+                markDrawn(pass)
+            }
         }
+    }
+
+    /** Remember the version of each texture `pass` read as it drew, to tell later whether they changed. */
+    function markDrawn(pass: ExecutablePass): void {
+        const seen = pass.drawnVersions ?? new Map<string, number>()
+        for (const key of pass.fragment.reads) seen.set(key, versionOf(key))
+        pass.drawnVersions = seen
     }
 
     function repaintRtt(timer?: GpuPassTimer): void {
@@ -505,6 +644,8 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         current.size = {width, height}
         // Nothing was destroyed + recreated, so no cached bind group can be stale.
         if (!recreated) return false
+        // The recreated textures are empty: everything draws again
+        forceNext = true
         // A compute pass may read a composition RTT boundary as input (Blur's child); re-resolve
         // those input bind groups against the recreated textures — same call setComposition makes.
         for (const spec of current.computeSteps) {
@@ -515,11 +656,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         return true
     }
 
-    return {
+    const api: PassManager = {
         setComposition,
         sharedPasses,
         compile,
         render,
+        textureVersion: versionOf,
         repaintRtt,
         resize,
         get textureCount() {
@@ -532,9 +674,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
             for (const rt of [...liveTextures]) rt.destroy()
             liveTextures.clear()
             rttTextures.clear()
+            versions.clear()
+            mediaIdentity.clear()
             current = null
         },
     }
+    return api
 }
 
 /** Wait for every promise to settle, then reject with the first failure (if any). */

@@ -19,7 +19,7 @@
 // live in `gpu/kit/patternPaints.ts` (frames, cell parts, per-lattice fields, halftone and
 // dither stages); the composition lives in each shader file, the parts live here.
 import type {Expr, GpuFragmentParams, GpuMapSampleUVs} from '../../gpu/contract'
-import {call, vec4, mixExpr, animatedTime, arrayExpr, floatE} from '../../gpu/porters'
+import {call, vec4, mixExpr, animatedTime, arrayExpr, floatE, nodeClock} from '../../gpu/porters'
 import {patternPaints, cells as cellKit, noise} from '../../gpu/kit/index'
 import type {RttFilterParams} from '../../gpu/scaffolds/rttFilter'
 import type {GatherEffect} from '../types'
@@ -574,7 +574,7 @@ export function dotLattice(slots: {
             uniformOf(slots.speedVariance, params),
             uniformOf(slots.twinkle, params),
             animatedTime(params),
-            params.ctx.time,
+            nodeClock(params),
         ])
     }
 }

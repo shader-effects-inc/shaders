@@ -12,6 +12,7 @@ import {
     type ScalarArg,
 } from './types'
 import {canvasToSource} from './common'
+import {inputReuse} from './reuse'
 
 export interface BlurInput extends InputNode {
     readonly kind: 'blur'
@@ -53,11 +54,15 @@ export function blur(source: InputSource, opts: {radius: ScalarArg}): BlurInput 
                 gaussian.setInputDimensions(Math.max(1, size.width), Math.max(1, size.height))
             }
         }
+        // Same source and radius as the last run: the output already holds the blur
+        const reuse = inputReuse()
+        let runs = 0
         const output: InputTexture = {
             current: () => gaussian.outputTexture,
             premultiplied: input.premultiplied,
             format: 'rgba16float',
             size: () => ({width: gaussian.computeWidth, height: gaussian.computeHeight}),
+            version: () => runs,
         }
         return {
             outputs: {'': output},
@@ -66,7 +71,10 @@ export function blur(source: InputSource, opts: {radius: ScalarArg}): BlurInput 
                 if (!bound) return []
                 // The radius is in canvas pixels; the Gaussian measures it in the source's pixels
                 // (half as many for a half-size `downsample`).
-                gaussian.updateRadius(Math.max(0, scalarValue(node.radius, ctx.params, 8) * canvasToSource(size, ctx.canvas())))
+                const radius = Math.max(0, scalarValue(node.radius, ctx.params, 8) * canvasToSource(size, ctx.canvas()))
+                if (reuse.same(input, [radius, size.width, size.height])) return []
+                gaussian.updateRadius(radius)
+                runs++
                 return gaussian.computeSteps
             },
             bindLate() {

@@ -34,20 +34,25 @@ function frostBlurCompute(params: GpuFragmentParams) {
     let curHeight = Math.max(1, Math.round(dimensions.height))
     const gaussian = blur.createGaussianBlurCompute(root, null, curWidth, curHeight, onCleanup)
     const blurredTexture = registerComputeTexture(gaussian.outputTexture)
+    // Same child and blur as the last dispatch: the frosted buffer already holds the result
+    const reuse = blur.computeReuse()
     onResize(({width, height}) => {
         curWidth = Math.max(1, Math.round(width))
         curHeight = Math.max(1, Math.round(height))
         gaussian.setInputDimensions(curWidth, curHeight)
+        reuse.reset()
     })
     return {
         outputs: {childTexture, blurredTexture},
         bindInputs: (resolve: (key: string) => {texture: unknown} | undefined) => {
             const src = resolve(childTexture.key)
             if (src) gaussian.setInputTexture(src.texture as never)
+            reuse.reset()
         },
         getComputeNodes: () => {
             // Gaussian sigma from the live blur prop, scaled to a pixel radius (blur × 2).
             const b = getCpuValue('blur')
+            if (reuse.same([childTexture], b)) return []
             if (typeof b === 'number') gaussian.updateRadius(b * 2.0)
             return gaussian.computeSteps
         },

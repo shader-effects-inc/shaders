@@ -682,6 +682,16 @@ export interface GpuShaderDefinition<T extends ComponentProps = ComponentProps> 
      */
     extraAnimatedTimes?: Record<string, string>
     /**
+     * Props the global clock is only ever multiplied by (a speed, a twinkle amount), for a shader
+     * that reads the global clock rather than an animated time. Registers a synthetic `_clock`
+     * f32 field that follows the global clock while any of these props is non-zero (or bound to a
+     * map) and holds still while all of them are 0. A still layer then changes no uniform, so the
+     * renderer can skip redrawing it. Read it with the porters' `nodeClock(params)`, which falls
+     * back to `ctx.time` for a node that doesn't declare this. Only list a prop when time × 0
+     * really drops out of the result, or the layer would freeze where it used to move.
+     */
+    clockGates?: string[]
+    /**
      * EXTRA per-node uniform fields the shader DERIVES on the CPU each frame and READS on the
      * GPU — for values that are neither a prop nor a system uniform (Blob's normalized light
      * direction, precomputed so `normalize()` doesn't run per fragment). A shader cannot add

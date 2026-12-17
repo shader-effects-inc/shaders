@@ -293,10 +293,10 @@ describe('Blur (e) map-driven intensity → variable blur (compute-map interplay
         expect(ir.textures.some((t) => t.kind === 'compute')).toBe(true)
     })
 
-    it('getComputeNodes returns THREE steps (fill-map + H + V) — the variable path', () => {
+    it('getComputeNodes returns FOUR steps (params write + fill-map + H + V) — the variable path', () => {
         const {ir} = mapDrivenIr()
         const steps = ir.computeSteps[0].getComputeNodes({})
-        expect(steps?.length).toBe(3) // static intensity would be 2 (H + V only)
+        expect(steps?.length).toBe(4) // params write + static intensity would be 2 (H + V only)
     })
 
     it('bindInputs binds BOTH the child RTT input and the map-source RTT', () => {

@@ -86,7 +86,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = gradientMapCompose(genBody(uv), gradientMapCosine(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms._sys.time), vec3f(0.5, 0.5, 0.5), vec3f(0.5, 0.5, 0.5), vec3f(1.0, 1.0, 1.0), vec3f(0.0, 0.333, 0.667)), uniforms.n_gm.strength);
+  var composed_0 = gradientMapCompose(genBody(uv), gradientMapCosine(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock), vec3f(0.5, 0.5, 0.5), vec3f(0.5, 0.5, 0.5), vec3f(1.0, 1.0, 1.0), vec3f(0.0, 0.333, 0.667)), uniforms.n_gm.strength);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;
@@ -268,7 +268,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = gradientMapCompose(genBody(uv), (gradientMapSelect(mixColors(uniforms.n_gm.colorLow, uniforms.n_gm.colorMid, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms._sys.time))).x), mixColors(uniforms.n_gm.colorMid, uniforms.n_gm.colorHigh, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms._sys.time))).x), mixColors(uniforms.n_gm.colorHigh, uniforms.n_gm.colorLow, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms._sys.time))).x), (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms._sys.time))).y)).rgb, uniforms.n_gm.strength);
+  var composed_0 = gradientMapCompose(genBody(uv), (gradientMapSelect(mixColors(uniforms.n_gm.colorLow, uniforms.n_gm.colorMid, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), mixColors(uniforms.n_gm.colorMid, uniforms.n_gm.colorHigh, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), mixColors(uniforms.n_gm.colorHigh, uniforms.n_gm.colorLow, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).y)).rgb, uniforms.n_gm.strength);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

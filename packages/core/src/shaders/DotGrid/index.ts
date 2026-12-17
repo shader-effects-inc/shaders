@@ -27,6 +27,8 @@ export const componentDefinition = defineShader<ComponentProps>({
     // Per-node animated time: the renderer registers `_animTime`
     // and advances it by `deltaTime * speed` (speed=0 pauses). The paint noun reads it as the drift.
     animatedTime: { speed: 'speed' },
+    // The twinkle is the only global-clock read, and twinkle 0 drops it: the clock holds, so still dots can skip frames.
+    clockGates: ['twinkle'],
     props: {
         color: {
             default: '#ffffff',

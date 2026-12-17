@@ -40,6 +40,18 @@ function resolve(def: GpuShaderDefinition): string {
 }
 
 describe('callModuleScoped', () => {
+    it('lists the array its fn reads from module scope among the pass\'s uniform reads', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'a', def: definition((params) => params.uniforms.anchors!), parentId: 'root', metadata: {renderOrder: 0}},
+        ])
+        const pass = composeNodeTree(registry).finalPass
+        // The body never names the array (the fn reads it in place), but a change to it must
+        // still redraw the pass (see passManager's frame skipping)
+        expect(pass.body).not.toMatch(/n_a\.anchors/)
+        expect(pass.uniformReads).toContain('n_a')
+    })
+
     it('reads a uniform array where it lives, with no array parameter', () => {
         const wgsl = resolve(definition((params) => params.uniforms.anchors!))
         expect(wgsl).toMatch(/fn scatterField\(q: vec2f, count: f32, seed: f32, power: f32\) -> f32/)

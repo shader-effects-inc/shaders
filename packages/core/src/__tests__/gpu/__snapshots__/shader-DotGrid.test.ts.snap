@@ -103,7 +103,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(uniforms.n_dg.color.rgb, dotGridAlpha(uv, uniforms._sys.viewportSize, uniforms.n_dg.density, uniforms.n_dg.dotSize, uniforms.n_dg.offset, uniforms.n_dg.speedVariance, uniforms.n_dg.twinkle, uniforms.n_dg._animTime, uniforms._sys.time));
+  var composed_0 = vec4f(uniforms.n_dg.color.rgb, dotGridAlpha(uv, uniforms._sys.viewportSize, uniforms.n_dg.density, uniforms.n_dg.dotSize, uniforms.n_dg.offset, uniforms.n_dg.speedVariance, uniforms.n_dg.twinkle, uniforms.n_dg._animTime, uniforms.n_dg._clock));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;
@@ -239,7 +239,7 @@ struct final_Input {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   var p_n_dg_0 = uniforms.n_dg;
   p_n_dg_0.dotSize = mix(uniforms.n_dg._map_dotSize_outputMin, uniforms.n_dg._map_dotSize_outputMax, pow(clamp((dot(textureSample(rtt_0, linearClamp, cellCentreUV(uv, uniforms._sys.viewportSize, uniforms.n_dg.density)).rgb, vec3f(0.2126, 0.7152, 0.0722)) - uniforms.n_dg._map_dotSize_inputMin) / max(uniforms.n_dg._map_dotSize_inputMax - uniforms.n_dg._map_dotSize_inputMin, 0.0001), 0.0, 1.0), pow(2.0, -uniforms.n_dg._map_dotSize_curve * 2.0)));
-  var composed_1 = vec4f(uniforms.n_dg.color.rgb, dotGridAlpha(uv, uniforms._sys.viewportSize, uniforms.n_dg.density, p_n_dg_0.dotSize, uniforms.n_dg.offset, uniforms.n_dg.speedVariance, uniforms.n_dg.twinkle, p_n_dg_0._animTime, uniforms._sys.time));
+  var composed_1 = vec4f(uniforms.n_dg.color.rgb, dotGridAlpha(uv, uniforms._sys.viewportSize, uniforms.n_dg.density, p_n_dg_0.dotSize, uniforms.n_dg.offset, uniforms.n_dg.speedVariance, uniforms.n_dg.twinkle, p_n_dg_0._animTime, p_n_dg_0._clock));
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }
 

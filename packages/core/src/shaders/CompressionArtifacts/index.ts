@@ -1,5 +1,5 @@
 import type {GpuShaderDefinition, GpuFragmentParams, GpuComputeNode, KitTexture, Expr} from "@coreroot/gpu/porters"
-import {call, vec4, ZERO, buildBlockQuantizeGraph, makeJpegBlockRgb, createGridKernelPass} from "@coreroot/gpu/porters"
+import {call, vec4, ZERO, buildBlockQuantizeGraph, makeJpegBlockRgb, createGridKernelPass, computeReuse} from "@coreroot/gpu/porters"
 import {defineShader, p as prop, type PropRef} from "@coreroot/std"
 import {add, clamp, div, floor, local, mul, vec2} from "@coreroot/std/math"
 import {blend} from "@coreroot/gpu/kit"
@@ -88,11 +88,15 @@ function jpegCompress(opts: {quality: PropRef}): {compute: GpuComputeNode; gpu: 
             const pipeline = createGridKernelPass(root, graph.kernel)
             let bound = pipeline
             let inputBound = false
+            // Skips the dispatch while the child and quality are unchanged: the cell texture still
+            // holds that result.
+            const reuse = computeReuse()
 
             onResize(({width, height}) => {
                 curW = Math.max(1, Math.round(width))
                 curH = Math.max(1, Math.round(height))
                 ;[cellsX, cellsY] = cellsFor(curW, curH)
+                reuse.reset()
             })
 
             return {
@@ -107,13 +111,19 @@ function jpegCompress(opts: {quality: PropRef}): {compute: GpuComputeNode; gpu: 
                         })
                         bound = pipeline.with(bg)
                         inputBound = true
+                        reuse.reset()
                     }
                 },
                 getComputeNodes: () => {
                     const q = getCpuValue(opts.quality.name)
-                    compParams.write({inputWidth: curW, inputHeight: curH, quality: typeof q === 'number' ? q : 12} as never)
+                    const values = {inputWidth: curW, inputHeight: curH, quality: typeof q === 'number' ? q : 12}
+                    if (reuse.same([childTexture], [values, cellsX, cellsY])) return []
+                    // Params written inside the dispatch, so the write isn't taken for new content.
                     // Dispatch exactly the active cell grid (2D). The guarded pipeline bounds-checks.
-                    return [() => { if (inputBound) bound.dispatchThreads(cellsX, cellsY) }]
+                    return [() => {
+                        compParams.write(values as never)
+                        if (inputBound) bound.dispatchThreads(cellsX, cellsY)
+                    }]
                 },
             }
         },

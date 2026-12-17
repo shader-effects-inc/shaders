@@ -1812,10 +1812,16 @@ export function bokehDefocus(opts: {
             onCleanup(() => outputTex.destroy())
             const blurredTexture = registerComputeTexture(outputTex)
 
+            // Skips the dispatch while the child and every value the kernels read are unchanged:
+            // the output texture still holds that result. Params are written inside the dispatch
+            // (inline steps), so the write isn't taken for new content.
+            const reuse = blurKit.computeReuse()
             onResize(({width, height}) => {
                 curWidth = Math.max(1, Math.round(width))
                 curHeight = Math.max(1, Math.round(height))
+                reuse.reset()
             })
+            const aperture = () => [getCpuValue(opts.shape.name) ?? 'blades', getCpuValue(opts.blades.name) ?? 6]
 
             // Look controls (per-frame CPU values; rotation degrees → a cos/sin pair for the kernel).
             const readLook = () => {
@@ -1856,11 +1862,11 @@ export function bokehDefocus(opts: {
                             taps: tapsUniform.buffer,
                         })
                         bokehPass = bokehPass.with(bindGroup)
+                        reuse.reset()
                     },
                     getComputeNodes: () => {
-                        ensureTaps()
                         const w = mapInfo.window()
-                        kernelParams.write({
+                        const values = {
                             ...readLook(),
                             inputWidth: curWidth,
                             inputHeight: curHeight,
@@ -1869,8 +1875,12 @@ export function bokehDefocus(opts: {
                             outputMin: w.outputMin,
                             outputMax: w.outputMax,
                             curve: w.curve,
-                        })
-                        return [bokehPass]
+                        }
+                        if (reuse.same([childTexture, mapInfo.sourceTexture], [values, aperture()])) return []
+                        return [() => {
+                            ensureTaps()
+                            kernelParams.write(values)
+                        }, bokehPass]
                     },
                 }
             }
@@ -1925,20 +1935,24 @@ export function bokehDefocus(opts: {
                         output: prefilterTex,
                     })
                     prefilterPass = prefilterPass.with(bindGroup)
+                    reuse.reset()
                 },
                 getComputeNodes: () => {
-                    ensureTaps()
                     const radius = (getCpuValue(opts.radius.name) as number) ?? 50
                     // Canvas pixels → compute pixels. The compute grid keeps the canvas aspect, so one
                     // scale serves both axes and the discs stay round.
                     const toCompute = computeWidth / curWidth
-                    kernelParams.write({
+                    const values = {
                         radius: blurKit.bokehRadiusToPixels(radius) * toCompute,
                         ...readLook(),
                         inputWidth: computeWidth,
                         inputHeight: computeHeight,
-                    })
-                    return [prefilterPass, bokehPass]
+                    }
+                    if (reuse.same([childTexture], [values, aperture()])) return []
+                    return [() => {
+                        ensureTaps()
+                        kernelParams.write(values)
+                    }, prefilterPass, bokehPass]
                 },
             }
         },

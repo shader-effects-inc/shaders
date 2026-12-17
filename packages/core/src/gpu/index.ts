@@ -34,7 +34,8 @@ import {resolveListItems, packList, listFieldName, listCountName, listDriverPath
 import {packStops, packConvertedStops, type ColorStop} from './kit/colorStops'
 import {composeNodeTree, collectStructuralHashInputs, structuralNodeOrder, LayerBuildError, type CompositionIR, type ComposeOptions} from './composer'
 import {createPipelineCache, structuralHash, type PipelineCache} from './pipelineCache'
-import {createPassManager, settleAll, type PassManager} from './passManager'
+import {createPassManager, settleAll, type FrameChanges, type PassManager} from './passManager'
+import {asyncWriteCount, trackQueueWrites, uncounted, withFrameScope, type QueueWriteScope} from './queueWrites'
 import {explainCustomWgslErrors} from './wgslDiagnostics'
 import {acquireShared, registerShared, releaseShared, type SharedEntry} from './sharedPipelines'
 import {createTextureManager, type TextureManager, type RenderTexture} from './textures'
@@ -634,6 +635,16 @@ export function shaderRendererGPU() {
      */
     let frameTimer: GpuFrameTimer | undefined
 
+    // Skipping GPU work that would draw the same pixels (passManager.render, queueWrites.ts):
+    // queue writes this renderer's frame made, the device's out-of-frame write count last seen,
+    // whether the next frame must draw everything, and the composition the canvas last showed.
+    const frameWrites: QueueWriteScope = {writes: 0}
+    let seenAsyncWrites = 0
+    let forceNextFrame = true
+    let lastDrawnComposition: BuiltComposition | null = null
+    /** Live-loop ticks that drew to the canvas vs. ones skipped because nothing changed. */
+    const frameStats = {drawn: 0, skipped: 0}
+
     // ── Reusable per-frame params (avoids per-frame allocation) ─────────────────────────
     const frameParams = {
         deltaTime: 0,
@@ -1208,6 +1219,11 @@ export function shaderRendererGPU() {
             for (const [key, speedProp] of Object.entries(node.definition.extraAnimatedTimes)) {
                 inits.push({name: `_animTime_${key}`, schema: d.f32, initial: getAnimatedTimeState(extraAnimatedTimeKey(node, speedProp)).value})
             }
+        }
+
+        // _clock — the global clock, held while the node's clockGates props are all 0.
+        if (node.definition.clockGates?.length) {
+            inits.push({name: '_clock', schema: d.f32, initial: globalElapsedTime})
         }
 
         // extraFields — per-node derived uniforms (Blob's normalized light direction) the
@@ -2673,6 +2689,14 @@ export function shaderRendererGPU() {
                 state.advance(dt, speed)
                 writeSyntheticScalar(node, '_animTime', state.value)
             }
+            // The held global clock: follows `time` unless every gate prop is 0 (time × 0 drops
+            // out, so holding it changes no pixel and lets the layer's passes skip).
+            const gates = node.definition.clockGates
+            if (gates?.length) {
+                const maps = node.metadata.maps
+                const held = gates.every((prop) => !maps?.[prop] && Number(node.uniforms[prop]?.value ?? 0) === 0)
+                if (!held) writeSyntheticScalar(node, '_clock', globalElapsedTime)
+            }
             // Advance each extra clock on its own accumulator (FlowField's evolution speed).
             const extras = node.definition.extraAnimatedTimes
             if (extras) {
@@ -2735,6 +2759,8 @@ export function shaderRendererGPU() {
 
         // Size the canvas backing buffer (WE own DPR now).
         const {width: bufW, height: bufH} = syncComposeDimensions()
+        // Resizing the canvas clears it: the next frame draws whether or not anything else changed
+        forceNextFrame = true
         if (canvasElement) {
             canvasElement.width = bufW
             canvasElement.height = bufH
@@ -2784,7 +2810,7 @@ export function shaderRendererGPU() {
                 // Still compiling: drawing it now would stall on a synchronous build
                 if (!c.compiled) continue
                 writeSystemUniforms(c.store)
-                c.store.flush()
+                uncounted(() => c.store.flush())
                 c.passManager.repaintRtt()
             }
         }
@@ -2951,6 +2977,8 @@ export function shaderRendererGPU() {
         if (enablePerformanceTracking) performance.mark('shader-cpu-start')
 
         if (!driversStepped) prepareFrame(delta)
+        // Synthetic (export) frames, captures and profiles always draw every pass
+        const forced = overrideDeltaTime !== undefined || profiling
 
         let built: BuiltComposition | null = null
         let renderComp: BuiltComposition | null = null
@@ -2975,7 +3003,7 @@ export function shaderRendererGPU() {
             scopeDevice.pushErrorScope('validation')
         }
         try {
-            runFrameSequence({
+            withFrameScope(frameWrites, () => runFrameSequence({
                 updateDrivers: () => {
                     if (!driversStepped) stepDrivers()
                 },
@@ -3017,7 +3045,8 @@ export function shaderRendererGPU() {
                 beforeRender: () => runCallbacks(boundComposition!.ir.onBeforeRender),
                 flush: () => {
                     writeSystemUniforms(boundComposition!.store)
-                    boundComposition!.store.flush()
+                    // The store reports what changed per member; its own writes aren't media writes
+                    uncounted(() => boundComposition!.store.flush())
                 },
                 render: () => {
                     if (enablePerformanceTracking) performance.mark('shader-gpu-start')
@@ -3035,7 +3064,21 @@ export function shaderRendererGPU() {
                         // afterCompute: re-flush field patches written during compute-node collection
                         // (setExtraField) so they reach the GPU before this frame's passes encode —
                         // see passManager.render's comment (one-frame _vf* domain mismatch otherwise).
-                        comp?.passManager.render(context, frameParams, () => boundComposition?.store.flush(), frameTimer)
+                        if (comp) {
+                            const drew = comp.passManager.render(
+                                context,
+                                frameParams,
+                                () => uncounted(() => boundComposition?.store.flush()),
+                                frameTimer,
+                                () => frameChanges(comp, forced),
+                            )
+                            if (drew) {
+                                frameStats.drawn++
+                                lastDrawnComposition = comp
+                            } else {
+                                frameStats.skipped++
+                            }
+                        }
                     } finally {
                         // Pop in `finally` so a throwing frame cannot leave the scope open.
                         if (scopeDevice && comp) {
@@ -3070,7 +3113,7 @@ export function shaderRendererGPU() {
                     }
                 },
                 afterRender: () => runCallbacks((renderComp ?? boundComposition!).ir.onAfterRender),
-            })
+            }))
             consecutiveRenderErrors = 0
         } catch (error) {
             noteRenderFailure(error)
@@ -3110,6 +3153,21 @@ export function shaderRendererGPU() {
     }
 
     const renderFrame = (frameTime?: number): void => renderFrameInternal(undefined, frameTime)
+
+    /**
+     * What changed since the last frame, read by passManager.render once compute has run: the
+     * uniform members the store saw change, and whether anything wrote to the queue outside the
+     * uniform flush (this frame's render callbacks, or anything on the device between frames).
+     */
+    const frameChanges = (comp: BuiltComposition, forced: boolean): FrameChanges => {
+        const asyncWrites = root ? asyncWriteCount(root.device) : 0
+        const mediaWritten = frameWrites.writes > 0 || asyncWrites !== seenAsyncWrites
+        frameWrites.writes = 0
+        seenAsyncWrites = asyncWrites
+        const force = forced || forceNextFrame || comp !== lastDrawnComposition
+        forceNextFrame = false
+        return {force, members: comp.store.takeChangedMembers(), mediaWritten}
+    }
 
     /** The awaited draw in progress (or queued last): the next one starts after it. */
     let drawQueue: Promise<unknown> = Promise.resolve()
@@ -3157,6 +3215,8 @@ export function shaderRendererGPU() {
         const wasAnimating = frameLoop.running
         if (wasAnimating) stopAnimation()
         lastRenderTime = 0
+        // A capture reads the canvas straight after: draw it even if nothing changed
+        forceNextFrame = true
         // Locked: repaint without advancing the timeline (the host owns the clock).
         renderFrameInternal(frameLocked ? 0 : undefined)
         if (root && options?.waitForGpu !== false) await awaitGpuIdle(root)
@@ -3809,6 +3869,10 @@ export function shaderRendererGPU() {
             rootCtx = await acquireRoot({device: gpu?.device, adapter: gpu?.adapter, onDeviceLost: (info) => fireDeviceLost(info.message || info.reason || 'unknown')})
             if (abort.signal.aborted) return
             root = rootCtx.root
+            // Notice texture/buffer writes made straight to the queue (see queueWrites.ts)
+            trackQueueWrites(root.device)
+            forceNextFrame = true
+            lastDrawnComposition = null
 
             // Catch device errors that escape every error scope BEFORE any GPU work is
             // submitted, so the very first bad allocation is intercepted (and kept out of
@@ -4098,6 +4162,12 @@ export function shaderRendererGPU() {
         getCompositionError,
         profileGpu,
         getPerformanceStats,
+        /**
+         * How many live-loop frames drew to the canvas, and how many were skipped because nothing
+         * a pass reads had changed (the canvas kept the last frame). Counts since the renderer
+         * was created.
+         */
+        getFrameStats: (): {drawn: number; skipped: number} => ({...frameStats}),
 
         getLiveDriverValue: (nodeId: string, propName: string): {x: number; y: number} | null => {
             const state = nodes.get(nodeId)?.mouseDriverState?.[propName]
