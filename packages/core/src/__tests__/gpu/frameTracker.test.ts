@@ -1,5 +1,6 @@
-import {describe, it, expect} from 'vitest'
+import {describe, it, expect, vi, afterEach} from 'vitest'
 import {createFrameTracker} from '@coreroot/std/inputs/frame'
+import {shaderRendererGPU} from '@coreroot/gpu/index'
 import type {GpuFragmentParams} from '@coreroot/gpu/contract'
 
 /** The slice of the fragment params the tracker reads. */
@@ -84,6 +85,30 @@ describe('frame tracker — pointerPresence', () => {
     it('reaches exactly 1 while the pointer stays', () => {
         const t = createFrameTracker(params(), false)
         for (let id = 1; id <= 30; id++) t.update(frame({elapsed: id / 60, frameId: id, deltaTime: 1 / 60}))
+        expect(t.values.pointerPresence).toBe(1)
+    })
+})
+
+describe('frame tracker — pointerPresence through the live renderer at 2 fps', () => {
+    afterEach(() => {
+        vi.restoreAllMocks()
+    })
+
+    it('reaches 1 in real time though the renderer caps deltaTime at 0.1 s', () => {
+        const r = shaderRendererGPU()
+        const prep = (r as never as {__testing: {prepareFrame(delta: number): Record<string, unknown>}}).__testing.prepareFrame
+        let nowMs = 1000
+        vi.spyOn(performance, 'now').mockImplementation(() => nowMs)
+        const t = createFrameTracker(params(), false)
+        const live = (over: Record<string, unknown>) => ({...over, pointer: {x: 0.5, y: 0.5}, pointerActive: true}) as never
+        // Frames 0.5 s apart; the frame gate hands prepareFrame its capped 0.1 s delta
+        const first = prep(0.1)
+        t.update(live(first))
+        nowMs += 500
+        const second = prep(0.1)
+        expect(second.deltaTime).toBe(0.1)
+        expect(second.realDeltaTime).toBeCloseTo(0.5, 6)
+        t.update(live(second))
         expect(t.values.pointerPresence).toBe(1)
     })
 })

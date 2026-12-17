@@ -185,14 +185,13 @@ export function createFrameTracker(params: GpuFragmentParams, animated: boolean)
             const inside = px >= 0 && px <= 1 && py >= 0 && py <= 1
             values.pointerOver = inside && (frame as {pointerActive?: boolean}).pointerActive ? 1 : 0
             // A linear ramp by the real frame step, eased with smoothstep: frame-rate independent,
-            // and it starts and settles gently. Timed from the host's `elapsed` clock (wall time
-            // live, the synthetic step in captures), not `dt` or `deltaTime`: both are capped at
-            // 0.1 s, so below 10 fps the ramp would take longer than PRESENCE_SECONDS of real time.
-            // Hosts without `elapsed` fall back to `deltaTime`.
-            const hostDt = Number.isFinite(now) && Number.isFinite(presencePrevElapsed)
-                ? now - presencePrevElapsed
-                : frame.deltaTime ?? 0
+            // and it starts and settles gently. Timed from the host's uncapped `realDeltaTime`
+            // (the synthetic step in captures), not `dt` or `deltaTime`: both are capped at 0.1 s,
+            // so below 10 fps the ramp would take longer than PRESENCE_SECONDS of real time. Hosts
+            // without it fall back to the `elapsed` clock, then to `deltaTime`.
+            const elapsedStep = Number.isFinite(now) && Number.isFinite(presencePrevElapsed) ? now - presencePrevElapsed : Number.NaN
             if (Number.isFinite(now)) presencePrevElapsed = now
+            const hostDt = frame.realDeltaTime ?? (Number.isFinite(elapsedStep) ? elapsedStep : frame.deltaTime ?? 0)
             const step = (hostDt > 0 ? hostDt : 0) / PRESENCE_SECONDS
             presenceRamp = values.pointerOver > presenceRamp
                 ? Math.min(values.pointerOver, presenceRamp + step)

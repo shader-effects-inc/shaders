@@ -637,6 +637,8 @@ export function shaderRendererGPU() {
     // ── Reusable per-frame params (avoids per-frame allocation) ─────────────────────────
     const frameParams = {
         deltaTime: 0,
+        /** Real seconds since the last frame, uncapped (the synthetic step in captures / locked frames). */
+        realDeltaTime: 0,
         pointer: {x: -10, y: -10, seen: false},
         pointerActive: false,
         /** True while the primary button / a touch is held on this canvas (hover alone is false). */
@@ -2875,7 +2877,15 @@ export function shaderRendererGPU() {
     }
 
     /** Per-frame params for a frame stepping `delta` seconds, read synchronously by drivers and callbacks. */
+    let lastPrepareNow = 0
     const prepareFrame = (delta: number): void => {
+        // The real interval, uncapped: `delta` is clamped to 0.1 s for stable simulations, which
+        // makes anything timed in real seconds (pointerPresence) run slow below 10 fps
+        const prepNow = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        frameParams.realDeltaTime = frameLocked || syntheticFrame || lastPrepareNow <= 0
+            ? delta
+            : Math.max(0, (prepNow - lastPrepareNow) / 1000)
+        lastPrepareNow = prepNow
         // Per-frame params — read synchronously by driver + shader callbacks below.
         // Shader CPU callbacks (PixelThrow, ChromaFlow, Shatter, ...) do raw
         // distance/velocity math on frameParams.pointer without checking
@@ -4276,6 +4286,11 @@ export function shaderRendererGPU() {
 
         // Testing-only — not for production use.
         __testing: {
+            /** Run the frame-params prep for one live frame and return a copy of what callbacks see. */
+            prepareFrame: (delta: number): typeof frameParams => {
+                prepareFrame(delta)
+                return {...frameParams}
+            },
             /** The `params.dimensions` object fragment builders receive (one live object, resynced per compose). */
             composeDimensions: (): {width: number; height: number} => composeOptions().dimensions!,
             /** The resize path itself (what the RAF-throttled `resize` lands on), without a device. */
