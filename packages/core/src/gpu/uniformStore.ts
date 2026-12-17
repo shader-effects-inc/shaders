@@ -278,11 +278,34 @@ function isPackableFieldValue(value: unknown): boolean {
 // FieldHandle — one field in the packed struct
 // ---------------------------------------------------------------------------------------
 
-/** Minimal surface the store exposes to its handles for coalesced dirty-tracking. */
-/** Whether two values are the same once stored as f32 (what the GPU reads). NaN never matches. */
-function sameF32(a: number | undefined, b: number): boolean {
-    return a !== undefined && Math.fround(a) === Math.fround(b)
+/** Whether two values store the same on the GPU. An unset previous value or NaN never matches. */
+type SameOnGpu = (a: number | undefined, b: number) => boolean
+
+const sameF32: SameOnGpu = (a, b) => a !== undefined && Math.fround(a) === Math.fround(b)
+const sameI32: SameOnGpu = (a, b) => a !== undefined && (a | 0) === (b | 0)
+const sameU32: SameOnGpu = (a, b) => a !== undefined && a >>> 0 === b >>> 0
+const sameExact: SameOnGpu = (a, b) => a !== undefined && a === b
+
+/**
+ * The equality the GPU sees for a field's scalars: f32 rounding for float fields, 32-bit
+ * integer conversion for i32/u32 fields (where f32 rounding would merge distinct values above
+ * 2^24), exact equality for anything else. f16 fields compare at f32, which only ever counts
+ * more writes as changes.
+ */
+function sameOnGpuFor(schema: unknown): SameOnGpu {
+    let s = schema as {type?: string; inner?: unknown; elementType?: unknown} | undefined
+    while (s && (s.type === 'decorated' || s.type === 'array')) {
+        s = (s.type === 'array' ? s.elementType : s.inner) as typeof s
+    }
+    const type = s?.type ?? ''
+    if (type === 'i32' || /^vec[234]i$/.test(type)) return sameI32
+    if (type === 'u32' || /^vec[234]u$/.test(type)) return sameU32
+    if (type === 'f32' || type === 'f16' || /^vec[234][fh]$/.test(type) || /^mat[234]x[234]f$/.test(type)) return sameF32
+    // No schema (cpu-only handles) or an unknown type: exact
+    return schema ? sameExact : sameF32
 }
+
+/** Minimal surface the store exposes to its handles for coalesced dirty-tracking. */
 
 interface DirtySink {
     markScalar(handle: FieldHandle): void
@@ -369,6 +392,8 @@ export class FieldHandle {
     _mirror: number[]
     private _raw: unknown
     private readonly _kind: FieldKind
+    /** Equality at the field's GPU type (see sameOnGpuFor). */
+    private readonly _same: SameOnGpu
     private readonly _view?: VectorFieldView
     private readonly _sink: DirtySink
 
@@ -387,6 +412,7 @@ export class FieldHandle {
         this.cpu = opts.cpu ?? false
         this.schema = opts.schema
         this._kind = this.cpu || !opts.schema ? 'scalar' : kindOfSchema(opts.schema)
+        this._same = sameOnGpuFor(opts.schema)
         this._componentCount = this._kind === 'scalar' ? 1 : componentsOf(this._kind)
 
         if (this.cpu) {
@@ -415,7 +441,7 @@ export class FieldHandle {
     _assign(i: number, value: number): boolean {
         const prev = this._mirror[i]
         this._mirror[i] = value
-        return !sameF32(prev, value)
+        return !this._same(prev, value)
     }
 
     /** @internal the value written into a `buffer.patch` for this field. */
@@ -503,6 +529,7 @@ export class ArrayFieldHandle {
 
     private _mirror: number[]
     private readonly _sink: DirtySink
+    private readonly _same: SameOnGpu
 
     constructor(opts: {
         sink: DirtySink
@@ -516,6 +543,7 @@ export class ArrayFieldHandle {
         this.accessorPath = `${opts.gpuPath[0]}.${opts.gpuPath[1]}`
         this.transform = opts.transform
         this.schema = opts.schema
+        this._same = sameOnGpuFor(opts.schema)
         this.length = opts.schema.elementCount
         this.elementKind = kindOfSchema(opts.schema.elementType as AnyWgslData)
         this._mirror = opts.initial ? opts.initial.slice() : new Array(this.flatLength).fill(0)
@@ -540,7 +568,7 @@ export class ArrayFieldHandle {
     setElement(index: number, value: number): void {
         const prev = this._mirror[index]
         this._mirror[index] = value
-        if (!sameF32(prev, value)) this._sink.markArray(this, index)
+        if (!this._same(prev, value)) this._sink.markArray(this, index)
     }
 
     /** Components per element (1 for scalar element arrays). */

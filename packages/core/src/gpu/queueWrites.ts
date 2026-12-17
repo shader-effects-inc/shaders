@@ -14,8 +14,9 @@
  * so they all redraw once. Writes inside `uncounted` (the uniform flush, which the store already
  * reports per member) count for nobody.
  *
- * A small `writeBuffer` whose bytes match the last write at the same buffer and offset doesn't
- * count either: the buffer's content didn't change. Setups that rewrite their params every frame
+ * A small `writeBuffer` to a non-storage buffer whose bytes match the last write at the same
+ * buffer and offset, with nothing written over them since, doesn't count either: the buffer's
+ * content didn't change. Setups that rewrite their params every frame
  * (the 3D shape march params) then don't keep a still frame redrawing. The write itself still
  * goes to the GPU exactly as before.
  */
@@ -38,8 +39,16 @@ const WRAPPED = ['writeTexture', 'copyExternalImageToTexture', 'writeBuffer'] as
 
 /** Writes up to this many bytes are compared with the last write at the same place. */
 const COMPARE_BYTES = 4096
+/** GPUBufferUsage.STORAGE: a compute shader can change these behind the CPU's back. */
+const STORAGE_USAGE = 0x80
+
+interface Snapshot {
+    offset: number
+    bytes: Uint8Array
+}
+
 /** The last bytes written per buffer, keyed by `offset:length`. */
-const lastBytes = new WeakMap<object, Map<string, Uint8Array>>()
+const lastBytes = new WeakMap<object, Map<string, Snapshot>>()
 
 /** The bytes a `writeBuffer(buffer, offset, data, dataOffset?, size?)` call writes. */
 function bytesOf(data: unknown, dataOffset = 0, size?: number): Uint8Array | null {
@@ -53,7 +62,12 @@ function bytesOf(data: unknown, dataOffset = 0, size?: number): Uint8Array | nul
     return null
 }
 
-/** True when this writeBuffer call writes the same bytes as the last one at that place. */
+/**
+ * True when this writeBuffer call writes the same bytes as the last one at that place, with no
+ * other write to any of those bytes in between. Every write, counted or not, updates the record:
+ * a write that overlaps a remembered range (and isn't that same range) forgets it, and a write
+ * whose range can't be read forgets the whole buffer.
+ */
 function sameAsLastWrite(args: unknown[]): boolean {
     const [buffer, offset, data, dataOffset, size] = args as [object, number, unknown, number | undefined, number | undefined]
     if (!buffer || typeof buffer !== 'object') return false
@@ -61,15 +75,30 @@ function sameAsLastWrite(args: unknown[]): boolean {
     try {
         bytes = bytesOf(data, dataOffset, size)
     } catch {
+        bytes = null
+    }
+    const perBuffer = lastBytes.get(buffer)
+    if (!bytes || typeof offset !== 'number') {
+        perBuffer?.clear()
         return false
     }
-    if (!bytes || bytes.byteLength > COMPARE_BYTES) return false
-    let perBuffer = lastBytes.get(buffer)
-    if (!perBuffer) lastBytes.set(buffer, (perBuffer = new Map()))
     const key = `${offset}:${bytes.byteLength}`
-    const previous = perBuffer.get(key)
-    if (previous && previous.byteLength === bytes.byteLength && previous.every((b, i) => b === bytes![i])) return true
-    perBuffer.set(key, bytes.slice())
+    const end = offset + bytes.byteLength
+    if (perBuffer) {
+        for (const [k, snap] of perBuffer) {
+            if (k !== key && snap.offset < end && offset < snap.offset + snap.bytes.byteLength) perBuffer.delete(k)
+        }
+    }
+    const usage = (buffer as {usage?: unknown}).usage
+    const storage = typeof usage === 'number' && (usage & STORAGE_USAGE) !== 0
+    if (bytes.byteLength > COMPARE_BYTES || storage) {
+        perBuffer?.delete(key)
+        return false
+    }
+    const previous = perBuffer?.get(key)
+    if (previous && previous.bytes.every((b, i) => b === bytes![i])) return true
+    if (perBuffer) perBuffer.set(key, {offset, bytes: bytes.slice()})
+    else lastBytes.set(buffer, new Map([[key, {offset, bytes: bytes.slice()}]]))
     return false
 }
 

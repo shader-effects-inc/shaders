@@ -10,7 +10,7 @@
  * dispatch leaves the output texture holding the last result, which is what this frame would
  * have computed. When nothing else changed either, the whole frame is skipped (passManager).
  */
-import {textureVersion} from '../passManager'
+import {noteReuseRollback, textureVersion} from '../passManager'
 
 export interface ComputeReuse {
     /**
@@ -40,6 +40,10 @@ export function computeReuse(): ComputeReuse {
             key += JSON.stringify(values)
             if (key === last) return true
             last = key
+            // If this compute then fails to collect or dispatch, forget the run
+            noteReuseRollback(() => {
+                if (last === key) last = null
+            })
             return false
         },
         reset() {

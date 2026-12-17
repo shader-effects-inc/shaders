@@ -1,6 +1,6 @@
 import {describe, it, expect, vi, beforeEach} from 'vitest'
 import * as d from 'typegpu/data'
-import {createPassManager, textureVersion, type FrameChanges} from '@coreroot/gpu/passManager'
+import {createPassManager, textureVersion, type FrameChangeSource} from '@coreroot/gpu/passManager'
 import {createUniformStore} from '@coreroot/gpu/uniformStore'
 import {SHARED_SAMPLER_LAYOUT} from '@coreroot/gpu/composer'
 import type {CompositionIR, FragmentSpec} from '@coreroot/gpu/composer'
@@ -83,7 +83,10 @@ function makeIR(overrides: Partial<CompositionIR> = {}): CompositionIR {
     }
 }
 
-const still = (members: string[] = [], mediaWritten = false): (() => FrameChanges) => () => ({force: false, members: new Set(members), mediaWritten})
+const still = (members: string[] = [], mediaWritten = false, writesBefore = false): FrameChangeSource => ({
+    writesBefore: () => writesBefore,
+    read: () => ({force: false, members: new Set(members), mediaWritten}),
+})
 
 function setup(ir = makeIR(), media: Record<string, {texture: unknown}> = {media_0: {texture: {id: 'photo'}}}) {
     const dispatcher = {dispatch: vi.fn((steps: unknown[]) => calls.push(`compute:${steps.length}`))}
@@ -119,6 +122,14 @@ describe('uniform store — only real changes', () => {
         pointer.value = [0.25, 0.5]
         ;(sys.time as {value: unknown}).value = 3
         expect([...store.takeChangedMembers()].sort()).toEqual(['_sys.pointer', '_sys.time'])
+    })
+
+    it('compares integer fields as integers (f32 rounding would merge them above 2^24)', () => {
+        const store = createUniformStore({createBuffer: vi.fn()} as never)
+        const h = store.defineNode('a', [{name: 'seed', schema: d.u32, initial: 16777216}]).seed as {value: number}
+        store.takeChangedMembers()
+        h.value = 16777217
+        expect([...store.takeChangedMembers()]).toEqual(['n_a'])
     })
 
     it('keeps full precision in the mirror while the GPU value holds still', () => {
@@ -201,7 +212,7 @@ describe('passManager — skipping unchanged work', () => {
         const {pm} = setup()
         pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
         calls = []
-        pm.render({tag: 'canvas'}, {}, undefined, undefined, () => ({force: true, members: new Set(), mediaWritten: false}))
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, {writesBefore: () => false, read: () => ({force: true, members: new Set(), mediaWritten: false})})
         expect(calls).toEqual(['draw:child', 'draw:final'])
         calls = []
         pm.render({tag: 'canvas'}, {})
@@ -213,6 +224,44 @@ describe('passManager — skipping unchanged work', () => {
         calls = []
         second.render({tag: 'canvas'}, {}, undefined, undefined, still(['n_9']))
         expect(calls).toEqual(['draw:final'])
+    })
+
+    it('redraws every pass after a queue write it can\'t attribute (a buffer a fragment reads)', () => {
+        const ir = makeIR({rttPasses: [{textureKey: 'rtt_0', fragment: frag('child', [], ['n_0'])}], textures: [{key: 'rtt_0', kind: 'rtt'}]})
+        const {pm} = setup(ir, {})
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        calls = []
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still([], false, true))
+        expect(calls).toEqual(['draw:child', 'draw:final'])
+        calls = []
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still([], true))
+        expect(calls).toEqual(['draw:child', 'draw:final'])
+    })
+
+    it('shows a compute this frame\'s image upload before it runs', () => {
+        const seen: number[] = []
+        const ir = makeIR({computeSteps: [{nodeId: 'c', getComputeNodes: () => (seen.push(textureVersion('media_0')), null)}]})
+        const {pm} = setup(ir)
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still([], false, true))
+        expect(seen[1]).toBeGreaterThan(seen[0]!)
+    })
+
+    it('forgets a guard\'s recorded run when its compute throws, so the next frame runs it', () => {
+        const reuse = computeReuse()
+        let fail = true
+        let ran = 0
+        const ir = makeIR({computeSteps: [{nodeId: 'c', getComputeNodes: () => {
+            if (reuse.same([{key: 'media_0'}], 1)) return []
+            if (fail) throw new Error('collect failed')
+            ran++
+            return [(() => {}) as never]
+        }}]})
+        const {pm} = setup(ir)
+        expect(() => pm.render({tag: 'canvas'}, {}, undefined, undefined, still())).toThrow('collect failed')
+        fail = false
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        expect(ran).toBe(1)
     })
 
     it('exposes texture versions to compute hooks while it renders, and NaN outside', () => {
@@ -266,6 +315,27 @@ describe('queue write tracking', () => {
     })
 })
 
+describe('queue write tracking — overlapping and storage writes', () => {
+    it('counts restoring bytes that another write changed in between', () => {
+        const device = {queue: {writeBuffer: vi.fn(), writeTexture: vi.fn(), copyExternalImageToTexture: vi.fn()}}
+        trackQueueWrites(device)
+        const buffer = {}
+        device.queue.writeBuffer(buffer, 0, new Float32Array([1, 2]))
+        uncounted(() => device.queue.writeBuffer(buffer, 4, new Float32Array([3])))
+        device.queue.writeBuffer(buffer, 0, new Float32Array([1, 2]))
+        expect(asyncWriteCount(device)).toBe(2)
+    })
+
+    it('always counts writes to a storage buffer (a compute may have changed it)', () => {
+        const device = {queue: {writeBuffer: vi.fn(), writeTexture: vi.fn(), copyExternalImageToTexture: vi.fn()}}
+        trackQueueWrites(device)
+        const buffer = {usage: 0x80 | 0x8}
+        device.queue.writeBuffer(buffer, 0, new Float32Array([1]))
+        device.queue.writeBuffer(buffer, 0, new Float32Array([1]))
+        expect(asyncWriteCount(device)).toBe(2)
+    })
+})
+
 describe('reuse — pure computes skip unchanged inputs', () => {
     it('computeReuse matches only the same texture versions and values, inside a render', () => {
         const reuse = computeReuse()
@@ -302,6 +372,13 @@ describe('reuse — pure computes skip unchanged inputs', () => {
 })
 
 describe('applySpring settles', () => {
+    it('does not settle while passing the target fast enough to overshoot', () => {
+        // Near the target but moving: a soft, bouncy spring would still swing past it
+        const [pos, vel] = applySpring(0.99995, 0.005, 1, 1, 1, 1 / 60)
+        expect(vel).not.toBe(0)
+        expect(pos).not.toBe(1)
+    })
+
     it('lands exactly on the target once it is within the settle band', () => {
         let pos = 0
         let vel = 0

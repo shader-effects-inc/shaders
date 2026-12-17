@@ -1036,9 +1036,14 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const registeredBefore = textures.length
             const result = node.definition.compute(params)
             if (result) {
-                // Textures registered during set-up are this compute's outputs (kit blurs register
-                // compute textures, std inputs media textures).
-                const outputKeys = textures.slice(registeredBefore).filter((t) => t.kind !== 'rtt').map((t) => t.key)
+                // This compute's outputs: the compute textures it registered while setting up (only
+                // a compute writes those), plus whatever it returns as outputs (std inputs return
+                // media textures). A source it only reads, like an image prop, isn't one: its
+                // version moves when the image does, not each time the compute runs.
+                const returned = new Set(Object.values(result.outputs ?? {}).map((o) => (o as {key?: unknown} | null)?.key).filter((k): k is string => typeof k === 'string'))
+                const outputKeys = textures.slice(registeredBefore)
+                    .filter((t) => t.kind === 'compute' || (t.kind === 'media' && returned.has(t.key)))
+                    .map((t) => t.key)
                 const writesBuffers = Object.values(result.outputs ?? {}).some((o) => !!o && typeof (o as {sample?: unknown}).sample !== 'function')
                 // Carry bindInputs so passManager can (re)bind the pass's RTT inputs.
                 computeSteps.push({nodeId: node.id, label: node.definition.name, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs, outputKeys, writesBuffers})

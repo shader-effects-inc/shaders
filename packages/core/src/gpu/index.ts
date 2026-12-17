@@ -34,7 +34,7 @@ import {resolveListItems, packList, listFieldName, listCountName, listDriverPath
 import {packStops, packConvertedStops, type ColorStop} from './kit/colorStops'
 import {composeNodeTree, collectStructuralHashInputs, structuralNodeOrder, LayerBuildError, type CompositionIR, type ComposeOptions} from './composer'
 import {createPipelineCache, structuralHash, type PipelineCache} from './pipelineCache'
-import {createPassManager, settleAll, type FrameChanges, type PassManager} from './passManager'
+import {createPassManager, settleAll, type FrameChangeSource, type FrameChanges, type PassManager} from './passManager'
 import {asyncWriteCount, trackQueueWrites, uncounted, withFrameScope, type QueueWriteScope} from './queueWrites'
 import {explainCustomWgslErrors} from './wgslDiagnostics'
 import {acquireShared, registerShared, releaseShared, type SharedEntry} from './sharedPipelines'
@@ -3070,7 +3070,7 @@ export function shaderRendererGPU() {
                                 frameParams,
                                 () => uncounted(() => boundComposition?.store.flush()),
                                 frameTimer,
-                                () => frameChanges(comp, forced),
+                                frameChanges(comp, forced),
                             )
                             if (drew) {
                                 frameStats.drawn++
@@ -3159,15 +3159,25 @@ export function shaderRendererGPU() {
      * uniform members the store saw change, and whether anything wrote to the queue outside the
      * uniform flush (this frame's render callbacks, or anything on the device between frames).
      */
-    const frameChanges = (comp: BuiltComposition, forced: boolean): FrameChanges => {
+    /** Whether anything wrote to the GPU queue since the last call (outside flush and dispatch). */
+    const takeQueueWrites = (): boolean => {
         const asyncWrites = root ? asyncWriteCount(root.device) : 0
-        const mediaWritten = frameWrites.writes > 0 || asyncWrites !== seenAsyncWrites
+        const written = frameWrites.writes > 0 || asyncWrites !== seenAsyncWrites
         frameWrites.writes = 0
         seenAsyncWrites = asyncWrites
-        const force = forced || forceNextFrame || comp !== lastDrawnComposition
-        forceNextFrame = false
-        return {force, members: comp.store.takeChangedMembers(), mediaWritten}
+        return written
     }
+
+    const frameChanges = (comp: BuiltComposition, forced: boolean): FrameChangeSource => ({
+        // Async uploads and writes made before the render step (onBeforeRender)
+        writesBefore: takeQueueWrites,
+        read: (): FrameChanges => {
+            const mediaWritten = takeQueueWrites() // during compute collection
+            const force = forced || forceNextFrame || comp !== lastDrawnComposition
+            forceNextFrame = false
+            return {force, members: comp.store.takeChangedMembers(), mediaWritten}
+        },
+    })
 
     /** The awaited draw in progress (or queued last): the next one starts after it. */
     let drawQueue: Promise<unknown> = Promise.resolve()

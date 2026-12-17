@@ -30,6 +30,18 @@ import {
  */
 
 // ── mock root: real bindGroupLayouts, mocked device resources (enough for store + compute build) ─
+/** Runs the steps' inline functions in order, returning the uniform writes each one made before
+ *  the first GPU pass (a pipeline step) in the list. */
+function writesBeforeFirstPass(root: unknown, steps: unknown[] | null | undefined): unknown[] {
+    const uniform = (root as {createUniform: {mock: {results: {value: {write: {mock: {calls: unknown[][]}}}}[]}}}).createUniform.mock.results[0]!.value
+    const before = uniform.write.mock.calls.length
+    for (const step of steps ?? []) {
+        if (typeof step !== 'function') break
+        ;(step as () => void)()
+    }
+    return uniform.write.mock.calls.slice(before).map((c) => c[0])
+}
+
 function mockRoot() {
     const buffer = {
         patch: vi.fn(),
@@ -216,6 +228,10 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         // Write the params, downsample the child to the gather's resolution, then gather from
         // that small copy.
         expect(steps?.length).toBe(3)
+        // The params are written by the first step, before either GPU pass
+        expect(typeof steps![0]).toBe('function')
+        expect(typeof steps![1]).not.toBe('function')
+        expect(writesBeforeFirstPass(root, steps)).toEqual(expect.arrayContaining([expect.objectContaining({radius: expect.any(Number)})]))
     })
 })
 
@@ -314,9 +330,12 @@ describe('BokehBlur (d) map-driven radius → variable gather', () => {
     })
 
     it('getComputeNodes still returns a single pass (per-pixel radius folded into the gather)', () => {
-        const {ir} = mapDrivenIr()
+        const {ir, root} = mapDrivenIr()
         const steps = ir.computeSteps[0].getComputeNodes({})
         expect(steps?.length).toBe(2) // the params write + the gather
+        expect(typeof steps![0]).toBe('function')
+        expect(typeof steps![1]).not.toBe('function')
+        expect(writesBeforeFirstPass(root, steps)).toEqual(expect.arrayContaining([expect.objectContaining({inputMin: expect.any(Number)})]))
     })
 })
 

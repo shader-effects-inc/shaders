@@ -4,6 +4,7 @@
  * twin of gpu/kit/reuse.ts, keyed on an InputTexture's `version` instead of a composition key.
  */
 import type {InputTexture} from './types'
+import {noteReuseRollback} from '../../gpu/passManager'
 
 export interface InputReuse {
     /**
@@ -29,6 +30,12 @@ export function inputReuse(): InputReuse {
             const same = key === last && texture === lastTexture
             last = key
             lastTexture = texture
+            // If this input's compute then fails to collect or dispatch, forget the run
+            if (!same) {
+                noteReuseRollback(() => {
+                    if (last === key) last = null
+                })
+            }
             return same
         },
     }

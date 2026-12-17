@@ -35,10 +35,35 @@ export interface FrameChanges {
     /** Uniform struct members whose values changed (`n_<k>`, `_sys.<field>`). */
     members: ReadonlySet<string>
     /**
-     * Something wrote to the GPU queue outside the uniform flush and compute dispatch (a texture
-     * re-rastered or uploaded in place): every media texture may have changed.
+     * Something wrote to the GPU queue during compute collection, outside the uniform flush and
+     * the dispatch itself. A write can't be attributed to the passes that read it (a texture
+     * re-rastered in place, a buffer a fragment reads), so every pass redraws.
      */
     mediaWritten: boolean
+}
+
+/** Where `render` learns what changed: once before compute runs, once after. */
+export interface FrameChangeSource {
+    /**
+     * Before compute: whether anything wrote to the GPU queue since the last frame outside the
+     * renderer's own flush and dispatch (an async image upload, a write in onBeforeRender). Media
+     * textures then count as new before any compute reads them, and every pass redraws.
+     */
+    writesBefore(): boolean
+    /** After compute and its flush. */
+    read(): FrameChanges
+}
+
+/** Undo steps for compute guards that recorded a run this frame (see `noteReuseRollback`). */
+let reuseRollbacks: (() => void)[] | null = null
+
+/**
+ * A compute guard (computeReuse, inputReuse) that just recorded "ran with these inputs" registers
+ * how to forget it. If collecting or dispatching that compute then throws, the pass manager runs
+ * these, so the next frame runs the work that was never submitted instead of skipping it.
+ */
+export function noteReuseRollback(rollback: () => void): void {
+    reuseRollbacks?.push(rollback)
 }
 
 /** The pass manager rendering right now, so a compute hook can read texture versions (see textureVersion). */
@@ -135,7 +160,7 @@ export interface PassManager {
      * `changes`, a pass whose inputs didn't change is skipped, and when no pass needs drawing the
      * canvas isn't touched (it keeps the last frame). Returns whether it drew to the canvas.
      */
-    render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: () => FrameChanges): boolean
+    render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: FrameChangeSource): boolean
     /** The content version of a texture key (see the exported `textureVersion`). */
     textureVersion(key: string): number
     /**
@@ -488,7 +513,7 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         if (encoder) root.device.queue.submit([encoder.finish()])
     }
 
-    function render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: () => FrameChanges): boolean {
+    function render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: FrameChangeSource): boolean {
         if (!current) return false
         const previous = rendering
         rendering = api
@@ -505,18 +530,47 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         frameParams: unknown,
         afterCompute?: () => void,
         timer?: GpuPassTimer,
-        changes?: () => FrameChanges,
+        changes?: FrameChangeSource,
     ): boolean {
+        // A media texture swapped (an image loaded at its native size, text re-rastered into a
+        // new texture) or written in place has new content. Checked before compute, so a compute
+        // reading an image sees this frame's upload, and again after (collection can write too).
+        const checkMedia = (written: boolean): void => {
+            if (!comp.mediaResources) return
+            for (const [key, resource] of Object.entries(comp.mediaResources)) {
+                if (rttTextures.has(key)) continue
+                const texture = (resource as {texture: unknown}).texture
+                if (mediaIdentity.get(key) !== texture) {
+                    mediaIdentity.set(key, texture)
+                    bump(key)
+                } else if (written) {
+                    bump(key)
+                }
+            }
+        }
+        const writtenBefore = changes?.writesBefore() ?? false
+        checkMedia(writtenBefore)
+
         // 1. Compute passes (registry order). A compute that dispatches has new outputs; one that
         // outputs a storage buffer (which passes don't list as a read) redraws everything.
         let buffersWritten = false
         for (const step of comp.computeSteps) {
-            const steps = step.getComputeNodes(frameParams)
-            if (!steps || !steps.length) continue
-            // Its own writes (inline uniform steps) are this dispatch, not a media change.
-            uncounted(() => dispatcher.dispatch(steps, labelledTimer(timer, step.label ?? 'compute')))
-            for (const key of step.outputKeys ?? []) bump(key)
-            if (step.writesBuffers) buffersWritten = true
+            reuseRollbacks = []
+            try {
+                const steps = step.getComputeNodes(frameParams)
+                if (steps && steps.length) {
+                    // Its own writes (inline uniform steps) are this dispatch, not a media change.
+                    uncounted(() => dispatcher.dispatch(steps, labelledTimer(timer, step.label ?? 'compute')))
+                    for (const key of step.outputKeys ?? []) bump(key)
+                    if (step.writesBuffers) buffersWritten = true
+                }
+            } catch (e) {
+                // Nothing was submitted for this compute: its guards must not skip it next frame
+                for (const rollback of reuseRollbacks) rollback()
+                throw e
+            } finally {
+                reuseRollbacks = null
+            }
         }
         // Uniform patches written DURING compute collection (a compute node's setExtraField —
         // e.g. the volumetric field's _vf* sample-domain params on an activeRes bucket crossing)
@@ -527,23 +581,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         afterCompute?.()
 
         // What changed this frame. Without `changes` (tests, hand-driven renders) draw everything.
-        const frame = changes?.()
-        const force = !frame || frame.force || forceNext || buffersWritten
+        // A queue write from outside the renderer can't be traced to the passes that read it (a
+        // buffer a fragment reads isn't listed), so it redraws every pass.
+        const frame = changes?.read()
+        const force = !frame || frame.force || forceNext || buffersWritten || writtenBefore || frame.mediaWritten
         forceNext = false
-        // A media texture swapped (an image loaded at its native size, text re-rastered into a
-        // new texture) or written in place has new content.
-        if (comp.mediaResources) {
-            for (const [key, resource] of Object.entries(comp.mediaResources)) {
-                if (rttTextures.has(key)) continue
-                const texture = (resource as {texture: unknown}).texture
-                if (mediaIdentity.get(key) !== texture) {
-                    mediaIdentity.set(key, texture)
-                    bump(key)
-                } else if (frame?.mediaWritten) {
-                    bump(key)
-                }
-            }
-        }
+        checkMedia(frame?.mediaWritten ?? false)
         const needsDraw = (pass: ExecutablePass): boolean => {
             if (force || !pass.drawnVersions || pass.fragment.externalReads.length > 0) return true
             if (frame!.members.size > 0) {
