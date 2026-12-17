@@ -107,13 +107,16 @@ describe('downsample is a box average at any scale', () => {
     })
 
     it('past 64 pairs (ratio over 128) the taps spread out and stay normalised', () => {
-        const ratio = 130
-        const flat = Array.from({length: 260}, () => 0.7)
-        const ramp = Array.from({length: 260}, (_, i) => i / 259)
-        for (const k of [0, 1]) {
-            expect(filterRow(flat, ratio, k, boxPair)).toBeCloseTo(0.7, 6)
-            const exact = ramp.slice(k * ratio, (k + 1) * ratio).reduce((a, v) => a + v, 0) / ratio
-            expect(Math.abs(filterRow(ramp, ratio, k, boxPair) - exact)).toBeLessThan(0.01)
+        // 130 just past the cap; 512 (stride 4) also catches a loop cut off at 64 iterations, which
+        // would cover only the first quarter of the footprint
+        for (const ratio of [130, 512]) {
+            const flat = Array.from({length: ratio * 2}, () => 0.7)
+            const ramp = Array.from({length: ratio * 2}, (_, i) => i / (ratio * 2 - 1))
+            for (const k of [0, 1]) {
+                expect(filterRow(flat, ratio, k, boxPair)).toBeCloseTo(0.7, 6)
+                const exact = ramp.slice(k * ratio, (k + 1) * ratio).reduce((a, v) => a + v, 0) / ratio
+                expect(Math.abs(filterRow(ramp, ratio, k, boxPair) - exact)).toBeLessThan(0.01)
+            }
         }
         // The entry strides the same way
         expect(downsampleModule(0.2)).toContain('let stride = max(vec2i(1), (n + vec2i(63)) / vec2i(64));')
