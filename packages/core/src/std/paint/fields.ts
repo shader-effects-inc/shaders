@@ -19,7 +19,7 @@
 //  - The GPU bodies live in the kit (`kit/gradientPaints.ts`, `kit/fields.ts`, `kit/tone.ts`).
 import type {Expr, GpuFragmentParams} from '../../gpu/contract'
 import {abs, clamp, fract, local, mul, sub, vec2, vec3} from '../math'
-import {call, floatE, vec4, asLocal} from '../../gpu/composer'
+import {call, callModuleScoped, floatE, vec4, asLocal} from '../../gpu/composer'
 import {animatedTime} from '../../gpu/porters'
 import {gradientPaints, colorStops, colorMixing, fields as fieldsKit, noise as noiseKit, noiseColor} from '../../gpu/kit/index'
 import type {PropRef} from '../values'
@@ -665,9 +665,9 @@ export function scatterField(opts: {
     // the 8 anchors packed 4-per-vec4.
     const e = (v: Expr | number): Expr => (typeof v === 'number' ? floatE(v) : v)
     if (opts.anchors) {
-        return call(fieldsKit.scatterFieldAnchored, 'scatterField', [
-            opts.at, e(opts.count), e(opts.seed), opts.anchors, e(opts.softness),
-        ])
+        return callModuleScoped(fieldsKit.scatterFieldAnchored, 'scatterField',
+            [[fieldsKit.scatterAnchorsAccess, opts.anchors, fieldsKit.SCATTER_ANCHORS_SCHEMA]],
+            [opts.at, e(opts.count), e(opts.seed), e(opts.softness)])
     }
     return call(fieldsKit.scatterField, 'scatterField', [
         opts.at, e(opts.count), e(opts.seed), e(opts.drift), e(opts.aspect), e(opts.time), e(opts.softness),

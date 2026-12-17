@@ -667,21 +667,21 @@ fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, 
   return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
 }
 
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
   let clampedT = clamp(t, 0f, 1f);
   let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
+  let c0 = (&uniforms.n_wf.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_wf.colorsArray[0i].w;
   for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
+    let va = (&uniforms.n_wf.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_wf.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
     let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_wf.convertedColorsArray[i], uniforms.n_wf.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
   }
   return MixStep(conv, alpha);
 }
@@ -740,7 +740,7 @@ struct final_Input {
   let segDir_6 = (toRel_7 / segLen_8);
   let along_3 = dot(rel_4, segDir_6);
   let wfX_2 = (along_3 / segLen_8);
-  let stopMix_1 = gradientStopsInSpace(wfX_2, uniforms.n_wf.colorsArray, uniforms.n_wf.positionsArray, uniforms.n_wf.convertedColorsArray, uniforms.n_wf.stopCount);
+  let stopMix_1 = gradientStopsInSpace(wfX_2, uniforms.n_wf.stopCount);
   let wfColor_0 = vec4f(sRGBToP3(oklabToRgb(stopMix_1.conv)), stopMix_1.alpha);
   let wfPx_9 = (1.0 / uniforms._sys.viewportSize.y);
   let wfXCells_11 = (wfX_2 * uniforms.n_wf.count);

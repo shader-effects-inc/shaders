@@ -121,7 +121,12 @@ describe('gradient props', () => {
     it('adds Color Space and mixes the stops in it', () => {
         expect(Object.keys(Ramp.props)).toEqual(['ramp', 'colorSpace'])
         const linear = resolve(Ramp).wgsl
-        expect(linear).toMatch(/fn rampPaint\(uv: vec2f, ramp_stopColors: array<vec4f,8>, ramp_stopPositions: array<vec4f,2>, ramp_stopConverted: array<vec3f,8>, ramp_stopCount: f32\) -> vec4f/)
+        // The stop arrays are read where they live: only the count is passed, and the stops loop
+        // indexes the layer's uniform fields (no array parameter anywhere to copy per call).
+        expect(linear).toMatch(/fn rampPaint\(uv: vec2f, ramp_stopCount: f32\) -> vec4f/)
+        expect(linear).toMatch(/fn gradientStopsInSpace\(t: f32, stopCount: f32\) -> MixStep/)
+        expect(linear).toMatch(/uniforms\.n_x\.convertedColorsArray\[i\]/)
+        expect(linear).not.toMatch(/fn \w+\([^)]*array</)
         expect(linear).not.toMatch(/oklabToRgb/)
         const oklab = resolve(Ramp, {colorSpace: 'oklab'}).wgsl
         expect(oklab).toMatch(/oklabToRgb/)
@@ -157,8 +162,54 @@ describe('list and select props', () => {
                 return c;`,
         })
         const {wgsl: out} = resolve(Dots)
-        expect(out).toMatch(/fn dotsPaint\(uv: vec2f, dots_at: array<vec4f,6>, dots_tint: array<vec4f,6>, dotsCount: f32, mode: f32, ink: vec4f\) -> vec4f/)
+        // The lanes are read in place (WGSL passes arrays by value: as parameters, the runtime index
+        // would copy both into every call); the count and the scalars stay parameters.
+        expect(out).toMatch(/fn dotsPaint\(uv: vec2f, dotsCount: f32, mode: f32, ink: vec4f\) -> vec4f/)
+        expect(out).toMatch(/uniforms\.n_x\.dots_at\[i\]\.x/)
+        expect(out).toMatch(/mix\(c, uniforms\.n_x\.dots_tint\[i\], k\)/)
+        expect(out).not.toMatch(/fn \w+\([^)]*array</)
     })
+
+    const Path = (body: string, helpers?: string) => defineShader({
+        name: 'Path',
+        props: {
+            points: {
+                default: [{at: {x: 0.2, y: 0.5}}, {at: {x: 0.8, y: 0.5}}],
+                transform: listPropTransform,
+                ui: {type: 'list', item: {at: {kind: 'position', default: {x: 0.5, y: 0.5}}}, maxItems: 16},
+            },
+        },
+        ...(helpers ? {helpers} : {}),
+        paint: wgsl(body),
+    })
+
+    it('lets helpers index a list too, without threading the lanes through their calls', () => {
+        const def = Path(`
+            var d = 1e5;
+            for (var i = 0; i + 1 < i32(pointsCount); i++) { d = min(d, segment(uv, i)); }
+            return vec4f(vec3f(smoothstep(0.01, 0.0, d)), 1.0);`, `
+            fn ends(i: i32) -> vec4f { return vec4f(points_at[i].xy, points_at[i + 1].xy); }
+            fn segment(p: vec2f, i: i32) -> f32 {
+                let e = ends(i);
+                let h = clamp(dot(p - e.xy, e.zw - e.xy) / max(dot(e.zw - e.xy, e.zw - e.xy), 1e-6), 0.0, 1.0);
+                return distance(p, mix(e.xy, e.zw, h));
+            }`)
+        const {wgsl: out} = resolve(def)
+        expect(out).toMatch(/fn ends\(i: i32\) -> vec4f \{ return vec4f\(uniforms\.n_x\.points_at\[i\]\.xy, uniforms\.n_x\.points_at\[i \+ 1\]\.xy\); \}/)
+        expect(out).toMatch(/fn segment\(p: vec2f, i: i32\) -> f32/)
+        expect(out).toMatch(/fn pathPaint\(uv: vec2f, pointsCount: f32\) -> vec4f/)
+        expect(out).not.toMatch(/fn \w+\([^)]*array</)
+    })
+
+    it('keeps a lane the body declares a name over as a parameter', () => {
+        // `points_at` is also a local in an inner block: rewriting the name would rewrite that
+        // declaration, so this body keeps the by-value parameter it always had.
+        const def = Path(`
+            if (uv.x < 0.0) { let points_at = 1.0; return vec4f(points_at); }
+            return points_at[0];`)
+        expect(resolve(def).wgsl).toMatch(/fn pathPaint\(uv: vec2f, points_at: array<vec4f,16>\) -> vec4f/)
+    })
+
 })
 
 describe('surface: a material on a picked shape', () => {

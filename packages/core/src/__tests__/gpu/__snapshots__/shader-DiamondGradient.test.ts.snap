@@ -105,71 +105,7 @@ struct final_Input {
 `;
 
 exports[`DiamondGradient (b) multi-stop array path > emits the shared working-space accumulation loop > final-pass-multi-stop 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
-  return (((a * wA) + (b * wB)) / sw);
-}
-
-struct MixStep {
-  conv: vec3f,
-  alpha: f32,
-}
-
-fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
-  let weightA = (alphaA * (1f - t));
-  let weightB = (alphaB * t);
-  let totalWeight = (weightA + weightB);
-  let safeWeight = max(totalWeight, 1e-3f);
-  return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
-}
-
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
-  let clampedT = clamp(t, 0f, 1f);
-  let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
-  for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
-    let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
-  }
-  return MixStep(conv, alpha);
-}
-
-fn repeatRings(t: f32, repeat: f32) -> f32 {
-  let s = (t * repeat);
-  return select(clamp(s, 0f, 1f), fract(s), (repeat > 1.0001f));
-}
-
-fn aspectCenteredDelta(uv: vec2f, center: vec2f, viewport: vec2f) -> vec2f {
-  let aspect = (viewport.x / max(viewport.y, 1e-6f));
-  return vec2f(((uv.x * aspect) - (center.x * aspect)), (uv.y - (1f - center.y)));
-}
-
-fn geom_rotate2(p: vec2f, cosA: f32, sinA: f32) -> vec2f {
-  return vec2f(((p.x * cosA) - (p.y * sinA)), ((p.x * sinA) + (p.y * cosA)));
-}
-
-fn diamondDist(center: vec2f, size: f32, rotation: f32, roundness: f32, uv: vec2f, viewport: vec2f) -> f32 {
-  let delta = aspectCenteredDelta(uv, center, viewport);
-  let rotRad = (rotation * 0.017453292519943295f);
-  let cosR = cos(rotRad);
-  let sinR = sin(rotRad);
-  let rotated = geom_rotate2(delta, cosR, -(sinR));
-  let absDx = abs(rotated.x);
-  let absDy = abs(rotated.y);
-  let l1 = (absDx + absDy);
-  let linf = max(absDx, absDy);
-  let dist = mix(l1, linf, roundness);
-  return (dist / size);
-}
-
-struct padded {
+"struct padded {
   _opacity: f32,
   _pad0: f32,
   _pad1: f32,
@@ -209,6 +145,70 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+  return (((a * wA) + (b * wB)) / sw);
+}
+
+struct MixStep {
+  conv: vec3f,
+  alpha: f32,
+}
+
+fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, t: f32) -> MixStep {
+  let weightA = (alphaA * (1f - t));
+  let weightB = (alphaB * t);
+  let totalWeight = (weightA + weightB);
+  let safeWeight = max(totalWeight, 1e-3f);
+  return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
+}
+
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
+  let clampedT = clamp(t, 0f, 1f);
+  let n = i32(stopCount);
+  let c0 = (&uniforms.n_dg.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_dg.colorsArray[0i].w;
+  for (var i = 1; (i < n); i++) {
+    let va = (&uniforms.n_dg.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_dg.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
+    let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_dg.convertedColorsArray[i], uniforms.n_dg.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
+  }
+  return MixStep(conv, alpha);
+}
+
+fn repeatRings(t: f32, repeat: f32) -> f32 {
+  let s = (t * repeat);
+  return select(clamp(s, 0f, 1f), fract(s), (repeat > 1.0001f));
+}
+
+fn aspectCenteredDelta(uv: vec2f, center: vec2f, viewport: vec2f) -> vec2f {
+  let aspect = (viewport.x / max(viewport.y, 1e-6f));
+  return vec2f(((uv.x * aspect) - (center.x * aspect)), (uv.y - (1f - center.y)));
+}
+
+fn geom_rotate2(p: vec2f, cosA: f32, sinA: f32) -> vec2f {
+  return vec2f(((p.x * cosA) - (p.y * sinA)), ((p.x * sinA) + (p.y * cosA)));
+}
+
+fn diamondDist(center: vec2f, size: f32, rotation: f32, roundness: f32, uv: vec2f, viewport: vec2f) -> f32 {
+  let delta = aspectCenteredDelta(uv, center, viewport);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rotated = geom_rotate2(delta, cosR, -(sinR));
+  let absDx = abs(rotated.x);
+  let absDy = abs(rotated.y);
+  let l1 = (absDx + absDy);
+  let linf = max(absDx, absDy);
+  let dist = mix(l1, linf, roundness);
+  return (dist / size);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -226,7 +226,7 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let stopMix_0 = gradientStopsInSpace(repeatRings(diamondDist(uniforms.n_dg.center, uniforms.n_dg.size, uniforms.n_dg.rotation, uniforms.n_dg.roundness, uv, uniforms._sys.viewportSize), uniforms.n_dg.repeat), uniforms.n_dg.colorsArray, uniforms.n_dg.positionsArray, uniforms.n_dg.convertedColorsArray, uniforms.n_dg.stopCount);
+  let stopMix_0 = gradientStopsInSpace(repeatRings(diamondDist(uniforms.n_dg.center, uniforms.n_dg.size, uniforms.n_dg.rotation, uniforms.n_dg.roundness, uv, uniforms._sys.viewportSize), uniforms.n_dg.repeat), uniforms.n_dg.stopCount);
   var composed_1 = vec4f(stopMix_0.conv, stopMix_0.alpha);
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"

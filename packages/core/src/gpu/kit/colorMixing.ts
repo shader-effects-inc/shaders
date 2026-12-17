@@ -539,7 +539,7 @@ export const mixPreconvertedInSpace = tgpu.fn([d.vec3f, d.f32, d.vec3f, d.f32, d
         const safeWeight = std.max(totalWeight, 0.001)
         return MixStep({conv: awMix(convA, convB, weightA, weightB, safeWeight), alpha: totalWeight})
     },
-)
+).$name('mixPreconvertedInSpace')
 
 /**
  * Hue-aware in-space steps for the cylindrical spaces (same contract as mixPreconvertedInSpace):

@@ -56,9 +56,11 @@ describe('MeshGradient (a) default generator', () => {
         const wgsl = resolveFinal()
         // The look lives in MeshGradient/index.ts — generic words emit the field machinery.
         expect(wgsl).not.toMatch(/meshField|meshWrapT|meshDither/)
-        // Anchors are hoisted: the anchored field reads the `meshAnchors` extraField and the
-        // per-pixel spiral derivation is gone from the fragment.
-        expect(wgsl).toMatch(/scatterField\([^)]*meshAnchors/)
+        // Anchors are hoisted: the anchored field reads the `meshAnchors` extraField in place (not
+        // as an array parameter, which the driver would copy per pixel) and the per-pixel spiral
+        // derivation is gone from the fragment.
+        expect(wgsl).toMatch(/fn scatterField\(q: vec2f, count: f32, seed: f32, power: f32\) -> f32/)
+        expect(wgsl).toMatch(/uniforms\.n_mg\.meshAnchors\[u32\(\(f32\(i\) \/ 2f\)\)\]/)
         expect(wgsl).not.toMatch(/spiralScatter/)
         expect(wgsl).toMatch(/warpDomain/)
         expect(wgsl).toMatch(/rampWrap/)

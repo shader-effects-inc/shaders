@@ -149,21 +149,21 @@ fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, 
   return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
 }
 
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
   let clampedT = clamp(t, 0f, 1f);
   let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
+  let c0 = (&uniforms.n_mg.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_mg.colorsArray[0i].w;
   for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
+    let va = (&uniforms.n_mg.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_mg.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
     let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_mg.convertedColorsArray[i], uniforms.n_mg.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
   }
   return MixStep(conv, alpha);
 }
@@ -188,15 +188,15 @@ fn hash11(p: f32) -> f32 {
   return (f32(((u * u) * 3141592653u)) / 4294967296f);
 }
 
-fn scatterField(q: vec2f, count: f32, seed: f32, anchors: array<vec4f, 4>, power: f32) -> f32 {
+fn scatterField(q: vec2f, count: f32, seed: f32, power: f32) -> f32 {
   var num = 0f;
   var den = 0f;
   let seedShuffle = hash11(((seed * 0.531f) + 0.77f));
   for (var i = 0; (i < 8i); i++) {
     let fi = f32(i);
     let active_1 = select(0f, 1f, (fi < (count - 0.5f)));
-    let pair = anchors[u32((f32(i) / 2f))];
-    let anchor = select(pair.xy, pair.zw, ((i & 1i) == 1i));
+    let pair = (&uniforms.n_mg.meshAnchors[u32((f32(i) / 2f))]);
+    let anchor = select((*pair).xy, (*pair).zw, ((i & 1i) == 1i));
     let dist = max(length((q - anchor)), 0.01f);
     let w = (active_1 / pow(dist, power));
     let ti = fract(((fi * 0.6180339887f) + seedShuffle));
@@ -264,7 +264,7 @@ struct final_Input {
   let meshTime_8 = uniforms.n_mg._animTime;
   let meshWarp_2 = warpDomain(vec3f((meshSwirled_3.x * 1.6), (meshSwirled_3.y * 1.6), (uniforms.n_mg.seed * 7.31)), (meshTime_8 * 0.125), 0.48);
   let meshQ_1 = vec2f((meshWarp_2.x / 1.6), (meshWarp_2.y / 1.6));
-  let stopMix_0 = gradientStopsInSpace(rampWrap(scatterField(meshQ_1, uniforms.n_mg.count, uniforms.n_mg.seed, uniforms.n_mg.meshAnchors, clamp(((8.0 / (uniforms.n_mg.smoothness + 0.5)) * exp(((warpField(vec3f((meshQ_1.x * 1.9), (meshQ_1.y * 1.9), ((uniforms.n_mg.seed * 3.17) + (meshTime_8 * 0.045)))) * uniforms.n_mg.variation) * 1.4))), 0.6, 16.0)), (1.0 + (uniforms.n_mg.wrapping * 9.0))), uniforms.n_mg.colorsArray, uniforms.n_mg.positionsArray, uniforms.n_mg.convertedColorsArray, uniforms.n_mg.stopCount);
+  let stopMix_0 = gradientStopsInSpace(rampWrap(scatterField(meshQ_1, uniforms.n_mg.count, uniforms.n_mg.seed, clamp(((8.0 / (uniforms.n_mg.smoothness + 0.5)) * exp(((warpField(vec3f((meshQ_1.x * 1.9), (meshQ_1.y * 1.9), ((uniforms.n_mg.seed * 3.17) + (meshTime_8 * 0.045)))) * uniforms.n_mg.variation) * 1.4))), 0.6, 16.0)), (1.0 + (uniforms.n_mg.wrapping * 9.0))), uniforms.n_mg.stopCount);
   var composed_9 = rgbDither(vec4f(sRGBToP3(oklabToRgb(stopMix_0.conv)), stopMix_0.alpha), uv, uniforms._sys.viewportSize, uniforms.n_mg._animTime);
   return vec4f(linearToSrgb(tone_linear(composed_9.rgb)), composed_9.a);
 }"

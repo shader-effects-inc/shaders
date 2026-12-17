@@ -32,7 +32,7 @@
 // invoked through `call(...)` like every kit primitive, so it composes at runtime with no
 // transpiler: the words the body sits beside are precompiled, and WGSL text needs none.
 import {tgpu, d} from '../gpu/kit/index'
-import {asLocal, call, expr, floatE} from '../gpu/composer'
+import {asLocal, call, expr, floatE, moduleScoped, weakMemo, weakTrie, type WeakTrie} from '../gpu/composer'
 import {Expr, type GpuFragmentParams} from '../gpu/contract'
 import type {FilterParams} from '../gpu/scaffolds/pointwiseFilter'
 import type {RttFilterParams} from '../gpu/scaffolds/rttFilter'
@@ -384,6 +384,21 @@ export function lowerWgsl(
     // `dt` was a built-in, and must keep working).
     const scope = bodyScope(sourceText)
     rejectOwnedInputs(explicit, scope)
+    const libExternals = plan?.lib.length ? linkLibFns(plan.lib) : {}
+
+    // Arrays (list lanes, gradient stop arrays) are read where they live, never passed in. WGSL
+    // passes arrays by value, and a runtime index into an array parameter makes the driver copy
+    // the whole array into every call: a list-heavy component ran ~6x slower on Apple GPUs, and a
+    // helper reading a 16-item list crashed the Metal compiler. So the body and its helpers name
+    // each array as an external, bound per layer to its uniform field (`moduleScoped`), and no
+    // array is a parameter or threaded through helper calls. A name the body or a helper declares
+    // itself, anywhere, keeps the parameter path: the external would rewrite its declaration too.
+    const helperOwn = new Set(helperDecls ? helperDecls.fns.flatMap((f) => [...f.params.map((p) => p.name), ...localsIn(f.body)]) : [])
+    const inPlace = new Set([...allBindings.values()]
+        .filter((b) => b.type.startsWith('array<') && paramName(b.name) === b.name
+            && !scope.declared.has(b.name) && !helperOwn.has(b.name) && !Object.hasOwn(libExternals, b.name))
+        .map((b) => b.name))
+    const bindingsPassed = new Map([...allBindings].filter(([name]) => !inPlace.has(name)))
 
     // Explicit inputs are always passed; automatic ones only when referenced (a callable-only
     // name is not bound as a value), plus the leading arguments of every prop that is called.
@@ -407,7 +422,7 @@ export function lowerWgsl(
     // Helpers: the component's own WGSL functions. Each one that reads a bound name (a prop, a
     // built-in, an input) gets it as an extra trailing parameter, threaded through every call.
     // Only the helpers the body calls hand names in (the ones they call are threaded through them).
-    const helpers = helperDecls ? planHelpers(helperDecls, rewriteCalls, allBindings) : null
+    const helpers = helperDecls ? planHelpers(helperDecls, rewriteCalls, bindingsPassed) : null
     const bodyCalls = callsIn(sourceText)
     const reached = helpers ? helpers.fns.filter((f) => bodyCalls.has(f.name)) : []
     let text = rewriteCalls(sourceText)
@@ -435,13 +450,16 @@ export function lowerWgsl(
     // bound per composition below.
     const shapeHelpers = reached.filter((f) => helpers!.shapeAt.has(f.name))
     const callsShapeAt = host === 'surface' && (bodyCalls.has(SHAPE_AT) || shapeHelpers.length > 0)
-    const libExternals = plan?.lib.length ? linkLibFns(plan.lib) : {}
     const libStructs = plan?.lib.length ? libStructSchemas(plan.lib) : new Map<string, unknown>()
     const builtinsUsed = BUILTIN_FIELDS.filter((f) => byName.has(f) || threaded.has(f))
     const recordsSelf = plan?.inputs.some((i) => i.node.kind === 'previousFrame') ?? false
     // Lowered `tgpu.fn`s, one per parameter signature and linked variant. Local to this
     // definition: another definition reusing the same body text links its own helpers.
-    const fns = new Map<string, unknown>()
+    // Keyed by the parameter signature and linked variants, then (weakly) by the helpers and the
+    // in-place arrays this layer binds, so a dropped renderer's fns are collected with it.
+    const fns = new Map<string, WeakTrie>()
+    // The arrays the body or a helper reads, bound in place for each composition (see `inPlace`).
+    const inPlaceRead = [...inPlace].filter((n) => identifiersIn(code).has(n) || (helperCode !== '' && identifiersIn(helperCode).has(n))).map((n) => allBindings.get(n)!)
     // Where the author's code sits in a lowered fn, so a compile error names their line.
     const slot = host === 'generator' ? 'paint' : host === 'surface' ? 'surface' : 'effect'
     const helperRegions: CustomWgslRegion[] = helpers ? helpers.fns.map((f) => ({
@@ -452,9 +470,9 @@ export function lowerWgsl(
         blockLine: f.bodyLine ?? 1,
         ...(definition.helpersLine !== undefined ? {fileLine: definition.helpersLine} : {}),
     })) : []
-    const sources = new Map<unknown, CustomWgslSource>()
+    const sources = new WeakMap<object, CustomWgslSource>()
     const bodyLine = fileLineOf(body)
-    const sourceFor = (fn: unknown, emitted: string): CustomWgslSource => {
+    const sourceFor = (fn: object, emitted: string): CustomWgslSource => {
         let source = sources.get(fn)
         if (!source) {
             source = {
@@ -474,8 +492,9 @@ export function lowerWgsl(
         markCustomWgslUsed()
         params.noteCustomWgsl?.()
         if (builtinsUsed.length) writeBuiltins(params, definition, builtinsUsed)
-        const linked = called.map((c) => ({alias: c.alias, ...c.helper(params)}))
-        let all = bindings
+        const linked: {alias: string; key: string; fn: unknown; around?: (e: Expr) => Expr}[] = called.map((c) => ({alias: c.alias, ...c.helper(params)}))
+        const scoped = inPlaceRead.map((b) => [b.name, moduleScoped(b.value(params, frame), schemaFor(b.type) as d.AnyWgslData, b.name)] as const)
+        let all = bindings.filter((b) => !inPlace.has(b.name))
         let bodyText = text
         let shapeArgs: Binding[] = []
         if (callsShapeAt) {
@@ -486,17 +505,22 @@ export function lowerWgsl(
                 ...portable.args.map((a, i): Binding => ({name: names[i]!, type: a.type, value: () => a.value})),
                 {name: SHAPE_AT_SCALE, type: 'f32', value: (p) => p.uniforms.scale},
             ]
-            all = [...bindings, ...shapeArgs]
+            all = [...all, ...shapeArgs]
             bodyText = rewriteShapeAt(bodyText, shapeArgs)
             for (const f of shapeHelpers) bodyText = appendCallArgs(bodyText, f.name, shapeArgs.map((b) => b.name))
             linked.push({alias: SHAPE_AT_ALIAS, ...shapeAtHelper(portable, names)})
         }
         const header = `(${all.map((b) => `${paramName(b.name)}: ${b.type}`).join(', ')}) -> vec4f`
         const signature = all.map((b) => `${b.name}:${b.type}`).join(',')
-        const key = signature + linked.map((l) => `|${l.alias}=${l.key}`).join('')
-        let fn = fns.get(key)
-        if (!fn) {
-            const linkScope = new Map<string, unknown>([...Object.entries(libExternals), ...linked.map((l) => [l.alias, l.fn] as [string, unknown])])
+        const key = signature + linked.map((l) => `|${l.alias}=${l.key}`).join('') + scoped.map(([name]) => `|${name}@`).join('')
+        let trie = fns.get(key)
+        if (!trie) fns.set(key, (trie = weakTrie()))
+        const fn = weakMemo(trie, [...linked.map((l) => l.fn as object), ...scoped.map(([, s]) => s.value)], () => {
+            const linkScope = new Map<string, unknown>([
+                ...Object.entries(libExternals),
+                ...linked.map((l) => [l.alias, l.fn] as [string, unknown]),
+                ...scoped.map(([name, s]) => [name, s.value] as [string, unknown]),
+            ])
             const helperFns = helpers ? buildHelpers(helpers, linkScope, libStructs, shapeArgs) : {}
             const shell = (tgpu.fn as unknown as (args: unknown[], ret: unknown) => StringFnShell)(
                 all.map((b) => schemaFor(b.type)),
@@ -507,12 +531,14 @@ export function lowerWgsl(
                 ...Object.fromEntries(linked.map((l) => [l.alias, l.fn])),
                 ...libExternals,
                 ...helperFns,
+                ...Object.fromEntries(scoped.map(([name, s]) => [name, s.value])),
             }
-            fn = Object.keys(uses).length ? made.$uses(uses) : made
-            fns.set(key, fn)
-        }
-        params.noteCustomWgsl?.(sourceFor(fn, bodyText))
-        const color = call(fn, hint, all.map((b) => b.value(params, frame)))
+            return Object.keys(uses).length ? made.$uses(uses) : made
+        })
+        params.noteCustomWgsl?.(sourceFor(fn as object, bodyText))
+        let color = call(fn, hint, all.map((b) => b.value(params, frame)))
+        for (const l of linked) if (l.around) color = l.around(color)
+        for (const [, s] of scoped) color = s.around(color)
         if (!recordsSelf) return color
         // The layer reads its own last frame: render the body to a texture, remember the
         // boundary so the history copy finds it, and show that texture.

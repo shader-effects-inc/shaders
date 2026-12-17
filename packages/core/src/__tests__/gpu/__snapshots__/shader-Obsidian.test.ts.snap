@@ -147,21 +147,21 @@ fn mixPreconvertedInSpace(convA: vec3f, alphaA: f32, convB: vec3f, alphaB: f32, 
   return MixStep(awMix(convA, convB, weightA, weightB, safeWeight), totalWeight);
 }
 
-fn gradientStopsInSpace(t: f32, colors: array<vec4f, 8>, positions: array<vec4f, 2>, converted: array<vec3f, 8>, stopCount: f32) -> MixStep {
+fn gradientStopsInSpace(t: f32, stopCount: f32) -> MixStep {
   let clampedT = clamp(t, 0f, 1f);
   let n = i32(stopCount);
-  let c0 = converted[0i];
-  var conv = vec3f(c0.x, c0.y, c0.z);
-  var alpha = colors[0i].w;
+  let c0 = (&uniforms.n_o.convertedColorsArray[0i]);
+  var conv = vec3f((*c0).x, (*c0).y, (*c0).z);
+  var alpha = uniforms.n_o.colorsArray[0i].w;
   for (var i = 1; (i < n); i++) {
-    let va = positions[((i - 1i) >> 2u)];
-    let vb = positions[(i >> 2u)];
-    let posA = va[((i - 1i) & 3i)];
-    let posB = vb[(i & 3i)];
+    let va = (&uniforms.n_o.positionsArray[((i - 1i) >> 2u)]);
+    let vb = (&uniforms.n_o.positionsArray[(i >> 2u)]);
+    let posA = (*va)[((i - 1i) & 3i)];
+    let posB = (*vb)[(i & 3i)];
     let seg = clamp(((clampedT - posA) / max((posB - posA), 1e-6f)), 0f, 1f);
-    let step_1 = mixPreconvertedInSpace(conv, alpha, converted[i], colors[i].w, seg);
-    conv = vec3f(step_1.conv.x, step_1.conv.y, step_1.conv.z);
-    alpha = step_1.alpha;
+    let res = mixPreconvertedInSpace(conv, alpha, uniforms.n_o.convertedColorsArray[i], uniforms.n_o.colorsArray[i].w, seg);
+    conv = vec3f(res.conv.x, res.conv.y, res.conv.z);
+    alpha = res.alpha;
   }
   return MixStep(conv, alpha);
 }
@@ -251,7 +251,7 @@ struct final_Input {
   let nGeo_11 = bevelledFlatNormal(fieldGradient(s0_2, sX_12, sY_13, 0.01), bevelSin(clamp(((-(sdf_1)) / max(uniforms.n_o.bevelWidth, 0.003)), 0.0, 1.0), uniforms.n_o.bevelShape));
   let viewI_14 = perspectiveViewRay(uv, (uniforms._sys.viewportSize.x / uniforms._sys.viewportSize.y), 0.6);
   let grazing_10 = (1.0 - clamp((-(dot(nGeo_11, viewI_14))), 0.0, 1.0));
-  let stopMix_6 = gradientStopsInSpace(gradientEdgeMirror((((along_7 * (uniforms.n_o.flowScale * 1.8181818181818181)) + (grazing_10 * 0.9)) + (uniforms.n_o._animTime * 0.2))), uniforms.n_o.colorsArray, uniforms.n_o.positionsArray, uniforms.n_o.convertedColorsArray, uniforms.n_o.stopCount);
+  let stopMix_6 = gradientStopsInSpace(gradientEdgeMirror((((along_7 * (uniforms.n_o.flowScale * 1.8181818181818181)) + (grazing_10 * 0.9)) + (uniforms.n_o._animTime * 0.2))), uniforms.n_o.stopCount);
   let iri_5 = (vec4f(sRGBToP3(oklabToRgb(stopMix_6.conv)), stopMix_6.alpha)).rgb;
   let rimEdge_16 = (1.0 - uniforms.n_o.rimWidth);
   let rim_15 = smoothstep((rimEdge_16 - uniforms.n_o.rimSoftness), (rimEdge_16 + uniforms.n_o.rimSoftness), grazing_10);

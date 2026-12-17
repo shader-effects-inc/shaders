@@ -19,7 +19,7 @@
 // Animated parts read the definition's per-node accumulated time themselves; the
 // `animatedTime:` declaration stays on the definition.
 import type {Expr, GpuFragmentParams} from '../../gpu/contract'
-import {call, floatE, vec4, asLocal} from '../../gpu/composer'
+import {call, callModuleScoped, floatE, vec4, asLocal} from '../../gpu/composer'
 import {mixExpr, animatedTime} from '../../gpu/porters'
 import {colorMixing, colorStops as colorStopsKit, fields as fieldsKit, noise as noiseKit, noiseColor, noisePaints, noiseStylize, tone as toneKit} from '../../gpu/kit/index'
 import {colorSpaceModeOf, rampOver, stops, type Field, type Paint, type Palette} from './fields'
@@ -1056,10 +1056,11 @@ export function ribbons(slots: {
         // comes from the optional `space` slot, else the definition's `colorSpace` prop.
         const mode = colorSpaceModeOf(params.propValues[slots.space?.name ?? 'colorSpace'])
         const field = noisePaints.ribbonsFieldFor(mode)
-        return call(field, 'ribbonsField', [
+        return callModuleScoped(field, 'ribbonsField', colorStopsKit.stopArrays({
+            colorsArray: uniforms.colorsArray, positionsArray: uniforms.positionsArray, convertedColorsArray: uniforms.convertedColorsArray,
+        }), [
             uv, viewport, uniformOf(slots.from, params), uniformOf(slots.to, params),
             packed1, packed2, packed3,
-            uniforms.colorsArray, uniforms.positionsArray, uniforms.convertedColorsArray,
         ])
     }
 }

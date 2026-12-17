@@ -16,14 +16,16 @@
  */
 // Maintainer notes: a callable (`logo(p)`) is a text rewrite. In WGSL a value can't be called,
 // so `logo(` unambiguously means the sampler; the body text has it replaced by a call to a
-// helper fn that takes the prop's texture / arrays as leading arguments, linked into the body's
-// `tgpu.fn` through `$uses`. Helpers are string-form fns built once per variant (fit, colour
-// space). Textures and samplers reach the body as function arguments, so one lowered body
-// serves every layer of a component.
+// helper fn that takes the prop's texture (or a gradient's stop count) as leading arguments,
+// linked into the body's `tgpu.fn` through `$uses`. Helpers are string-form fns built once per
+// variant (fit, colour space). Textures and samplers reach the body as function arguments, so one
+// lowered body serves every layer of a component. Arrays (list lanes, gradient stops) never do:
+// WGSL passes them by value, so they are read in place from the layer's uniform fields, and a
+// body or helper that reads one is specialised per layer (see `inPlace` in wgsl.ts).
 import {tgpu, d, media} from '../gpu/kit/index'
-import {call, expr} from '../gpu/composer'
+import {call, expr, moduleScoped, weakMemo, weakTrie, withModuleScoped, type WeakTrie} from '../gpu/composer'
 import type {Expr, GpuFragmentParams, KitTexture} from '../gpu/contract'
-import {gradientStopsInSpace, gradientStopsInSpaceVariants} from '../gpu/kit/colorStops'
+import {gradientStopsInSpace, gradientStopsInSpaceVariants, stopArrays} from '../gpu/kit/colorStops'
 import {sRGBToP3, oklabToRgb, oklchToOklab, hslToRgb, hsvToRgb, labToRgb, lchToLab} from '../gpu/kit/colorMixing'
 import {createSwappableMediaTexture, createUrlSourceLoader, createVideoElementSource, decodeImageSource} from '../gpu/kit/host/mediaLifecycle'
 import {MAX_COLOR_STOPS} from '../gpu/kit/colorStops'
@@ -48,8 +50,12 @@ export interface ResourceCallable {
     alias: string
     /** Binding names passed ahead of the body's own arguments. */
     leading: string[]
-    /** The helper fn for this composition, and a key naming its variant. */
-    helper: (params: GpuFragmentParams) => {key: string; fn: unknown}
+    /**
+     * The helper fn for this composition, and a key naming its variant. A helper bound to this
+     * layer's data (a gradient reading its stop arrays in place) may need `around` applied to the
+     * Expr that calls the body.
+     */
+    helper: (params: GpuFragmentParams) => {key: string; fn: unknown; around?: (e: Expr) => Expr}
 }
 
 export interface ResourcePlan {
@@ -168,16 +174,27 @@ const BACK_CONVERSIONS: Record<number, string> = {
     5: 'sRGBToP3(labToRgb(lchToLab(s.conv)))',
 }
 
-// The stops loop is the per-mode variant: cylindrical spaces take the shortest hue arc.
-function gradientHelper(mode: number) {
+// The stops loop is the per-mode variant: cylindrical spaces take the shortest hue arc. It reads
+// the layer's stop arrays in place (never as by-value parameters, which the driver would copy into
+// every call), so the helper is specialised per layer: one per mode and stop-array binding.
+const gradientHelpers = new Map<number, WeakTrie>()
+
+function gradientHelper(mode: number, params: GpuFragmentParams): {key: string; fn: unknown; around: (e: Expr) => Expr} {
     const back = BACK_CONVERSIONS[mode] ?? BACK_CONVERSIONS[0]!
-    return helper(`gradient:${mode}`, () => shell(
-        [d.arrayOf(d.vec4f, MAX_COLOR_STOPS), d.arrayOf(d.vec4f, MAX_COLOR_STOPS / 4), d.arrayOf(d.vec3f, MAX_COLOR_STOPS), d.f32, d.f32],
-        d.vec4f,
-    )(`(colors: array<vec4f, ${MAX_COLOR_STOPS}>, positions: array<vec4f, ${MAX_COLOR_STOPS / 4}>, converted: array<vec3f, ${MAX_COLOR_STOPS}>, count: f32, t: f32) -> vec4f {
-  let s = stops(t, colors, positions, converted, count);
+    const variant = gradientStopsInSpaceVariants[mode as keyof typeof gradientStopsInSpaceVariants] ?? gradientStopsInSpace
+    const scoped = stopArrays({
+        colorsArray: params.uniforms.colorsArray!,
+        positionsArray: params.uniforms.positionsArray!,
+        convertedColorsArray: params.uniforms.convertedColorsArray!,
+    }).map(([accessor, value, schema]) => [accessor, moduleScoped(value, schema, 'gradientStops')] as const)
+    const stops = withModuleScoped(variant, scoped)
+    let trie = gradientHelpers.get(mode)
+    if (!trie) gradientHelpers.set(mode, (trie = weakTrie()))
+    const fn = weakMemo(trie, [stops], () => shell([d.f32, d.f32], d.vec4f)(`(count: f32, t: f32) -> vec4f {
+  let s = stops(t, count);
   return vec4f(${back}, s.alpha);
-}`).$uses({stops: gradientStopsInSpaceVariants[mode as keyof typeof gradientStopsInSpaceVariants] ?? gradientStopsInSpace, sRGBToP3, oklabToRgb, oklchToOklab, hslToRgb, hsvToRgb, labToRgb, lchToLab}))
+}`).$uses({stops, sRGBToP3, oklabToRgb, oklchToOklab, hslToRgb, hsvToRgb, labToRgb, lchToLab}))
+    return {key: `gradient:${mode}`, fn, around: (e) => scoped.reduce((x, [, s]) => s.around(x), e)}
 }
 
 /** The compile-time colour-space mode, from the transformed number or the raw option. */
@@ -247,8 +264,8 @@ export function resourcePlan(name: string, config: PropConfig<unknown>, props: R
             callables: [{
                 name,
                 alias,
-                leading: [`${name}_stopColors`, `${name}_stopPositions`, `${name}_stopConverted`, `${name}_stopCount`],
-                helper: (params) => gradientHelper(colorSpaceMode(params)),
+                leading: [`${name}_stopCount`],
+                helper: (params) => gradientHelper(colorSpaceMode(params), params),
             }],
             bareValues: [],
         }
