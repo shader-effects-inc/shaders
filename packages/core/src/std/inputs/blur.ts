@@ -73,9 +73,11 @@ export function blur(source: InputSource, opts: {radius: ScalarArg}): BlurInput 
                 // (half as many for a half-size `downsample`).
                 const radius = Math.max(0, scalarValue(node.radius, ctx.params, 8) * canvasToSource(size, ctx.canvas()))
                 if (reuse.same(input, [radius, size.width, size.height])) return []
-                gaussian.updateRadius(radius)
                 runs++
-                return gaussian.computeSteps
+                // The radius is written as a step of the dispatch: it is this input's own buffers,
+                // not new content for the frame's passes (the renderer counts a queue write made
+                // while collecting as content, and would redraw every pass for it)
+                return [() => gaussian.updateRadius(radius), ...gaussian.computeSteps]
             },
             bindLate() {
                 sync()

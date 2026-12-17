@@ -442,6 +442,9 @@ function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleText
     return {lib: lib.length ? libSource(lib) : '', helpers: helperText}
 }
 
+/** How many sets of resources a module keeps a bind group for (see `ensureBindGroup`). */
+const KEPT_BIND_GROUPS = 8
+
 /** Build a compute module for a component. Compile errors are reported once, with the author's line. */
 export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): ComputeModule {
     const {device} = ctx
@@ -558,13 +561,26 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     const maxGroups = device.limits?.maxComputeWorkgroupsPerDimension ?? 65535
     let oversized = false
     let bindGroup: GPUBindGroup | null = null
-    let identities: unknown[] = []
+    // A ping-pong input comes back to the same few sets of resources (a fluid's pressure solve
+    // swaps its pair on every iteration), so a bind group is kept per set, most recent first,
+    // instead of being built again on each swap. A set that stops coming back (its textures
+    // were replaced on a resize) falls off the end.
+    const bindGroups: {identities: unknown[]; group: GPUBindGroup}[] = []
     const ensureBindGroup = (): boolean => {
         const now = bindingFor.map((b) => {
             const id = b.identity()
             return typeof id === 'function' ? (id as () => unknown)() : id
         })
-        if (bindGroup && now.every((v, i) => v === identities[i])) return true
+        for (let at = 0; at < bindGroups.length; at++) {
+            const kept = bindGroups[at]
+            if (!kept.identities.every((v, i) => v === now[i])) continue
+            if (at > 0) {
+                bindGroups.splice(at, 1)
+                bindGroups.unshift(kept)
+            }
+            bindGroup = kept.group
+            return true
+        }
         const entries: GPUBindGroupEntry[] = [
             {binding: 0, resource: {buffer: ctx.frameBuffer}},
             {binding: 1, resource: {buffer: ctx.propsBuffer}},
@@ -583,7 +599,8 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
                 authorError(`[shaders] ${ctx.componentName}: ${spec.label}: ${e.message.split('\n')[0]}`)
             }
         }).catch(() => undefined)
-        identities = now
+        bindGroups.unshift({identities: now, group: bindGroup})
+        if (bindGroups.length > KEPT_BIND_GROUPS) bindGroups.length = KEPT_BIND_GROUPS
         return true
     }
 

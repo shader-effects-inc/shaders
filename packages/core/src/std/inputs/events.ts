@@ -14,10 +14,14 @@ export interface EventsInput extends InputNode {
     readonly maxAge: number
 }
 
+// One float's bits, read back as an integer (scratch shared by every toHalf call).
+const halfFloat = new Float32Array(1)
+const halfBits = new Uint32Array(halfFloat.buffer)
+
 function toHalf(v: number): number {
     // IEEE 754 binary16 from a JS number (round to nearest, no NaN payloads needed here).
-    const f = new Float32Array([v])
-    const i = new Uint32Array(f.buffer)[0]
+    halfFloat[0] = v
+    const i = halfBits[0]
     const sign = (i >> 16) & 0x8000
     let exp = ((i >> 23) & 0xff) - 127 + 15
     let mant = i & 0x7fffff
@@ -62,6 +66,8 @@ export function events(source: 'click', opts: {max?: number; maxAge?: number} = 
         ctx.onCleanup(() => destroyTexture(tex))
         const raw = ctx.root.unwrap(tex as never) as unknown as GPUTexture
         const data = new Uint16Array(max * 4)
+        // What the texture holds, once it has been uploaded
+        let uploaded: Uint16Array | null = null
         return {
             outputs: {'': {current: () => tex, premultiplied: false, format: 'rgba16float', size: () => ({width: max, height: 1})}},
             usesPointer: true,
@@ -83,7 +89,23 @@ export function events(source: 'click', opts: {max?: number; maxAge?: number} = 
                         data[at + 3] = 0
                     }
                 }
+                // With no press younger than maxAge the slots are the same every frame, and the
+                // texture already holds them. Skipping that upload matters beyond its own cost: a
+                // texture write makes the renderer redraw every pass, so a component with a click
+                // input would otherwise never let a still frame stay still.
+                if (uploaded) {
+                    let same = true
+                    for (let i = 0; i < data.length; i++) {
+                        if (data[i] !== uploaded[i]) {
+                            same = false
+                            break
+                        }
+                    }
+                    if (same) return []
+                }
                 ctx.device.queue.writeTexture({texture: raw}, data, {bytesPerRow: max * 8}, {width: max, height: 1})
+                if (uploaded) uploaded.set(data)
+                else uploaded = data.slice()
                 return []
             },
         }

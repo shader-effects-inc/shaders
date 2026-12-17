@@ -143,6 +143,9 @@ export function text(source: string | PropRef, opts: {
         let media = ctx.params.createMediaTexture({width: Math.max(1, size.width), height: Math.max(1, size.height), label: `${ctx.name} (text)`})
         ctx.onCleanup(() => media.destroy())
         let drawnKey = ''
+        /** How many times the text has been drawn, and its distance field flooded (the outputs' versions). */
+        let rasters = 0
+        let floods = 0
         let fontEpoch = 0
         // Letter boxes: (centre uv, half size px), one texel each; written whenever the text is drawn.
         const letterTex = slots ? createStorageTexture(ctx.params, {width: slots, height: 1}, 'rgba32float', `${ctx.componentName}:${ctx.name} (letters)`) : null
@@ -274,19 +277,26 @@ export function text(source: string | PropRef, opts: {
             }
             field?.invalidate()
             drawnKey = key
+            rasters++
         }
-        const outputs: Record<string, InputTexture> = {'': {current: () => media.texture, premultiplied: false, format: 'rgba8unorm', size: () => ({width: media.width, height: media.height})}}
+        // The text only changes when it is drawn again, and its distance field only when that
+        // is flooded again. Saying so (`version`) lets an input that reads this one (a `blur` of
+        // the text, a `pass` over it) keep its last result while the text stands still.
+        const outputs: Record<string, InputTexture> = {'': {current: () => media.texture, premultiplied: false, format: 'rgba8unorm', size: () => ({width: media.width, height: media.height}), version: () => rasters}}
         if (field) {
-            const out = {current: () => field.current(), premultiplied: false, format: 'rgba32float' as const, size: () => field.size()}
+            const out = {current: () => field.current(), premultiplied: false, format: 'rgba32float' as const, size: () => field.size(), version: () => floods}
             outputs.distance = out
             outputs.nearest = {...out, readBy: 'texel'}
         }
-        if (letterTex && letters) outputs.letters = {current: () => letterTex, premultiplied: false, format: 'rgba32float', size: () => ({width: slots, height: 1}), readBy: 'index'}
+        if (letterTex && letters) outputs.letters = {current: () => letterTex, premultiplied: false, format: 'rgba32float', size: () => ({width: slots, height: 1}), readBy: 'index', version: () => rasters}
         return {
             outputs,
             steps() {
                 raster()
-                return field ? field.steps() : []
+                if (!field) return []
+                const steps = field.steps()
+                if (steps.length) floods++
+                return steps
             },
         }
     })
