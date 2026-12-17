@@ -1,6 +1,7 @@
 import {describe, it, expect, vi, beforeEach} from 'vitest'
 import * as d from 'typegpu/data'
-import {createPassManager, textureVersion, type FrameChangeSource} from '@coreroot/gpu/passManager'
+import {createPassManager, reuseScope, textureVersion, type FrameChangeSource} from '@coreroot/gpu/passManager'
+import {createGaussianBlurCompute} from '@coreroot/gpu/kit/blur'
 import {createUniformStore} from '@coreroot/gpu/uniformStore'
 import {SHARED_SAMPLER_LAYOUT} from '@coreroot/gpu/composer'
 import type {CompositionIR, FragmentSpec} from '@coreroot/gpu/composer'
@@ -281,6 +282,31 @@ describe('passManager — skipping unchanged work', () => {
         expect(ran).toBe(1)
     })
 
+    it('forgets a guard\'s run when a part of the compute fails and the compute carries on', () => {
+        // A std input graph reports a failing input and keeps the others: the failed one must run
+        // again next frame even though the error never reaches the pass manager
+        const reuse = computeReuse()
+        let fail = true
+        let ran = 0
+        const ir = makeIR({computeSteps: [{nodeId: 'c', getComputeNodes: () => {
+            try {
+                return reuseScope(() => {
+                    if (reuse.same([{key: 'media_0'}], 1)) return []
+                    if (fail) throw new Error('input failed')
+                    ran++
+                    return [(() => {}) as never]
+                })
+            } catch {
+                return []
+            }
+        }}]})
+        const {pm} = setup(ir)
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        fail = false
+        pm.render({tag: 'canvas'}, {}, undefined, undefined, still())
+        expect(ran).toBe(1)
+    })
+
     it('redraws everything after a frame that threw before submitting', () => {
         let fail = false
         const ir = makeIR({computeSteps: [{nodeId: 'c', getComputeNodes: () => {
@@ -445,5 +471,35 @@ describe('clockGates — a still layer stops reading the global clock', () => {
         const pass = finalPass({...(DotGrid as GpuShaderDefinition), clockGates: undefined})
         expect(pass.body).not.toMatch(/_clock/)
         expect(pass.uniformReads).toContain('_sys.time')
+    })
+})
+
+describe('createGaussianBlurCompute — a failed radius write is retried', () => {
+    it('writes the weights again when the last write for that radius threw', () => {
+        let failNext = false
+        const write = vi.fn(() => {
+            if (failNext) {
+                failNext = false
+                throw new Error('write failed')
+            }
+        })
+        const usable = () => {
+            const o = {$usage: () => o, write, destroy: vi.fn(), buffer: {}}
+            return o
+        }
+        const pipeline = {with: () => pipeline, dispatchThreads: vi.fn()}
+        const root = {
+            createTexture: vi.fn(usable),
+            createBuffer: vi.fn(usable),
+            createUniform: vi.fn(usable),
+            createBindGroup: vi.fn(() => ({})),
+            createGuardedComputePipeline: vi.fn(() => pipeline),
+        }
+        const blur = createGaussianBlurCompute(root as never, null, 1920, 1080, () => {})
+        failNext = true
+        expect(() => blur.updateRadius(10)).toThrow('write failed')
+        const before = write.mock.calls.length
+        blur.updateRadius(10)
+        expect(write.mock.calls.length).toBeGreaterThan(before)
     })
 })

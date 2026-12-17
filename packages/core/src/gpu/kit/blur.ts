@@ -429,7 +429,13 @@ export function createGaussianBlurCompute(
     function updateRadius(pixelRadius: number) {
         if (Math.abs(pixelRadius - lastRadius) < 0.01) return
         lastRadius = pixelRadius
-        updateWeights()
+        try {
+            updateWeights()
+        } catch (e) {
+            // Not applied: the next call writes again (-1 matches no radius a caller passes)
+            lastRadius = -1
+            throw e
+        }
     }
 
     updateRadius(4)

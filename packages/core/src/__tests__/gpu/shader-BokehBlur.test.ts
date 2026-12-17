@@ -217,6 +217,27 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         expect(after).toBeGreaterThan(before)
     })
 
+    it('writes the aperture taps again when the last tap write threw', () => {
+        const {registry, root} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'bokeh', def: BokehBlur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'bokeh', metadata: {renderOrder: 0}},
+        ])
+        const ir = composeNodeTree(registry, composeOpts(root))
+        const uniform = (root as unknown as {createUniform: {mock: {results: {value: {write: ReturnType<typeof vi.fn>}}[]}}}).createUniform.mock.results[0]!.value
+        const tapWrites = () => uniform.write.mock.calls.filter((c: unknown[]) => Array.isArray(c[0])).length
+        // The first tap write fails
+        uniform.write.mockImplementationOnce(() => {
+            throw new Error('write failed')
+        })
+        const first = ir.computeSteps[0].getComputeNodes({})!
+        expect(() => (first[0] as () => void)()).toThrow('write failed')
+        const before = tapWrites()
+        const retry = ir.computeSteps[0].getComputeNodes({})!
+        ;(retry[0] as () => void)()
+        expect(tapWrites()).toBe(before + 1)
+    })
+
     it('getComputeNodes returns the params write, the prefilter and the gather', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},

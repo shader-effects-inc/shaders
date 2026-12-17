@@ -1749,8 +1749,9 @@ function apertureTable(
         const count = (getCpuValue(opts.blades.name) as number) ?? 6
         const next = `${shape}|${count}`
         if (next === key) return
-        key = next
         tapsUniform.write(blurKit.generateBokehTaps(shape, count, blurKit.BOKEH_TAP_COUNT).map((tap) => d.vec4f(tap.x, tap.y, tap.rim, 0)))
+        // Only once written, so a failed write is retried
+        key = next
     }
 }
 

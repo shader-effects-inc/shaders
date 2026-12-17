@@ -66,6 +66,27 @@ export function noteReuseRollback(rollback: () => void): void {
     reuseRollbacks?.push(rollback)
 }
 
+/**
+ * Run part of a compute's collection whose failure is caught inside the compute (one std input
+ * among several): if `collect` throws, the guards it recorded forget their run before the error
+ * goes on, so that part runs again next frame. On success they stay with the enclosing compute.
+ */
+export function reuseScope<T>(collect: () => T): T {
+    const outer = reuseRollbacks
+    const mine: (() => void)[] = []
+    reuseRollbacks = mine
+    try {
+        const result = collect()
+        outer?.push(...mine)
+        return result
+    } catch (e) {
+        for (const rollback of mine) rollback()
+        throw e
+    } finally {
+        reuseRollbacks = outer
+    }
+}
+
 /** The pass manager rendering right now, so a compute hook can read texture versions (see textureVersion). */
 let rendering: {textureVersion(key: string): number} | null = null
 
