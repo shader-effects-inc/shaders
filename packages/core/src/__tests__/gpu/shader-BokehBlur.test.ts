@@ -30,6 +30,18 @@ import {
  */
 
 // ── mock root: real bindGroupLayouts, mocked device resources (enough for store + compute build) ─
+/** Runs the steps' inline functions in order, returning the uniform writes each one made before
+ *  the first GPU pass (a pipeline step) in the list. */
+function writesBeforeFirstPass(root: unknown, steps: unknown[] | null | undefined): unknown[] {
+    const uniform = (root as {createUniform: {mock: {results: {value: {write: {mock: {calls: unknown[][]}}}}[]}}}).createUniform.mock.results[0]!.value
+    const before = uniform.write.mock.calls.length
+    for (const step of steps ?? []) {
+        if (typeof step !== 'function') break
+        ;(step as () => void)()
+    }
+    return uniform.write.mock.calls.slice(before).map((c) => c[0])
+}
+
 function mockRoot() {
     const buffer = {
         patch: vi.fn(),
@@ -205,7 +217,28 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         expect(after).toBeGreaterThan(before)
     })
 
-    it('getComputeNodes returns the prefilter then the gather each frame', () => {
+    it('writes the aperture taps again when the last tap write threw', () => {
+        const {registry, root} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'bokeh', def: BokehBlur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'bokeh', metadata: {renderOrder: 0}},
+        ])
+        const ir = composeNodeTree(registry, composeOpts(root))
+        const uniform = (root as unknown as {createUniform: {mock: {results: {value: {write: ReturnType<typeof vi.fn>}}[]}}}).createUniform.mock.results[0]!.value
+        const tapWrites = () => uniform.write.mock.calls.filter((c: unknown[]) => Array.isArray(c[0])).length
+        // The first tap write fails
+        uniform.write.mockImplementationOnce(() => {
+            throw new Error('write failed')
+        })
+        const first = ir.computeSteps[0].getComputeNodes({})!
+        expect(() => (first[0] as () => void)()).toThrow('write failed')
+        const before = tapWrites()
+        const retry = ir.computeSteps[0].getComputeNodes({})!
+        ;(retry[0] as () => void)()
+        expect(tapWrites()).toBe(before + 1)
+    })
+
+    it('getComputeNodes returns the params write, the prefilter and the gather', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'bokeh', def: BokehBlur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
@@ -213,8 +246,13 @@ describe('BokehBlur (a) compute → RTT input → fragment composite', () => {
         ])
         const ir = composeNodeTree(registry, composeOpts(root))
         const steps = ir.computeSteps[0].getComputeNodes({})
-        // Downsample the child to the gather's resolution, then gather from that small copy.
-        expect(steps?.length).toBe(2)
+        // Write the params, downsample the child to the gather's resolution, then gather from
+        // that small copy.
+        expect(steps?.length).toBe(3)
+        // The params are written by the first step, before either GPU pass
+        expect(typeof steps![0]).toBe('function')
+        expect(typeof steps![1]).not.toBe('function')
+        expect(writesBeforeFirstPass(root, steps)).toEqual(expect.arrayContaining([expect.objectContaining({radius: expect.any(Number)})]))
     })
 })
 
@@ -313,9 +351,12 @@ describe('BokehBlur (d) map-driven radius → variable gather', () => {
     })
 
     it('getComputeNodes still returns a single pass (per-pixel radius folded into the gather)', () => {
-        const {ir} = mapDrivenIr()
+        const {ir, root} = mapDrivenIr()
         const steps = ir.computeSteps[0].getComputeNodes({})
-        expect(steps?.length).toBe(1)
+        expect(steps?.length).toBe(2) // the params write + the gather
+        expect(typeof steps![0]).toBe('function')
+        expect(typeof steps![1]).not.toBe('function')
+        expect(writesBeforeFirstPass(root, steps)).toEqual(expect.arrayContaining([expect.objectContaining({inputMin: expect.any(Number)})]))
     })
 })
 

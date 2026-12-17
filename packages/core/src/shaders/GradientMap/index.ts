@@ -23,6 +23,8 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
     boundingBoxDeclaration: { aspectRatio: null },
     category: "Stylize",
     description: "Maps source luminance through an animated color gradient (Photoshop-style gradient map)",
+    // The gradient scrolls by speed × the global clock: at speed 0 it holds, so a still layer can skip frames.
+    clockGates: ['speed'],
     props: {
         palette: {
             default: "rainbow",

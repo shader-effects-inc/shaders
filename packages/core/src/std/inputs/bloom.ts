@@ -5,6 +5,7 @@
 import {blur as blurKit} from '../../gpu/kit/index'
 import {createComputeModule} from './module'
 import {canvasTexture, canvasToSource, moduleFor, texelPrelude, uniformBlock} from './common'
+import {inputReuse} from './reuse'
 import {scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 
 export interface BloomInput extends InputNode {
@@ -55,6 +56,9 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
         const extractStep = extract.step(() => [bright.width(), bright.height()])
         const gaussian = blurKit.createGaussianBlurCompute(ctx.root, null, bright.width(), bright.height(), ctx.onCleanup)
         let bound: unknown = null
+        // Same source, threshold and radius as the last run: the output already holds the bloom
+        const reuse = inputReuse()
+        let runs = 0
         return {
             outputs: {
                 '': {
@@ -62,6 +66,7 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
                     premultiplied: false,
                     format: 'rgba16float',
                     size: () => ({width: gaussian.computeWidth, height: gaussian.computeHeight}),
+                    version: () => runs,
                 },
             },
             steps() {
@@ -73,11 +78,15 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
                     bound = tex
                 }
                 const threshold = scalarValue(node.threshold, ctx.params, 0.7)
-                args.write([threshold, 0.15])
                 // The radius is in canvas pixels; the Gaussian measures it in extract pixels.
                 const scale = canvasToSource(bright.size(), ctx.canvas())
-                gaussian.updateRadius(Math.max(0, scalarValue(node.radius, ctx.params, 30) * scale))
-                return [extractStep, ...gaussian.computeSteps]
+                const radius = Math.max(0, scalarValue(node.radius, ctx.params, 30) * scale)
+                if (reuse.same(input, [threshold, radius, bright.width(), bright.height()])) return []
+                gaussian.updateRadius(radius)
+                runs++
+                // The args write is a step of the dispatch: this input's own buffer, not new
+                // content for the frame's passes (the renderer counts other queue writes as content)
+                return [() => args.write([threshold, 0.15]), extractStep, ...gaussian.computeSteps]
             },
         }
     })

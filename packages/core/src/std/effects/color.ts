@@ -15,6 +15,7 @@ import type {Expr, GpuFragmentParams} from '../../gpu/contract'
 import {formatFloat} from '../../gpu/contract'
 import {call, expr, vec4, floatE, ZERO} from '../../gpu/composer'
 import {colorOps, colorMixing, tgpu, d, std, tonemap} from '../../gpu/kit/index'
+import {nodeClock} from '../../gpu/porters'
 import type {PointwiseEffect} from '../types'
 import type {PropRef} from '../values'
 import {pointwiseOp, resolveArg, uniformOf, type ArgSpec} from '../invoke'
@@ -416,10 +417,10 @@ export function gradientMap(slots: {
         // The luminance→t body runs first; everything after it is builder-level: a compile-time
         // palette branch, and for custom colors the per-segment mixes in the compile-time color space.
         compose: (t, params): Expr => {
-            const {childNode, propValues, ctx} = params
+            const {childNode, propValues} = params
             const strength = uniformOf(slots.strength, params)
-            // Global clock; phase = speed × time — animates the gradient scroll.
-            const phase = uniformOf(slots.speed, params).mul(ctx.time)
+            // Global clock (held while speed is 0 when the shader gates it); phase = speed × time.
+            const phase = uniformOf(slots.speed, params).mul(nodeClock(params))
 
             // `palette` is a compile-time string → JS-branch the whole fragment (recomposes on change).
             const paletteIdx = PALETTE_INDEX[(propValues[slots.palette.name] as string) ?? 'rainbow'] ?? 0

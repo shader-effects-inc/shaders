@@ -16,6 +16,7 @@ import {isWgslLibFn, type WgslLibFn} from '../wgslLibrary'
 import {identifiersIn} from '../wgslSource'
 import {imageTexture, layerTexture} from '../wgslResources'
 import {frameTracker} from './frame'
+import {reuseScope, textureVersion} from '../../gpu/passManager'
 import {helperReach} from './module'
 import {premultipliedKeys} from './self'
 import {
@@ -274,6 +275,7 @@ export function inputsCompute(
                 current: () => entry.resource?.texture ?? null,
                 premultiplied,
                 format,
+                version: () => textureVersion(kit.key),
                 size: () => lateSize(entry.resource) ?? {width: params.dimensions.width, height: params.dimensions.height},
             }
         }
@@ -346,7 +348,8 @@ export function inputsCompute(
                 if (before) steps.push(...before)
                 for (const inst of instances.values()) {
                     try {
-                        steps.push(...inst.steps())
+                        // A failing input is reported and skipped: its guards forget their run
+                        steps.push(...reuseScope(() => inst.steps()))
                     } catch (e) {
                         authorError(`[shaders] ${component.name}: ${e instanceof Error ? e.message : String(e)}`)
                     }

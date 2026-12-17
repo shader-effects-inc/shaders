@@ -148,6 +148,8 @@ export interface StdDefinitionBase<T extends ComponentProps> {
     experimental?: ComponentProps
     animatedTime?: {speed: string}
     extraAnimatedTimes?: Record<string, string>
+    /** Props the global clock is only multiplied by; the layer's clock holds while all are 0 (see GpuShaderDefinition). */
+    clockGates?: string[]
     extraFields?: Record<string, {schema: import('typegpu/data').AnyWgslData; initial: number | number[]}>
 
     /**

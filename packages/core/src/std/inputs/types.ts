@@ -52,6 +52,11 @@ export interface InputTexture {
     readonly size: () => {width: number; height: number}
     /** How a body reads this output, when it differs from its input's `readBy`. */
     readonly readBy?: InputReadKind
+    /**
+     * A number that moves whenever the content may have changed, so a reader whose result depends
+     * only on it can skip its work while it holds still (see reuse.ts). Absent when unknown.
+     */
+    readonly version?: () => number
 }
 
 /** One built input: its named outputs (`''` is the default) and its per-frame GPU work. */

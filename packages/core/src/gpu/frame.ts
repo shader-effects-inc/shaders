@@ -55,8 +55,20 @@ export function applySpring(
         vel += (force - damping * vel) * h
         pos += vel * h
     }
+    // Settle: a spring only approaches its target, so without this a pointer-driven value would
+    // keep changing by invisible amounts for seconds after the pointer stops, and the frame would
+    // never count as still (see passManager's frame skipping). It lands once the farthest it could
+    // still swing from the target is within 1e-4 (scaled by the target's size: 0.1–0.2 px of a
+    // canvas in uv, a hundredth of a degree). Damping only ever drains the spring's energy, so
+    // that reach is bounded by sqrt(x² + v²/k): a spring passing the target fast still overshoots.
+    const settle = SPRING_SETTLE * Math.max(1, Math.abs(target))
+    const offset = target - pos
+    if (offset * offset + (vel * vel) / stiffness < settle * settle) return [target, 0]
     return [pos, vel]
 }
+
+/** Relative distance at which a spring lands on its target (see applySpring). */
+const SPRING_SETTLE = 1e-4
 
 // ═══════════════════════════════════════════════════════════════════════════════════════
 // Easing curves for auto-animate

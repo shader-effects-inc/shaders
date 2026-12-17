@@ -1,4 +1,4 @@
-import type {GpuShaderDefinition} from "@coreroot/gpu/porters"
+import {nodeClock, type GpuShaderDefinition} from "@coreroot/gpu/porters"
 import {defineShader} from "@coreroot/std"
 import {shapedSurface} from "@coreroot/std/paint/materials"
 import {effects} from "@coreroot/gpu/kit"
@@ -57,8 +57,10 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         chord: 'firstLobe',
         stencil: 'none',
         surface: (frame, params) =>
-            applyNeonEffect(params, frame.sampler, params.ctx.time, {volumetric: frame.volumetric, gradSampler: frame.gradSampler}),
+            applyNeonEffect(params, frame.sampler, nodeClock(params), {volumetric: frame.volumetric, gradSampler: frame.gradSampler}),
     }),
+    // Flicker and flow move by speed × the global clock: with both at 0 the clock holds, so a still tube can skip frames.
+    clockGates: ['flickerSpeed', 'flowSpeed'],
     props: {
         origin: {
             default: 'center',

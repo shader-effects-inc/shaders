@@ -278,7 +278,35 @@ function isPackableFieldValue(value: unknown): boolean {
 // FieldHandle — one field in the packed struct
 // ---------------------------------------------------------------------------------------
 
+/** Whether two values store the same on the GPU. An unset previous value or NaN never matches. */
+type SameOnGpu = (a: number | undefined, b: number) => boolean
+
+const sameF32: SameOnGpu = (a, b) => a !== undefined && Math.fround(a) === Math.fround(b)
+const sameI32: SameOnGpu = (a, b) => a !== undefined && (a | 0) === (b | 0)
+const sameU32: SameOnGpu = (a, b) => a !== undefined && a >>> 0 === b >>> 0
+const sameExact: SameOnGpu = (a, b) => a !== undefined && a === b
+
+/**
+ * The equality the GPU sees for a field's scalars: f32 rounding for float fields, 32-bit
+ * integer conversion for i32/u32 fields (where f32 rounding would merge distinct values above
+ * 2^24), exact equality for anything else. f16 fields compare at f32, which only ever counts
+ * more writes as changes.
+ */
+function sameOnGpuFor(schema: unknown): SameOnGpu {
+    let s = schema as {type?: string; inner?: unknown; elementType?: unknown} | undefined
+    while (s && (s.type === 'decorated' || s.type === 'array')) {
+        s = (s.type === 'array' ? s.elementType : s.inner) as typeof s
+    }
+    const type = s?.type ?? ''
+    if (type === 'i32' || /^vec[234]i$/.test(type)) return sameI32
+    if (type === 'u32' || /^vec[234]u$/.test(type)) return sameU32
+    if (type === 'f32' || type === 'f16' || /^vec[234][fh]$/.test(type) || /^mat[234]x[234]f$/.test(type)) return sameF32
+    // No schema (cpu-only handles) or an unknown type: exact
+    return schema ? sameExact : sameF32
+}
+
 /** Minimal surface the store exposes to its handles for coalesced dirty-tracking. */
+
 interface DirtySink {
     markScalar(handle: FieldHandle): void
     markArray(handle: ArrayFieldHandle, index: number | 'all'): void
@@ -300,8 +328,7 @@ export class VectorFieldView {
         return this.handle._mirror[i] ?? 0
     }
     private write(i: number, value: number): void {
-        this.handle._mirror[i] = value
-        this.handle._enqueue()
+        if (this.handle._assign(i, value)) this.handle._enqueue()
     }
 
     get x(): number { return this.component(0) }
@@ -324,15 +351,17 @@ export class VectorFieldView {
     /** `Vector.copy(src)` — copy another vector-like's components in-place. */
     copy(src: unknown): this {
         const c = toComponents(src, this.n)
-        for (let i = 0; i < this.n; i++) this.handle._mirror[i] = c[i]
-        this.handle._enqueue()
+        let changed = false
+        for (let i = 0; i < this.n; i++) changed = this.handle._assign(i, c[i]) || changed
+        if (changed) this.handle._enqueue()
         return this
     }
 
     /** `Vector.set(x, y[, z[, w]])`. */
     set(...values: number[]): this {
-        for (let i = 0; i < this.n && i < values.length; i++) this.handle._mirror[i] = values[i]
-        this.handle._enqueue()
+        let changed = false
+        for (let i = 0; i < this.n && i < values.length; i++) changed = this.handle._assign(i, values[i]) || changed
+        if (changed) this.handle._enqueue()
         return this
     }
 
@@ -363,6 +392,8 @@ export class FieldHandle {
     _mirror: number[]
     private _raw: unknown
     private readonly _kind: FieldKind
+    /** Equality at the field's GPU type (see sameOnGpuFor). */
+    private readonly _same: SameOnGpu
     private readonly _view?: VectorFieldView
     private readonly _sink: DirtySink
 
@@ -381,6 +412,7 @@ export class FieldHandle {
         this.cpu = opts.cpu ?? false
         this.schema = opts.schema
         this._kind = this.cpu || !opts.schema ? 'scalar' : kindOfSchema(opts.schema)
+        this._same = sameOnGpuFor(opts.schema)
         this._componentCount = this._kind === 'scalar' ? 1 : componentsOf(this._kind)
 
         if (this.cpu) {
@@ -397,6 +429,19 @@ export class FieldHandle {
     /** @internal enqueue this field into the store's coalesced patch. */
     _enqueue(): void {
         if (!this.cpu) this._sink.markScalar(this)
+    }
+
+    /**
+     * @internal write one mirror component; true when the GPU would see a different value. The
+     * mirror always takes the new value (so CPU code that accumulates into it, like a clock, keeps
+     * its full precision), but the field is only dirty when the value changes at f32, the
+     * precision the GPU reads. Writing an equal value is then free: nothing is patched and the
+     * frame isn't counted as changed (see the idle-frame check in passManager).
+     */
+    _assign(i: number, value: number): boolean {
+        const prev = this._mirror[i]
+        this._mirror[i] = value
+        return !this._same(prev, value)
     }
 
     /** @internal the value written into a `buffer.patch` for this field. */
@@ -417,22 +462,23 @@ export class FieldHandle {
     /**
      * CPU mirror write of a FINAL (post-transform) value. Accepts a number, a Vector-like
      * `{x,y,z,w}`, a `d.vecXf` instance, a `VectorFieldView`, a plain array, or (for cpu-only)
-     * any raw value. Routes into the coalesced patch. Assigning the same view back
-     * (`u.value = u.value`) is a no-op copy that still marks the field dirty, matching the
-     * "re-assign to flush" idiom.
+     * any raw value. Routes into the coalesced patch, but only when the value differs from the
+     * mirror at f32 precision: an equal write patches nothing (see `_assign`).
      */
     set value(next: unknown) {
         if (this.cpu) {
             this._raw = next
             return
         }
+        let changed: boolean
         if (this._kind === 'scalar') {
-            this._mirror[0] = toScalar(next)
+            changed = this._assign(0, toScalar(next))
         } else {
             const c = toComponents(next, this._componentCount)
-            for (let i = 0; i < this._componentCount; i++) this._mirror[i] = c[i]
+            changed = false
+            for (let i = 0; i < this._componentCount; i++) changed = this._assign(i, c[i]) || changed
         }
-        this._enqueue()
+        if (changed) this._enqueue()
     }
 
     /**
@@ -453,8 +499,9 @@ export class FieldHandle {
             if (values.length) this.value = values[0]
             return
         }
-        for (let i = 0; i < this._componentCount && i < values.length; i++) this._mirror[i] = values[i]
-        this._enqueue()
+        let changed = false
+        for (let i = 0; i < this._componentCount && i < values.length; i++) changed = this._assign(i, values[i]) || changed
+        if (changed) this._enqueue()
     }
 }
 
@@ -482,6 +529,7 @@ export class ArrayFieldHandle {
 
     private _mirror: number[]
     private readonly _sink: DirtySink
+    private readonly _same: SameOnGpu
 
     constructor(opts: {
         sink: DirtySink
@@ -495,6 +543,7 @@ export class ArrayFieldHandle {
         this.accessorPath = `${opts.gpuPath[0]}.${opts.gpuPath[1]}`
         this.transform = opts.transform
         this.schema = opts.schema
+        this._same = sameOnGpuFor(opts.schema)
         this.length = opts.schema.elementCount
         this.elementKind = kindOfSchema(opts.schema.elementType as AnyWgslData)
         this._mirror = opts.initial ? opts.initial.slice() : new Array(this.flatLength).fill(0)
@@ -517,8 +566,9 @@ export class ArrayFieldHandle {
 
     /** Coalesced single-element write → sparse patch. */
     setElement(index: number, value: number): void {
+        const prev = this._mirror[index]
         this._mirror[index] = value
-        this._sink.markArray(this, index)
+        if (!this._same(prev, value)) this._sink.markArray(this, index)
     }
 
     /** Components per element (1 for scalar element arrays). */
@@ -641,6 +691,11 @@ export interface UniformStore {
     finalize(): FinalizeResult
     /** Coalesced flush — one `buffer.patch(...)` for every field touched since the last flush. */
     flush(): void
+    /**
+     * The struct members whose values changed since the last call (`n_<k>` per node,
+     * `_sys.<field>` per system value), then forgets them. An equal write doesn't count.
+     */
+    takeChangedMembers(): ReadonlySet<string>
     /** Whole-buffer write fallback (`buffer.write(...)`). */
     writeAll(): void
     /** Build the GPU accessor string for glue WGSL, e.g. `layout.$.uniforms.n_x3.speed`. */
@@ -660,6 +715,8 @@ export interface UniformStore {
  * then `finalize()` to build the buffer/layout/bind group. Drives the coalesced per-frame
  * patch (`flush()`).
  */
+const EMPTY_MEMBERS: ReadonlySet<string> = new Set()
+
 export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions = {}): UniformStore {
     const systemSchema = options.systemSchema ?? SystemUniforms
     const systemInitial = {...SYSTEM_DEFAULTS, ...(options.systemInitial ?? {})}
@@ -678,6 +735,11 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
     // Coalesced dirty tracking.
     const dirtyScalars = new Set<FieldHandle>()
     const dirtyArrays = new Map<ArrayFieldHandle, Set<number> | 'all'>()
+    // The struct members whose values changed since the last takeChangedMembers(): `n_<k>` for a
+    // node, `_sys.<field>` for a system value (they change at different rates, and most
+    // compositions read few of them). Feeds the idle-frame and pass-reuse checks.
+    const changedMembers = new Set<string>()
+    const memberOf = (path: readonly [string, string]): string => (path[0] === '_sys' ? `_sys.${path[1]}` : path[0])
 
     // Hidden `_pad*` field names added per struct key at finalize (strict uniform layout).
     // They have no handles; fullTree() writes them as zeros so whole-buffer writes stay clean.
@@ -686,8 +748,10 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
     const sink: DirtySink = {
         markScalar(handle) {
             dirtyScalars.add(handle)
+            changedMembers.add(memberOf(handle.gpuPath))
         },
         markArray(handle, index) {
+            changedMembers.add(memberOf(handle.gpuPath))
             if (index === 'all') {
                 dirtyArrays.set(handle, 'all')
                 return
@@ -952,6 +1016,13 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
             finalized.buffer.patch(patch)
             dirtyScalars.clear()
             dirtyArrays.clear()
+        },
+
+        takeChangedMembers() {
+            if (changedMembers.size === 0) return EMPTY_MEMBERS
+            const out = new Set(changedMembers)
+            changedMembers.clear()
+            return out
         },
 
         writeAll() {

@@ -196,7 +196,16 @@ export function moduleScoped(e: Expr, schema: d.AnyWgslData, hint: string): Modu
             value = tgpu['~unstable'].rawCodeSnippet(ref.wgsl, schema, 'uniform', false).$uses({...ref.uses})
             snippets.set(ref.wgsl, value)
         }
-        return {value, around: (call) => call}
+        // The fn reads the field from module scope, so the pass body never names it: note the
+        // path on the pass (see uniformReadsOf) so a change to it still redraws the pass.
+        const path = ref.wgsl
+        return {
+            value,
+            around: (call) => new Expr((ctx) => {
+                ctx.memo(`${UNIFORM_REF_MEMO}${path}`, () => path)
+                return call._emit(ctx)
+            }),
+        }
     }
     const copy = tgpu.privateVar(schema).$name(hint)
     const id = privateCopies++
@@ -293,6 +302,11 @@ export interface FragmentSpec {
     textureLayout?: TgpuBindGroupLayout
     /** This pass's OWN external-texture layout (only its `externalReads` keys), group 3. */
     externalLayout?: TgpuBindGroupLayout
+    /**
+     * The uniform struct members this pass reads (`n_<k>`, `_sys.<field>`), for skipping a pass
+     * whose inputs didn't change. Undefined (a hand-built spec) means "reads everything".
+     */
+    uniformReads?: string[]
 }
 
 /** An RTT pass: render `fragment` into the texture bound at `textureKey`. */
@@ -329,6 +343,13 @@ export interface ComputeSpec {
      * allocated them (see contract `GpuComputeNode.bindInputs`). Called in `setComposition`.
      */
     bindInputs?: (resolve: (key: string) => {texture: unknown} | undefined) => void
+    /**
+     * The texture keys this compute registered while it was set up (its outputs): their version
+     * moves when it dispatches, so a pass that reads them redraws (see passManager).
+     */
+    outputKeys?: string[]
+    /** It also outputs a storage buffer, which passes don't list as a read: a dispatch redraws every pass. */
+    writesBuffers?: boolean
 }
 
 export interface CompositionIR {
@@ -436,12 +457,32 @@ export interface ComposeOptions {
 // Fragment serialiser — KitExpr tree → WGSL body + externals (a fresh EmitContext per pass)
 // ═══════════════════════════════════════════════════════════════════════════════════════
 
+/** Memo-key prefix moduleScoped uses to note a uniform path read from module scope. */
+const UNIFORM_REF_MEMO = 'uniformRef:'
+const UNIFORM_PATH = /\buni\.\$\.uniforms\.(\w+)(?:\.(\w+))?/g
+
+/**
+ * The uniform struct members a pass reads: `n_<k>` for a node, `_sys.<field>` for a system value.
+ * From the body text and the module-scope paths moduleScoped noted. The pass manager redraws the
+ * pass only when one of them changed (or a texture it reads did).
+ */
+function uniformReadsOf(text: string, memos: ReadonlyMap<string, string>): string[] {
+    const out = new Set<string>()
+    const add = (member: string, field: string | undefined) => out.add(member === '_sys' ? `_sys.${field ?? ''}` : member)
+    for (const m of text.matchAll(UNIFORM_PATH)) add(m[1], m[2])
+    for (const [key, path] of memos) {
+        if (!key.startsWith(UNIFORM_REF_MEMO)) continue
+        for (const m of path.matchAll(UNIFORM_PATH)) add(m[1], m[2])
+    }
+    return [...out]
+}
+
 function serialiseFragment(
     root: Expr,
     tail: (composed: string, ctx: EmitContext) => string,
     flipY: boolean,
     uniformLayout?: TgpuBindGroupLayout,
-): {body: string; externals: Record<string, unknown>} {
+): {body: string; externals: Record<string, unknown>; uniformReads: string[]} {
     const externals: Record<string, unknown> = {}
     const byIdentity = new Map<unknown, string>()
     const usedNames = new Set<string>()
@@ -493,13 +534,15 @@ function serialiseFragment(
     // "missing bind groups" error. Anchoring group 0 with a discarded read of the always-present
     // `_sys.time` uniform keeps the uniform layout at group 0 (matching what passManager binds).
     const scan = `${statements.join('\n')}\n${composedText}\n${returnExpr}`
+    // Read before the anchor below: its discarded `_sys.time` read never changes the output.
+    const uniformReads = uniformReadsOf(scan, memos)
     if (uniformLayout && /\b(?:tex|samp|ext)\.\$\./.test(scan) && !/\buni\.\$\./.test(scan)) {
         ctx.external(uniformLayout, 'uni')
         statements.unshift('_ = uni.$.uniforms._sys.time;')
     }
 
     const body = `{\n  ${statements.join('\n  ')}\n  return ${returnExpr};\n}`
-    return {body, externals}
+    return {body, externals, uniformReads}
 }
 
 /** Mutable holder the Expr emit closures read at serialise time (layouts built post-walk). */
@@ -775,6 +818,8 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         if (extraFields) {
             for (const name of Object.keys(extraFields)) out[name] = propsE.member(name)
         }
+        // The held global clock (`clockGates`), registered by the renderer like `_animTime`.
+        if (node.definition.clockGates?.length) out._clock = propsE.member('_clock')
         return out
     }
 
@@ -988,10 +1033,20 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     const initNodeCompute = (node: RegistryNode, params: GpuFragmentParams): Record<string, KitTexture | GpuStorageBuffer> | undefined => {
         if (!node.definition.compute) return undefined
         try {
+            const registeredBefore = textures.length
             const result = node.definition.compute(params)
             if (result) {
+                // This compute's outputs: the compute textures it registered while setting up (only
+                // a compute writes those), plus whatever it returns as outputs (std inputs return
+                // media textures). A source it only reads, like an image prop, isn't one: its
+                // version moves when the image does, not each time the compute runs.
+                const returned = new Set(Object.values(result.outputs ?? {}).map((o) => (o as {key?: unknown} | null)?.key).filter((k): k is string => typeof k === 'string'))
+                const outputKeys = textures.slice(registeredBefore)
+                    .filter((t) => t.kind === 'compute' || (t.kind === 'media' && returned.has(t.key)))
+                    .map((t) => t.key)
+                const writesBuffers = Object.values(result.outputs ?? {}).some((o) => !!o && typeof (o as {sample?: unknown}).sample !== 'function')
                 // Carry bindInputs so passManager can (re)bind the pass's RTT inputs.
-                computeSteps.push({nodeId: node.id, label: node.definition.name, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs})
+                computeSteps.push({nodeId: node.id, label: node.definition.name, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs, outputKeys, writesBuffers})
                 return result.outputs
             }
         } catch (e) {
@@ -1762,8 +1817,8 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
 
     // ── serialise RTT passes (creation order == leaves→root) ────────────────────────────
     const rttPasses: RttPassSpec[] = rttBoundaries.map((b) => {
-        const {body, externals} = serialiseFragment(b.root, (composed) => composed, options.flipY ?? true, layouts.uniform)
-        return {textureKey: b.key, label: b.label, fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys)}
+        const {body, externals, uniformReads} = serialiseFragment(b.root, (composed) => composed, options.flipY ?? true, layouts.uniform)
+        return {textureKey: b.key, label: b.label, fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys, uniformReads)}
     })
 
     // ── serialise the final pass (tonemap + sRGB OETF tail) ─────────────────────────────
@@ -1774,7 +1829,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         options.flipY ?? true,
         layouts.uniform,
     )
-    const finalPass = buildFragmentEntry(finalSer.body, finalSer.externals, 'final', layouts.sampler, unfilterableKeys)
+    const finalPass = buildFragmentEntry(finalSer.body, finalSer.externals, 'final', layouts.sampler, unfilterableKeys, finalSer.uniformReads)
 
     return {
         computeSteps,
@@ -1818,6 +1873,7 @@ function buildFragmentEntry(
     name: string,
     samplerLayout: TgpuBindGroupLayout,
     unfilterableKeys: ReadonlySet<string> = new Set(),
+    uniformReads?: string[],
 ): FragmentSpec {
     const reads = uniqueMatches(body, /\btex\.\$\.(\w+)/g)
     const externalReads = uniqueMatches(body, /\bext\.\$\.(\w+)/g)
@@ -1863,7 +1919,7 @@ function buildFragmentEntry(
         .fragmentFn({in: {uv: d.vec2f}, out: d.vec4f})(body)
         .$uses(externals)
         .$name(name) as unknown as TgpuFragmentFn
-    return {body, externals, entry, reads, externalReads, usesSamplers, textureLayout, externalLayout}
+    return {body, externals, entry, reads, externalReads, usesSamplers, textureLayout, externalLayout, uniformReads}
 }
 
 function uniqueMatches(text: string, re: RegExp): string[] {
