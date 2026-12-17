@@ -30,6 +30,8 @@ export interface WgslFnDecl {
     readonly text: string
     /** The 1-based line of the block it was read from where the body's `{` sits (compile errors map through it). */
     readonly bodyLine?: number
+    /** The offset of the body's `{` in the block it was read from. */
+    readonly bodyStart?: number
 }
 
 /** One module-scope `const NAME[: type] = value;` declaration. */
@@ -205,7 +207,7 @@ export function parseWgslDecls(source: string): WgslDecls {
             }
             const close = matchBrace(text, open)
             if (close < 0) throw new WgslSourceError(`fn ${fn[1]} has no closing brace`, lineAt(text, open))
-            fns.push({name: fn[1], params, ret, body: source.slice(open, close + 1), text: source.slice(i, close + 1), bodyLine: lineAt(text, open)})
+            fns.push({name: fn[1], params, ret, body: source.slice(open, close + 1), text: source.slice(i, close + 1), bodyLine: lineAt(text, open), bodyStart: open})
             i = close + 1
             continue
         }
@@ -484,21 +486,37 @@ export function freeIdentifiersIn(source: string, bound: Iterable<string> = []):
 }
 
 /**
- * The names a piece of WGSL reads from outside, whether it is a body (statements) or a block of
- * declarations (each fn's body with its parameters bound, each const's value). Text that is
- * neither cleanly is read as a body.
+ * The free uses of names (see `freeIdentifierRefs`) in a block of WGSL that is either module-scope
+ * declarations or a body (statements). In declarations only function bodies are read, each with
+ * its parameters bound; struct fields and const values are not (a module-scope const can't read a
+ * uniform anyway). A name the block declares (a fn, struct or const) is its own, as is a name in
+ * `bound`. Text that is neither cleanly is read as a body. The one scan behind both reading names
+ * (`freeIdentifiersInCode`) and rewriting them (`replaceFreeIdentifiersInCode`), so the two agree.
  */
-export function freeIdentifiersInCode(source: string): Set<string> {
-    let decls: WgslDecls
+function freeRefsInCode(source: string, bound: Iterable<string>): {name: string; index: number}[] {
+    let decls: WgslDecls | null = null
     try {
         decls = parseWgslDecls(source)
     } catch {
-        return freeIdentifiersIn(source)
+        decls = null
     }
-    const out = new Set<string>()
-    for (const f of decls.fns) for (const n of freeIdentifiersIn(f.body, f.params.map((p) => p.name))) out.add(n)
-    for (const c of decls.consts) for (const n of identifiersIn(c.value)) out.add(n)
-    return out
+    if (!decls || !(decls.fns.length || decls.structs.length || decls.consts.length)) return freeIdentifierRefs(source, bound)
+    const own = new Set(bound)
+    for (const x of [...decls.fns, ...decls.structs, ...decls.consts]) own.add(x.name)
+    const hits: {name: string; index: number}[] = []
+    for (const f of decls.fns) {
+        const start = f.bodyStart ?? 0
+        for (const r of freeIdentifierRefs(f.body, [...own, ...f.params.map((p) => p.name)])) hits.push({name: r.name, index: r.index + start})
+    }
+    return hits
+}
+
+/**
+ * The names a piece of WGSL reads from outside, whether it is a body (statements) or a block of
+ * declarations: exactly the names `replaceFreeIdentifiersInCode` would rewrite (see `freeRefsInCode`).
+ */
+export function freeIdentifiersInCode(source: string): Set<string> {
+    return new Set(freeRefsInCode(source, []).map((r) => r.name))
 }
 
 /** Replace each free use of a name in `values` (see `freeIdentifierRefs`) with its value. */
@@ -506,3 +524,76 @@ export function replaceFreeIdentifiers(source: string, values: ReadonlyMap<strin
     const hits = freeIdentifierRefs(source, bound).filter((r) => values.has(r.name))
     return spliceAt(source, hits.map((r) => ({index: r.index, length: r.name.length, replacement: values.get(r.name)!})))
 }
+
+/** True when the next non-space character after `index` opens a call. */
+function isCallAt(text: string, index: number): boolean {
+    for (let i = index; i < text.length; i++) {
+        const ch = text[i]!
+        if (/\s/.test(ch)) continue
+        return ch === '('
+    }
+    return false
+}
+
+/**
+ * Replace each free use of a name in `values` in a block of WGSL that is either module-scope
+ * declarations or a body. In declarations only function bodies are read, each with its
+ * parameters bound; struct fields and consts are left alone. A name the code declares itself (a
+ * parameter, a local in scope, a module-scope fn, struct or const) is its own and is never
+ * replaced, nor is a name in `bound` (declared elsewhere in the module). With `skipCalls`, a
+ * call (`name(`) is left alone too: for values that are never callable.
+ */
+export function replaceFreeIdentifiersInCode(
+    source: string,
+    values: ReadonlyMap<string, string>,
+    opts: {bound?: Iterable<string>; skipCalls?: boolean} = {},
+): string {
+    if (values.size === 0) return source
+    const text = blankComments(source)
+    const hits = freeRefsInCode(source, opts.bound ?? [])
+        .filter((r) => values.has(r.name) && !(opts.skipCalls && isCallAt(text, r.index + r.name.length)))
+    return spliceAt(source, hits.map((r) => ({index: r.index, length: r.name.length, replacement: values.get(r.name)!})))
+}
+
+// ── Names WGSL keeps ────────────────────────────────────────────────────────────────────
+
+/** WGSL's keywords and reserved words: no declaration may take one of these names. */
+export const WGSL_RESERVED = new Set([
+    'alias', 'break', 'case', 'const', 'const_assert', 'continue', 'continuing', 'default', 'diagnostic', 'discard',
+    'else', 'enable', 'false', 'fn', 'for', 'if', 'let', 'loop', 'override', 'requires', 'return', 'struct', 'switch',
+    'true', 'var', 'while',
+    'NULL', 'Self', 'abstract', 'active', 'alignas', 'alignof', 'as', 'asm', 'asm_fragment', 'async', 'attribute',
+    'auto', 'await', 'become', 'cast', 'catch', 'class', 'co_await', 'co_return', 'co_yield', 'coherent',
+    'column_major', 'common', 'compile', 'compile_fragment', 'concept', 'const_cast', 'consteval', 'constexpr',
+    'constinit', 'crate', 'debugger', 'decltype', 'delete', 'demote', 'demote_to_helper', 'do', 'dynamic_cast', 'enum',
+    'explicit', 'export', 'extends', 'extern', 'external', 'fallthrough', 'filter', 'final', 'finally', 'friend',
+    'from', 'fxgroup', 'get', 'goto', 'groupshared', 'highp', 'impl', 'implements', 'import', 'inline', 'instanceof',
+    'interface', 'layout', 'lowp', 'macro', 'macro_rules', 'match', 'mediump', 'meta', 'mod', 'module', 'move', 'mut',
+    'mutable', 'namespace', 'new', 'nil', 'noexcept', 'noinline', 'nointerpolation', 'non_coherent', 'noncoherent',
+    'noperspective', 'null', 'nullptr', 'of', 'operator', 'package', 'packoffset', 'partition', 'pass', 'patch',
+    'pixelfragment', 'precise', 'precision', 'premerge', 'priv', 'protected', 'pub', 'public', 'readonly', 'ref',
+    'regardless', 'register', 'reinterpret_cast', 'require', 'resource', 'restrict', 'self', 'set', 'shared', 'sizeof',
+    'smooth', 'snorm', 'static', 'static_assert', 'static_cast', 'std', 'subroutine', 'super', 'target', 'template',
+    'this', 'thread_local', 'throw', 'trait', 'try', 'type', 'typedef', 'typeid', 'typename', 'typeof', 'union',
+    'unless', 'unorm', 'unsafe', 'unsized', 'use', 'using', 'varying', 'virtual', 'volatile', 'wgsl', 'where', 'with',
+    'writeonly', 'yield',
+])
+
+/** WGSL's type names (and the generators `array`, `ptr`, …). */
+export const WGSL_TYPE_NAME = /^(bool|f16|f32|i32|u32|vec[234][fhiu]?|mat[234]x[234][fh]?|array|atomic|ptr|sampler|sampler_comparison|texture_\w+)$/
+
+/** WGSL's built-in functions: a value of the same name hides the function from the code around it. */
+export const WGSL_BUILTIN_FNS = new Set([
+    'abs', 'acos', 'acosh', 'all', 'any', 'arrayLength', 'asin', 'asinh', 'atan', 'atan2', 'atanh', 'bitcast', 'ceil',
+    'clamp', 'cos', 'cosh', 'countLeadingZeros', 'countOneBits', 'countTrailingZeros', 'cross', 'degrees', 'determinant',
+    'distance', 'dot', 'dot4I8Packed', 'dot4U8Packed', 'dpdx', 'dpdxCoarse', 'dpdxFine', 'dpdy', 'dpdyCoarse', 'dpdyFine',
+    'exp', 'exp2', 'extractBits', 'faceForward', 'firstLeadingBit', 'firstTrailingBit', 'floor', 'fma', 'fract', 'frexp',
+    'fwidth', 'fwidthCoarse', 'fwidthFine', 'insertBits', 'inverseSqrt', 'ldexp', 'length', 'log', 'log2', 'max', 'min',
+    'mix', 'modf', 'normalize', 'pack2x16float', 'pack2x16snorm', 'pack2x16unorm', 'pack4x8snorm', 'pack4x8unorm', 'pow',
+    'quantizeToF16', 'radians', 'reflect', 'refract', 'reverseBits', 'round', 'saturate', 'select', 'sign', 'sin', 'sinh',
+    'smoothstep', 'sqrt', 'step', 'storageBarrier', 'tan', 'tanh', 'textureBarrier', 'textureDimensions', 'textureGather',
+    'textureGatherCompare', 'textureLoad', 'textureNumLayers', 'textureNumLevels', 'textureNumSamples', 'textureSample',
+    'textureSampleBaseClampToEdge', 'textureSampleBias', 'textureSampleCompare', 'textureSampleCompareLevel',
+    'textureSampleGrad', 'textureSampleLevel', 'textureStore', 'transpose', 'trunc', 'unpack2x16float', 'unpack2x16snorm',
+    'unpack2x16unorm', 'unpack4x8snorm', 'unpack4x8unorm', 'workgroupBarrier', 'workgroupUniformLoad',
+])

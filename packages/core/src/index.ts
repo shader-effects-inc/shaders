@@ -25,6 +25,8 @@ export {
   isShadersDebug,
   GpuUnavailableError,
   isGpuUnavailableError,
+  getGpuUnusableReason,
+  resetGpuUnusable,
   // @internal — the channel the framework packages log through. Silent unless debugging
   // is switched on; not part of the supported surface for application code.
   debugWarn,

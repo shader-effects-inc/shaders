@@ -30,12 +30,12 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         shapeProps: {
             radiusX: {
                 default: 0.35,
-                description: "Horizontal semi-axis radius",
+                description: "Horizontal semi-axis radius (centre to edge), in frame heights",
                 ui: { type: 'range', min: 0.01, max: 1, step: 0.01, label: 'Width', group: 'Shape' }
             },
             radiusY: {
                 default: 0.2,
-                description: "Vertical semi-axis radius",
+                description: "Vertical semi-axis radius (centre to edge), in frame heights",
                 ui: { type: 'range', min: 0.01, max: 1, step: 0.01, label: 'Height', group: 'Shape' }
             }
         }

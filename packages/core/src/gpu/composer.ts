@@ -519,12 +519,26 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         dimensions: () => new Expr(() => `vec2f(textureDimensions(ext.$.${key}))`),
     })
 
+    // Memoised by Expr identity for this composition: one Expr renders to ONE texture however many
+    // callers ask (a gather filter's fragment and its compute inputs both convert `childNode`, and
+    // each used to get its own RTT pass drawing the same children). The texture's content depends
+    // only on the Expr, so sharing it is exact.
+    const rttByExpr = new Map<Expr, KitTexture>()
     const convertToTexture = (e: Expr, label?: string): KitTexture => {
+        const existing = rttByExpr.get(e)
+        if (existing) return existing
         const key = `rtt_${rttCounter++}`
         rttBoundaries.push({key, root: e, label})
         textures.push({key, kind: 'rtt'})
-        return makeKitTexture(key)
+        const tex = makeKitTexture(key)
+        rttByExpr.set(e, tex)
+        return tex
     }
+    // An Expr already rendered to a texture this composition, read back at this pixel (exactly
+    // what the Expr evaluates to, at the RTT's half-float precision), or `e` itself when it was
+    // never converted. Lets a mix that needs the un-filtered input reuse the filter's RTT instead
+    // of evaluating every layer beneath the filter a second time inline.
+    const reuseRtt = (e: Expr): Expr => rttByExpr.get(e)?.sample(sysCtx.uv) ?? e
 
     // d3kit: the map SOURCE RTT for a (node, prop), memoised so the fragment override AND a compute
     // hook's `getMapInfo` share ONE boundary (one RTT pass rendering the source) — the compute needs
@@ -797,7 +811,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     const applyNodeBboxOrTransform = (result: Expr, composedInput: Expr | undefined, node: RegistryNode): Expr => {
         if (hasBox(node)) {
             if (composedInput !== undefined && usesBoxClipWindow(node)) {
-                return mixExpr(composedInput, result, clipMaskExpr(node))
+                // Outside the box the children show through. The filter already rendered them to
+                // its child RTT (it was handed `composedInput` itself), so read them back there.
+                return mixExpr(reuseRtt(composedInput), result, clipMaskExpr(node))
             }
             return applyBoxTransform(result, node)
         }
@@ -1119,6 +1135,12 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     // The incremental sibling accumulation (root/non-root loops, unified).
     function composeSiblings(parent: RegistryNode, sorted: RegistryNode[], processedMasks: Set<string>): Expr | undefined {
         let composed: Expr | undefined = undefined
+        // True while `composed` came straight out of a blend. Every blend mode's over-composite
+        // weights colour by coverage, so its colour fades out with its alpha and a filter's
+        // premultiplied child RTT gives it back exactly (unpremultiplied). A raw layer can carry
+        // colour under fully transparent pixels (a gradient's transparent stop) that a multiply
+        // above would see, and the premultiplied RTT has lost it: those keep the inline read.
+        let composedFromBlend = false
         for (let i = 0; i < sorted.length; i++) {
             const child = sorted[i]
             if (child.metadata.visible === false) continue
@@ -1128,6 +1150,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 const runResult = tryFoldAnalyticRunComposite(sorted, i, composed, processedMasks)
                 if (runResult) {
                     composed = runResult.node
+                    composedFromBlend = false
                     i = runResult.endIndex
                     continue
                 }
@@ -1137,6 +1160,10 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const childHasChildren = registry.getChildren(child.id).length > 0
             let childResult: Expr
             let clipMaskNode: Expr | undefined
+            // What this child composites over: the layers beneath it. When the child is a filter
+            // that rendered them to its RTT, read them back from there rather than evaluating
+            // every one of them again inline (a box clip, an opacity mix or a blend mode needs them).
+            let beneath: Expr | undefined = composed
 
             if (childHasChildren) {
                 childResult = composeNode(child.id, processedMasks)
@@ -1162,21 +1189,32 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 const childBox = applyChildFragmentBox(fragmentResult, child)
                 clipMaskNode = childBox.clipMaskNode
                 childResult = applyMaskIfNeeded(childBox.transformedFragment, child, processedMasks)
+                const rendered = effectiveChild !== undefined ? rttByExpr.get(effectiveChild) : undefined
+                if (rendered && effectiveChild === composed) {
+                    // Handed `composed` itself (no RTT wrapper) and rendered it: the texture IS it.
+                    beneath = rendered.sample(sysCtx.uv)
+                } else if (rendered && composedFromBlend) {
+                    // The RTT holds `normal(ZERO, composed, 1)`: composed premultiplied by its alpha.
+                    beneath = call(unpremultiplyAlphaFn, 'unpremultiplyAlpha', [rendered.sample(sysCtx.uv)])
+                }
             }
 
             const shouldReplace =
                 child.definition.requiresChild && child.metadata.blendMode === 'normal' && !childHasChildren
 
             if (shouldReplace) {
-                composed = composeReplaceFilter(composed, childResult, child, clipMaskNode)
+                composed = composeReplaceFilter(beneath, childResult, child, clipMaskNode)
+                composedFromBlend = false
             } else {
                 const blendMode = (child.metadata.blendMode ?? 'normal') as BlendMode
                 const effectiveOpacity = child.metadata.opacity ?? 1.0
-                if (composed === undefined) {
+                if (beneath === undefined) {
                     const needsRTT = parent.definition.requiresRTT || effectiveOpacity !== 1.0
                     composed = needsRTT ? applyBlend(WHITE0, childResult, blendMode, opacityExpr(child)) : childResult
+                    composedFromBlend = needsRTT
                 } else {
-                    composed = applyBlend(composed, childResult, blendMode, opacityExpr(child))
+                    composed = applyBlend(beneath, childResult, blendMode, opacityExpr(child))
+                    composedFromBlend = true
                 }
             }
         }

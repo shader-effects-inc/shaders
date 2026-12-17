@@ -56,7 +56,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
             ui: { type: ['range', 'map'], min: 0, max: 1, step: 0.01, label: 'Speed Randomness', group: 'Animation' }
         },
         edges: edgesPropConfig('mirror', 'How to handle edges when distortion pushes content out of bounds'),
-        center: centerPropConfig('Center point of the concentric rings', {label: 'Center Position'})
+        center: centerPropConfig('Center point of the concentric rings: the pivot everything inside turns around, in frame uv. To spin an off-centre child in place, set it to the child\'s own centre (with rings 1, intensity 0 and speedRandomness 0 for a rigid spin)', {label: 'Center Position'})
     },
     map: concentricRings({
         center: p('center'),

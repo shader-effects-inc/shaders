@@ -316,7 +316,7 @@ function schemaFor(type: WgslType): unknown {
 }
 
 /** Names the host owns; a prop spelled the same is not bindable (the context value wins). */
-const RESERVED = new Set(['viewport', 'dt', 'frame', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver', 'child', 'childTexture', 'childSampler', 'shape', 'shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt'])
+const RESERVED = new Set(['viewport', 'dt', 'frame', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver', 'pointerPresence', 'child', 'childTexture', 'childSampler', 'shape', 'shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt'])
 
 const CTX_TYPES: Record<string, WgslType> = {
     uv: 'vec2f',
@@ -711,8 +711,8 @@ function rewriteShapeAt(text: string, shapeArgs: readonly Binding[]): string {
 // ── Built-ins backed by per-frame fields ─────────────────────────────────────────────────
 
 /** Built-in names a body reads from fields the renderer writes each frame. */
-export const BUILTIN_FIELDS = ['dt', 'frame', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver'] as const
-const BUILTIN_TYPES: Record<(typeof BUILTIN_FIELDS)[number], WgslType> = {dt: 'f32', frame: 'f32', pointerVelocity: 'vec2f', pointerDown: 'f32', idle: 'f32', pointerOver: 'f32'}
+export const BUILTIN_FIELDS = ['dt', 'frame', 'pointerVelocity', 'pointerDown', 'idle', 'pointerOver', 'pointerPresence'] as const
+const BUILTIN_TYPES: Record<(typeof BUILTIN_FIELDS)[number], WgslType> = {dt: 'f32', frame: 'f32', pointerVelocity: 'vec2f', pointerDown: 'f32', idle: 'f32', pointerOver: 'f32', pointerPresence: 'f32'}
 
 /** The extra uniform field a built-in is stored in. */
 export function builtinField(name: string): string {
@@ -738,7 +738,7 @@ function writeBuiltins(params: GpuFragmentParams, definition: WgslHostDefinition
     params.onBeforeRender(() => {
         const v = tracker.values
         for (const n of names) {
-            const value = n === 'pointerVelocity' ? v.pointerVelocity : v[n as 'dt' | 'frame' | 'pointerDown' | 'idle' | 'pointerOver']
+            const value = n === 'pointerVelocity' ? v.pointerVelocity : v[n as 'dt' | 'frame' | 'pointerDown' | 'idle' | 'pointerOver' | 'pointerPresence']
             params.setExtraField(builtinField(n), value as number | number[])
         }
     })
@@ -946,7 +946,18 @@ function automaticBindings(
     }
     if (definition.inputs?.reads.length) out.push({name: '_inSamp', type: 'sampler', value: () => expr('samp.$.linearClamp')})
     if (host === 'pointwise') {
-        out.push({name: 'child', type: 'vec4f', value: (p) => (p as FilterParams).childNode})
+        // When an input reads the child too (`blur(child)`), the layers beneath are already
+        // rendered to a texture for it: read `child` back from there (the composer shares one
+        // texture per child) instead of evaluating every layer beneath a second time inline.
+        const childFromTexture = !!definition.inputs?.readsChild
+        out.push({
+            name: 'child',
+            type: 'vec4f',
+            value: (p) => {
+                const node = (p as FilterParams).childNode
+                return childFromTexture && node ? p.convertToTexture(node).sample(p.ctx.uv) : node
+            },
+        })
     }
     if (host === 'gather') {
         out.push({name: 'childTexture', type: 'texture_2d<f32>', value: (p) => (p as RttFilterParams).texture.accessor()})

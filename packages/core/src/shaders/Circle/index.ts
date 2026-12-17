@@ -35,7 +35,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         shapeProps: {
             radius: {
                 default: 1,
-                description: "The radius of the circle. A value of one (1) is sets the circle to fit the canvas.",
+                description: "The size of the circle as its full diameter, in frame heights: one (1) fits the frame's height.",
                 ui: {
                     type: ['range', 'map'],
                     min: 0,

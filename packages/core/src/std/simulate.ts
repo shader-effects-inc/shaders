@@ -66,11 +66,25 @@ export function grid(config: GridSimInit): GridSim & InputNode {
  *   texture's opaque area, e.g. `samplePoints` or a layer prop), or a WGSL body returning a
  *   `Particle` (it sees `index` and `rand: vec4f`).
  * - `step`: WGSL run per particle per frame with `var p: Particle` in scope (and `index`, `rand`).
- *   Forces are applied before it; position integrates after it.
+ *   Forces are applied before it; after it the engine adds `vel * dt` to `pos` and `dt` to `age`.
+ *   A particle is `struct Particle { pos: vec2f, vel: vec2f, home: vec2f, age: f32, life: f32,
+ *   seed: f32, alive: f32, data: vec2f, color: vec4f }`: `pos`, `vel` and `home` (where it spawned,
+ *   what `spring` pulls back to) in uv, `age` and `life` in seconds, `seed` 0–1, `alive` 0 or 1,
+ *   `data` yours. A dead particle, or one older than its `life`, respawns.
  * - `lifetime: {seconds, jitter}` respawns particles as they age out.
- * - `draw`: WGSL returning `Point(pos, sizePx, color)` per particle (it sees `p` and `index`).
- *   Without a state (no spawn, step or forces) it sees only `index`: the formula-driven mode.
- * - `splat`: `'point'` (1 px) or `'soft'` (a round footprint `size` pixels wide).
+ * - `draw`: WGSL returning `Point(pos, sizePx, color)` per particle: `pos` in uv, `sizePx` in pixels
+ *   of the texture points land in, `color` a `vec4f` added in (rgb and alpha both summed), e.g.
+ *   `return Point(p.pos, 2.0, vec4f(col * b, b));`. It sees `p`, `index` and `targetSize` (vec2f,
+ *   that texture's size in pixels): scale sizes by `targetSize.y / 1080.0` so a field looks the
+ *   same at every canvas size and in captures. Without a state (no spawn, step or forces) it sees
+ *   only `index` and `targetSize`: the formula-driven mode. Without `draw`, each particle is a
+ *   2 px point in its own `color`.
+ * - `splat`: `'soft'` (default: a round footprint `size` pixels wide, at most 16, fading from the
+ *   centre) or `'point'` (1 px). A soft point's `color` is its peak; `normalize: true` keeps its
+ *   total light the same at every size.
+ * - `resolution` (0.25–1, default 1) sizes the texture points land in, and its resolve, as a share
+ *   of the canvas: cheaper, and softer.
+ * - Read the result by name, `name(uv)`: `.rgb` the summed colour, `.a` the summed alpha (at most 1).
  * - `neighbors: {radius}` lets `step` read `crowd(p)` and `crowdSlope(p)`: how crowded a spot is.
  *
  * @example

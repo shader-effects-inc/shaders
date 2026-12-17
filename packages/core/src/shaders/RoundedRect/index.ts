@@ -32,12 +32,12 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         shapeProps: {
             width: {
                 default: 0.35,
-                description: "Half-width of the rectangle",
+                description: "Half-width of the rectangle (centre to side), in frame heights: 0.5 spans the full frame height",
                 ui: { type: 'range', min: 0.01, max: 1, step: 0.01, label: 'Width', group: 'Shape' }
             },
             height: {
                 default: 0.25,
-                description: "Half-height of the rectangle",
+                description: "Half-height of the rectangle (centre to side), in frame heights: 0.5 spans the full frame height",
                 ui: { type: 'range', min: 0.01, max: 1, step: 0.01, label: 'Height', group: 'Shape' }
             },
             rounding: {

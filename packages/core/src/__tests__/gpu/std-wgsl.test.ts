@@ -551,7 +551,7 @@ describe('wgsl bodies bind by scope, helpers thread only what is reached', () =>
     })
 
     it('a warp or shape prop named like a body value is refused', () => {
-        expect(() => defineShader({name: 'AspectWarp', props: {aspect: {default: 0.25}}, map: wgsl`return uv * aspect;`})).toThrow(/prop 'aspect' has the name of a value the map body is given/)
+        expect(() => defineShader({name: 'AspectWarp', props: {aspect: {default: 0.25}}, map: wgsl`return uv * aspect;`})).toThrow(/prop 'aspect' has the name of the built-in aspect, which the code reads/)
         expect(() => defineShader({name: 'TimeShape', props: {time: {default: 1}}, shape: wgsl`return length(p) - 0.2;`})).toThrow(/prop 'time'/)
     })
 

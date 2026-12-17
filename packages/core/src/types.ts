@@ -849,6 +849,12 @@ export interface RenderCallbackParams {
    * Time in seconds since the last frame
    */
   deltaTime: number;
+
+  /**
+   * Real seconds since the last frame, uncapped (`deltaTime` is capped at 0.1 s to keep
+   * simulations stable). In captures and frame-locked renders it equals the synthetic step.
+   */
+  realDeltaTime?: number;
   
   /**
    * Normalized mouse/touch position (0-1)

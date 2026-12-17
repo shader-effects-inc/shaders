@@ -65,20 +65,39 @@ export function outputKey(input: string, output = ''): string {
     return `${input}:${output}`
 }
 
-/** Every string inside a node's data (its WGSL), for finding the inputs it calls by name. */
+/**
+ * The fields of an input node (or of the steps and outputs inside it) that hold WGSL: pass and
+ * kernel bodies, particle spawn/step/draw, fluid forces/inject/init, a grid's init, rasterize holes.
+ * Every other string is data (`splat: 'soft'`, `space: 'linear'`, a prop's name, a text literal)
+ * and must not be read as code: `soft` would look like a read of an input named `soft`.
+ */
+const CODE_FIELDS = new Set(['body', 'step', 'draw', 'spawn', 'forces', 'inject', 'init', 'holes'])
+
+/** Fields naming another input outright (a kernel's `over: 'stars'` buffer), read as a reference to it. */
+const NAME_FIELDS = new Set(['over'])
+
+/** A lone word is an option (`spawn: 'ring'`), never a WGSL body. */
+const BARE_WORD = /^\s*[A-Za-z_]\w*\s*$/
+
 /** All the WGSL text an input node holds (its bodies and kernels), as real multi-line text. */
 export function codeIn(node: InputNode): string {
     const parts: string[] = []
-    const visit = (value: unknown, depth: number) => {
+    const visit = (value: unknown, key: string, depth: number) => {
         if (depth > 6) return
-        if (typeof value === 'string') parts.push(value)
-        else if (value && typeof value === 'object' && !isInputNode(value)) {
+        if (typeof value === 'string') {
+            if ((CODE_FIELDS.has(key) && !BARE_WORD.test(value)) || NAME_FIELDS.has(key)) parts.push(value)
+        } else if (value && typeof value === 'object' && !isInputNode(value)) {
             const spec = (value as {spec?: {body?: unknown}}).spec
-            if (spec && typeof spec.body === 'string') parts.push(spec.body)
-            for (const v of Array.isArray(value) ? value : Object.values(value)) visit(v, depth + 1)
+            if (spec && typeof spec.body === 'string') {
+                // A wgsl`` body: its text is code wherever it sits.
+                parts.push(spec.body)
+                return
+            }
+            if (Array.isArray(value)) for (const v of value) visit(v, key, depth + 1)
+            else for (const [k, v] of Object.entries(value)) visit(v, k, depth + 1)
         }
     }
-    for (const v of Object.values(node)) visit(v, 0)
+    for (const [k, v] of Object.entries(node)) visit(v, k, 0)
     return parts.join('\n')
 }
 
@@ -194,9 +213,27 @@ export function buildOrder(inputs: readonly PlannedInput[], helpers: string | nu
     return out
 }
 
+/**
+ * A texture bound late (the child's RTT, an image or layer prop). It keeps what the pass manager
+ * resolved its key to (a RenderTexture, or a media resource whose `texture` getter follows swaps)
+ * and reads `.texture` from it on every use, never a snapshot: an image that loads at its native
+ * size swaps in a new texture and destroys the placeholder, and an RTT resize recreates its
+ * texture. Consumers notice the new identity and rebuild their bind groups.
+ */
 interface LateTexture {
     key: string
-    resolved: unknown
+    resource: {texture?: unknown; width?: unknown; height?: unknown} | null
+}
+
+/** A late texture's real size: the RenderTexture's, else the texture's own (TypeGPU `props.size`, or a GPUTexture's). */
+function lateSize(resource: LateTexture['resource']): {width: number; height: number} | null {
+    if (!resource) return null
+    if (typeof resource.width === 'number' && typeof resource.height === 'number') return {width: resource.width, height: resource.height}
+    const t = resource.texture as {props?: {size?: readonly number[]}; width?: unknown; height?: unknown} | null | undefined
+    const size = t?.props?.size
+    if (size && typeof size[0] === 'number') return {width: size[0], height: typeof size[1] === 'number' ? size[1] : 1}
+    if (t && typeof t.width === 'number' && typeof t.height === 'number') return {width: t.width, height: t.height}
+    return null
 }
 
 /**
@@ -231,17 +268,13 @@ export function inputsCompute(
         let childTexture: InputTexture | null = null
 
         const late = (kit: KitTexture, premultiplied: boolean, format: GPUTextureFormat): InputTexture => {
-            const entry: LateTexture = {key: kit.key, resolved: null}
+            const entry: LateTexture = {key: kit.key, resource: null}
             lates.push(entry)
             return {
-                current: () => entry.resolved,
+                current: () => entry.resource?.texture ?? null,
                 premultiplied,
                 format,
-                size: () => {
-                    const t = entry.resolved as {size?: readonly number[]; width?: number; height?: number} | null
-                    if (t?.size) return {width: t.size[0], height: t.size[1]}
-                    return {width: params.dimensions.width, height: params.dimensions.height}
-                },
+                size: () => lateSize(entry.resource) ?? {width: params.dimensions.width, height: params.dimensions.height},
             }
         }
 
@@ -322,7 +355,7 @@ export function inputsCompute(
             },
             bindInputs: (resolve) => {
                 baseNode?.bindInputs?.(resolve)
-                for (const l of lates) l.resolved = resolve(l.key)?.texture ?? null
+                for (const l of lates) l.resource = (resolve(l.key) as LateTexture['resource'] | undefined) ?? null
                 for (const inst of instances.values()) inst.bindLate?.(resolve)
             },
         }

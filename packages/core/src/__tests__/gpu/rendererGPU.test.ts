@@ -424,6 +424,29 @@ describe('driver state re-seed (cache-hit rebind path)', () => {
         input.end()
     })
 
+    it('a mouse-position driver rests at its origin until the first pointer event, then snaps', () => {
+        const r = shaderRendererGPU()
+        r.__testing.setTestReady({width: 100, height: 100})
+        r.registerNode('root', Root.fragment, null, meta(), {}, Root)
+        r.registerNode('g1', Gen.fragment, 'root', meta({
+            maps: {center: {type: 'mouse-position', originX: 0.3, originY: 0.7, reach: 2, smoothing: 0.5}},
+        } as never), {center: {value: {x: 0.5, y: 0.5}}}, Gen)
+        r.__testing.ensureDriverState('g1')
+        // No pointer yet: the origin, not the parked cursor (-10) carried off-frame by reach
+        r.__testing.stepMouseDrivers(0.016)
+        let live = r.getLiveDriverValue('g1', 'center')!
+        expect(live.x).toBeCloseTo(0.3, 6)
+        expect(live.y).toBeCloseTo(0.7, 6)
+        // The first real position snaps (no spring across the frame), reach applied about the origin
+        const input = r.beginScriptedInput()
+        input.move(0.4, 0.6)
+        r.__testing.stepMouseDrivers(0.016)
+        live = r.getLiveDriverValue('g1', 'center')!
+        expect(live.x).toBeCloseTo(0.5, 6)
+        expect(live.y).toBeCloseTo(0.5, 6)
+        input.end()
+    })
+
     it('a composition built after a driver step seeds _smoothed_ fields from the live values', () => {
         // A structure the driver step itself selected (compileTimeWhen) binds a fresh composition
         // after that step: its first frame must draw the driven value, not outputMin.
@@ -521,5 +544,44 @@ describe('setForceFullFrameRate returns the previous value', () => {
         const r = shaderRendererGPU()
         expect(r.setForceFullFrameRate(true)).toBe(false)
         expect(r.setForceFullFrameRate(false)).toBe(true)
+    })
+})
+
+describe('compose dimensions stay live across resizes', () => {
+    it('hands fragment builders one object that tracks the backing size', () => {
+        const r = shaderRendererGPU()
+        const t = (r as never as {__testing: {
+            composeDimensions(): {width: number; height: number}
+            setTestReady(dims?: {width: number; height: number}): void
+        }}).__testing
+        t.setTestReady({width: 400, height: 200})
+        const first = t.composeDimensions()
+        const w0 = first.width
+        const h0 = first.height
+        expect(w0 / h0).toBeCloseTo(2, 5)
+        t.setTestReady({width: 300, height: 300})
+        const second = t.composeDimensions()
+        // Same object, so a builder that kept it (Text's raster) sees the new size
+        expect(second).toBe(first)
+        expect(first.width).toBe(first.height)
+        expect(first.width).not.toBe(w0)
+    })
+
+    it('the resize path updates the kept object before anything composes again', () => {
+        const r = shaderRendererGPU()
+        const t = (r as never as {__testing: {
+            composeDimensions(): {width: number; height: number}
+            setTestReady(dims?: {width: number; height: number}): void
+            applyDimensions(width: number, height: number): void
+        }}).__testing
+        t.setTestReady({width: 400, height: 200})
+        const first = t.composeDimensions()
+        const w0 = first.width
+        expect(first.width / first.height).toBeCloseTo(2, 5)
+        t.applyDimensions(300, 300)
+        // Read before composeDimensions() runs again: only the resize path can have synced it
+        expect(first.width).toBe(first.height)
+        expect(first.width).not.toBe(w0)
+        expect(t.composeDimensions()).toBe(first)
     })
 })

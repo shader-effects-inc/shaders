@@ -238,7 +238,7 @@ struct combined {
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
 fn gradientMapCustomPhase(t: f32, phase: f32) -> vec2f {
-  let t01 = fract((t + phase));
+  let t01 = fract(((t * 0.6666666666666666f) + phase));
   let t3 = (t01 * 3f);
   return vec2f(fract(t3), floor(t3));
 }

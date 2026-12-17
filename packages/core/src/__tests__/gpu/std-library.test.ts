@@ -169,3 +169,186 @@ describe('wgsl library: CPU mirrors', () => {
         expect(library.luminance.code).toContain('0.2289746, 0.6917385, 0.0792869')
     })
 })
+
+describe('wgsl library: 2D and 3D hashes pre-mix every component', () => {
+    // hash21 / hash22 mirrors: lowbias32 on each component (y with its own seed), then PCG.
+    const hash21 = (x: number, y: number) => {
+        const mx = mix(floatBits(x))
+        const my = mix((floatBits(y) ^ 0x9e3779b9) >>> 0)
+        return (pcg((mx + pcg(my)) >>> 0) >>> 8) / 16777216
+    }
+    const pcg2d = (ux: number, uy: number): [number, number] => {
+        let x = (Math.imul(ux, 1664525) + 1013904223) >>> 0
+        let y = (Math.imul(uy, 1664525) + 1013904223) >>> 0
+        x = (x + Math.imul(y, 1664525)) >>> 0
+        y = (y + Math.imul(x, 1664525)) >>> 0
+        x = (x ^ (x >>> 16)) >>> 0
+        y = (y ^ (y >>> 16)) >>> 0
+        x = (x + Math.imul(y, 1664525)) >>> 0
+        y = (y + Math.imul(x, 1664525)) >>> 0
+        return [(x ^ (x >>> 16)) >>> 0, (y ^ (y >>> 16)) >>> 0]
+    }
+    const hash22 = (x: number, y: number) => pcg2d(mix(floatBits(x)), mix((floatBits(y) ^ 0x9e3779b9) >>> 0)).map((v) => (v >>> 8) / 16777216)
+
+    /** Pearson correlation of a value with its right and lower neighbour over whole-number cells, negatives included. */
+    function neighbourCorrelation(h: (x: number, y: number) => number): number {
+        const xs: number[] = []
+        const right: number[] = []
+        const down: number[] = []
+        for (let y = -48; y < 48; y++) for (let x = -48; x < 48; x++) {
+            xs.push(h(x, y))
+            right.push(h(x + 1, y))
+            down.push(h(x, y + 1))
+        }
+        const corr = (a: number[], b: number[]) => {
+            const ma = a.reduce((s, v) => s + v, 0) / a.length
+            const mb = b.reduce((s, v) => s + v, 0) / b.length
+            let ab = 0, aa = 0, bb = 0
+            for (let i = 0; i < a.length; i++) {
+                ab += (a[i] - ma) * (b[i] - mb)
+                aa += (a[i] - ma) ** 2
+                bb += (b[i] - mb) ** 2
+            }
+            return ab / Math.sqrt(aa * bb)
+        }
+        return Math.max(Math.abs(corr(xs, right)), Math.abs(corr(xs, down)))
+    }
+
+    it('the mirrors match the WGSL constants', () => {
+        for (const fn of [library.hash21, library.hash22, library.hash33]) {
+            for (const k of ['0x7feb352du', '0x846ca68bu', '0x9e3779b9u']) expect(fn.code, fn.name).toContain(k)
+        }
+    })
+
+    it('hash21 and hash22 give uncorrelated values for neighbouring whole-number cells, and (a, b) differs from (b, a)', () => {
+        expect(neighbourCorrelation(hash21)).toBeLessThan(0.03)
+        expect(neighbourCorrelation((x, y) => hash22(x, y)[0])).toBeLessThan(0.03)
+        expect(neighbourCorrelation((x, y) => hash22(x, y)[1])).toBeLessThan(0.03)
+        for (const [a, b] of [[1, 2], [-3, 7], [0, 5]]) {
+            expect(hash21(a, b)).not.toBe(hash21(b, a))
+            expect(hash22(a, b)).not.toEqual(hash22(b, a))
+        }
+        let mean = 0
+        for (let i = 0; i < 4096; i++) mean += hash21(i % 64 - 32, Math.floor(i / 64) - 32)
+        expect(mean / 4096).toBeGreaterThan(0.47)
+        expect(mean / 4096).toBeLessThan(0.53)
+    })
+})
+
+describe('wgsl library: erf, gaussianSlab and the 3D distances', () => {
+    // Mirrors of the WGSL formulas.
+    const erf = (x: number) => {
+        const ax = Math.abs(x)
+        const t = 1 / (1 + 0.3275911 * ax)
+        const poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+        const y = 1 - poly * Math.exp(-ax * ax)
+        return x < 0 ? -y : y
+    }
+    const gaussianSlab = (f0: number, f1: number, width: number, ds: number) => {
+        const w = Math.max(width, 1e-6)
+        const df = f1 - f0
+        if (Math.abs(df) < 0.01 * w) {
+            const fm = (0.5 * (f0 + f1)) / w
+            return ds * Math.exp(-fm * fm)
+        }
+        return Math.max((ds * w * 0.886226925 * (erf(f1 / w) - erf(f0 / w))) / df, 0)
+    }
+    /** erf by its Taylor series (exact to double precision for |x| < 3). */
+    const erfSeries = (x: number) => {
+        let sum = 0
+        let term = x
+        for (let n = 0; n < 80; n++) {
+            sum += term / (2 * n + 1)
+            term *= (-x * x) / (n + 1)
+        }
+        return (2 / Math.sqrt(Math.PI)) * sum
+    }
+
+    it('the mirrors match the WGSL constants', () => {
+        for (const k of ['0.3275911', '0.254829592', '-0.284496736', '1.421413741', '-1.453152027', '1.061405429']) expect(library.erf.code).toContain(k)
+        expect(library.gaussianSlab.code).toContain('0.886226925')
+        expect(library.gaussianSlab.code).toContain('0.01 * w')
+    })
+
+    it('erf is odd and within 2e-7 of the true value', () => {
+        for (let x = -3; x <= 3; x += 0.125) {
+            expect(Math.abs(erf(x) - erfSeries(x)), `erf(${x})`).toBeLessThan(2e-7)
+            if (x !== 0) expect(erf(-x)).toBe(-erf(x))
+        }
+    })
+
+    it('gaussianSlab is the integral of exp(-(f / w)^2) along the step, through the flat limit', () => {
+        const numeric = (f0: number, f1: number, w: number, ds: number) => {
+            const n = 2000
+            let s = 0
+            for (let i = 0; i < n; i++) {
+                const f = f0 + (f1 - f0) * ((i + 0.5) / n)
+                s += Math.exp(-((f / w) ** 2))
+            }
+            return (s * ds) / n
+        }
+        for (const [f0, f1, w, ds] of [[-0.3, 0.4, 0.1, 0.05], [0.2, -0.1, 0.25, 0.02], [0.05, 0.0504, 0.1, 0.01], [0.3, 0.3, 0.1, 0.1], [-2, 2, 0.5, 1]]) {
+            const exact = numeric(f0, f1, w, ds)
+            expect(Math.abs(gaussianSlab(f0, f1, w, ds) - exact), `${f0}→${f1}`).toBeLessThan(Math.max(1e-6, exact * 1e-4))
+        }
+    })
+
+    type V3 = [number, number, number]
+    const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+    const len = (a: V3) => Math.sqrt(dot(a, a))
+    const sdCapsule3 = (p: V3, a: V3, b: V3, r: number) => {
+        const pa = sub(p, a)
+        const ba = sub(b, a)
+        const h = Math.min(Math.max(dot(pa, ba) / Math.max(dot(ba, ba), 1e-12), 0), 1)
+        return len(sub(pa, [ba[0] * h, ba[1] * h, ba[2] * h])) - r
+    }
+    const sdRoundCone = (p: V3, a: V3, b: V3, ra: number, rb: number) => {
+        const ba = sub(b, a)
+        const l2 = Math.max(dot(ba, ba), 1e-12)
+        const rr = ra - rb
+        const a2 = Math.max(l2 - rr * rr, 0)
+        const il2 = 1 / l2
+        const pa = sub(p, a)
+        const y = dot(pa, ba)
+        const z = y - l2
+        const xv: V3 = [pa[0] * l2 - ba[0] * y, pa[1] * l2 - ba[1] * y, pa[2] * l2 - ba[2] * y]
+        const x2 = dot(xv, xv)
+        const y2 = y * y * l2
+        const z2 = z * z * l2
+        const k = Math.sign(rr) * rr * rr * x2
+        if (Math.sign(z) * a2 * z2 > k) return Math.sqrt(x2 + z2) * il2 - rb
+        if (Math.sign(y) * a2 * y2 < k) return Math.sqrt(x2 + y2) * il2 - ra
+        return (Math.sqrt(x2 * a2 * il2) + y * rr) * il2 - ra
+    }
+
+    it('sdRoundCone: equal radii is the capsule; each end cap sits on its sphere', () => {
+        expect(library.sdRoundCone.code).toContain('if (sign(z) * a2 * z2 > k)')
+        const a: V3 = [0.1, -0.2, 0.3]
+        const b: V3 = [-0.4, 0.5, 0.0]
+        let seed = 7
+        const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296) * 2 - 1
+        for (let i = 0; i < 200; i++) {
+            const p: V3 = [rnd(), rnd(), rnd()]
+            expect(sdRoundCone(p, a, b, 0.15, 0.15)).toBeCloseTo(sdCapsule3(p, a, b, 0.15), 6)
+        }
+        const axis = sub(b, a).map((v) => v / len(sub(b, a))) as V3
+        expect(sdRoundCone([a[0] - axis[0] * 0.3, a[1] - axis[1] * 0.3, a[2] - axis[2] * 0.3], a, b, 0.3, 0.1)).toBeCloseTo(0, 6)
+        expect(sdRoundCone([b[0] + axis[0] * 0.1, b[1] + axis[1] * 0.1, b[2] + axis[2] * 0.1], a, b, 0.3, 0.1)).toBeCloseTo(0, 6)
+        expect(sdRoundCone(a, a, b, 0.3, 0.1)).toBeCloseTo(-0.3, 6)
+    })
+
+    it('smin is the plain min at k = 0 and never above it', () => {
+        const smin = (a: number, b: number, k: number) => {
+            const kk = Math.max(k, 1e-6)
+            const h = Math.max(kk - Math.abs(a - b), 0) / kk
+            return Math.min(a, b) - h * h * h * kk * (1 / 6)
+        }
+        expect(library.smin.code).toContain('h * h * h * kk * (1.0 / 6.0)')
+        expect(smin(0.3, -0.2, 0)).toBeCloseTo(-0.2, 6)
+        for (const [a, b] of [[0.1, 0.12], [-0.3, 0.4], [0.5, 0.5]]) {
+            expect(smin(a, b, 0.2)).toBeLessThanOrEqual(Math.min(a, b))
+            expect(smin(a, b, 0.2)).toBeCloseTo(smin(b, a, 0.2), 12)
+        }
+    })
+})
