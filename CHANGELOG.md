@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.1.0
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.2...v5.1.0)
+
+### Fixes
+
+- Renderer isolation, std name scoping, live resize sizes and render-to-texture reuse ([#41](https://github.com/shader-effects-inc/shaders/pull/41))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.0.2
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.0.1...v5.0.2)
