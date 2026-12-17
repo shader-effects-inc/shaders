@@ -546,3 +546,24 @@ describe('setForceFullFrameRate returns the previous value', () => {
         expect(r.setForceFullFrameRate(false)).toBe(true)
     })
 })
+
+describe('compose dimensions stay live across resizes', () => {
+    it('hands fragment builders one object that tracks the backing size', () => {
+        const r = shaderRendererGPU()
+        const t = (r as never as {__testing: {
+            composeDimensions(): {width: number; height: number}
+            setTestReady(dims?: {width: number; height: number}): void
+        }}).__testing
+        t.setTestReady({width: 400, height: 200})
+        const first = t.composeDimensions()
+        const w0 = first.width
+        const h0 = first.height
+        expect(w0 / h0).toBeCloseTo(2, 5)
+        t.setTestReady({width: 300, height: 300})
+        const second = t.composeDimensions()
+        // Same object, so a builder that kept it (Text's raster) sees the new size
+        expect(second).toBe(first)
+        expect(first.width).toBe(first.height)
+        expect(first.width).not.toBe(w0)
+    })
+})

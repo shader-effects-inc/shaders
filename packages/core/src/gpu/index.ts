@@ -1525,7 +1525,7 @@ export function shaderRendererGPU() {
         // is unaffected: a=1 → rgb*1).
         premultiplyAlpha: true,
         canvas: canvasElement ?? undefined,
-        dimensions: bufferSize(),
+        dimensions: syncComposeDimensions(),
         gpu: root ? {device: root.device, root} : undefined,
         // Back GpuFragmentParams.setExtraField — the shader's onBeforeRender writes a derived
         // uniform (Blob light-dir) on the node's live handle. Harmless during hash-only calls.
@@ -1746,6 +1746,18 @@ export function shaderRendererGPU() {
         width: Math.max(1, Math.round(currentWidth * pixelRatio)),
         height: Math.max(1, Math.round(currentHeight * pixelRatio)),
     })
+
+    // ONE live object handed to fragment builders as `params.dimensions`. Builders keep it and
+    // read it later (Text's raster, canvas-raster DPR), and a resize doesn't recompose, so a
+    // per-compose snapshot went stale: Text re-rastered against the old size after a renderAt
+    // capture and came back squashed. Synced on every compose and in the resize path.
+    const composeDimensions = {width: 1, height: 1}
+    const syncComposeDimensions = (): {width: number; height: number} => {
+        const {width, height} = bufferSize()
+        composeDimensions.width = width
+        composeDimensions.height = height
+        return composeDimensions
+    }
 
     const mediaResourcesFromIr = (ir: CompositionIR): Record<string, RenderTexture | {texture: unknown}> => {
         const out: Record<string, RenderTexture | {texture: unknown}> = {}
@@ -2720,7 +2732,7 @@ export function shaderRendererGPU() {
         }
 
         // Size the canvas backing buffer (WE own DPR now).
-        const {width: bufW, height: bufH} = bufferSize()
+        const {width: bufW, height: bufH} = syncComposeDimensions()
         if (canvasElement) {
             canvasElement.width = bufW
             canvasElement.height = bufH
@@ -4252,6 +4264,8 @@ export function shaderRendererGPU() {
 
         // Testing-only — not for production use.
         __testing: {
+            /** The `params.dimensions` object fragment builders receive (one live object, resynced per compose). */
+            composeDimensions: (): {width: number; height: number} => composeOptions().dimensions!,
             needsTransformation,
             findChildNodes,
             /** The per-node FieldInit set the store registers (props + synthetic `_`-fields). */
