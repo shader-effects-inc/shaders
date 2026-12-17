@@ -106,7 +106,10 @@ export interface DownsampleInput extends InputNode {
 /**
  * A smaller copy of a source, box-filtered so it does not alias. Each texel is the average of the
  * whole patch of source it covers, each source texel weighed by how much of it the patch covers,
- * at any scale (past 128 × 128 source texels per texel the taps spread out to span the patch).
+ * at any scale. Exact up to 128 source texels per output texel on each axis, which a source the
+ * size of the canvas never passes (the scale floor of 0.02 is 50 texels). Past that, from a much
+ * larger source, the cost is capped at 64 × 64 taps spread evenly across the patch: still
+ * normalised, so flat and smooth sources come out right, but fine repeating detail can alias.
  * Read it by name. Use it to make an expensive read cheap: sample
  * the small copy many times instead of the full one.
  *
@@ -130,7 +133,8 @@ export function downsample(source: InputSource, opts: {scale: number}): Downsamp
             segments: [],
             // One bilinear tap per 2 × 2 source texels across the output texel's footprint, each
             // placed so its blend weighs every texel by its overlap with the footprint: a true box
-            // average for any ratio, odd or fractional too. Past 64 taps a side they spread out.
+            // average for any ratio, odd or fractional too. Past 64 taps a side they spread out
+            // (`stride`), a bounded-cost approximation: see the JSDoc above.
             decls: `fn _boxPair(i: f32, a: f32, b: f32) -> vec2f {
   let w0 = clamp(min(b, i + 1.0) - max(a, i), 0.0, 1.0);
   let w1 = clamp(min(b, i + 2.0) - max(a, i + 1.0), 0.0, 1.0);

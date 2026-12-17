@@ -58,9 +58,11 @@ function filterRow(row: number[], ratio: number, k: number, boxPair: (i: number,
     const b = a + ratio
     const first = Math.floor(a)
     const n = Math.ceil((Math.ceil(b) - first) * 0.5)
+    // As the entry: past 64 pairs, every `stride`-th pair
+    const stride = Math.max(1, Math.floor((n + 63) / 64))
     let c = 0
     let wsum = 0
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < n; i += stride) {
         const [w, p] = boxPair(first + 2 * i, a, b)
         c += bilinear(p) * w
         wsum += w
@@ -102,6 +104,19 @@ describe('downsample is a box average at any scale', () => {
         for (const k of [0, 511, 1023]) expect(filterRow(row, 1 / 1024, k, boxPair)).toBeCloseTo(1, 6)
         const [w] = boxPair(0, 0, 1 / 1024)
         expect(w * w).toBeLessThan(1e-6)
+    })
+
+    it('past 64 pairs (ratio over 128) the taps spread out and stay normalised', () => {
+        const ratio = 130
+        const flat = Array.from({length: 260}, () => 0.7)
+        const ramp = Array.from({length: 260}, (_, i) => i / 259)
+        for (const k of [0, 1]) {
+            expect(filterRow(flat, ratio, k, boxPair)).toBeCloseTo(0.7, 6)
+            const exact = ramp.slice(k * ratio, (k + 1) * ratio).reduce((a, v) => a + v, 0) / ratio
+            expect(Math.abs(filterRow(ramp, ratio, k, boxPair) - exact)).toBeLessThan(0.01)
+        }
+        // The entry strides the same way
+        expect(downsampleModule(0.2)).toContain('let stride = max(vec2i(1), (n + vec2i(63)) / vec2i(64));')
     })
 
     it('the module normalises by the weight it read, guarding only zero', () => {
