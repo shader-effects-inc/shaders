@@ -118,8 +118,11 @@ describe('downsample is a box average at any scale', () => {
                 expect(Math.abs(filterRow(ramp, ratio, k, boxPair) - exact)).toBeLessThan(0.01)
             }
         }
-        // The entry strides the same way
-        expect(downsampleModule(0.2)).toContain('let stride = max(vec2i(1), (n + vec2i(63)) / vec2i(64));')
+        // The entry strides the same way, and its loops run the whole footprint on both axes
+        const code = downsampleModule(0.2)
+        expect(code).toContain('let stride = max(vec2i(1), (n + vec2i(63)) / vec2i(64));')
+        expect(code).toContain('for (var j = 0; j < n.y; j += stride.y) {')
+        expect(code).toContain('for (var i = 0; i < n.x; i += stride.x) {')
     })
 
     it('the module normalises by the weight it read, guarding only zero', () => {
