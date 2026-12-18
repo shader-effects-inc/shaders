@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.1.2
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.1...v5.1.2)
+
+### Performance
+
+- Rest when nothing changed, mount a frame sooner, compute boxed layers once ([#47](https://github.com/shader-effects-inc/shaders/pull/47))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.1.1
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.0...v5.1.1)
