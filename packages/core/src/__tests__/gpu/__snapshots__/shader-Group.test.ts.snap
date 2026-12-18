@@ -122,7 +122,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, bboxGenUVContext(uv, uniforms.n_grp._bbox_centerX, uniforms.n_grp._bbox_centerY, uniforms.n_grp._bbox_halfWidth, uniforms.n_grp._bbox_halfHeight, uniforms.n_grp._bbox_rotation, uniforms.n_grp._bbox_aspectRatio)))).rgb, ((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, bboxGenUVContext(uv, uniforms.n_grp._bbox_centerX, uniforms.n_grp._bbox_centerY, uniforms.n_grp._bbox_halfWidth, uniforms.n_grp._bbox_halfHeight, uniforms.n_grp._bbox_rotation, uniforms.n_grp._bbox_aspectRatio)))).a * bboxClipMask(uv, uniforms.n_grp._bbox_centerX, uniforms.n_grp._bbox_centerY, uniforms.n_grp._bbox_halfWidth, uniforms.n_grp._bbox_halfHeight, uniforms.n_grp._bbox_cornerRadius, uniforms.n_grp._bbox_rotation, uniforms.n_grp._bbox_aspectRatio, (0.5 / max(uniforms._sys.viewportSize.y, 1.0)))));
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let boxed_0 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, bboxGenUVContext(uv, uniforms.n_grp._bbox_centerX, uniforms.n_grp._bbox_centerY, uniforms.n_grp._bbox_halfWidth, uniforms.n_grp._bbox_halfHeight, uniforms.n_grp._bbox_rotation, uniforms.n_grp._bbox_aspectRatio)));
+  var composed_1 = vec4f(boxed_0.rgb, (boxed_0.a * bboxClipMask(uv, uniforms.n_grp._bbox_centerX, uniforms.n_grp._bbox_centerY, uniforms.n_grp._bbox_halfWidth, uniforms.n_grp._bbox_halfHeight, uniforms.n_grp._bbox_cornerRadius, uniforms.n_grp._bbox_rotation, uniforms.n_grp._bbox_aspectRatio, (0.5 / max(uniforms._sys.viewportSize.y, 1.0)))));
+  return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;

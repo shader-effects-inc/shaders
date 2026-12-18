@@ -944,11 +944,14 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const contentUV = call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
                 sysCtx.uv, bu('centerX'), bu('centerY'), bu('halfWidth'), bu('halfHeight'), bu('rotation'), bu('aspectRatio'),
             ])
-            const sampled = call(unpremultiplyAlphaFn, 'unpremultiplyAlpha', [tex.sample(contentUV)])
+            const sampled = asLocal(call(unpremultiplyAlphaFn, 'unpremultiplyAlpha', [tex.sample(contentUV)]), 'boxed')
             return vec4(sampled.member('rgb'), sampled.member('a').mul(clipMaskExpr(node)))
         }
         const mask = clipMaskExpr(node)
-        return vec4(result.member('rgb'), result.member('a').mul(mask))
+        // Hoisted: splitting the result into `.rgb` and `.a` reads it twice, and read inline the
+        // whole layer under the box would be computed twice per pixel (see composeAtUV).
+        const boxed = asLocal(result, 'boxed')
+        return vec4(boxed.member('rgb'), boxed.member('a').mul(mask))
     }
 
     // applyNodeTransform — RTT + UV transform + edge handling. Active
@@ -1650,7 +1653,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         const {uv, mask} = foldAnalyticRun(run)
         const params = makeParams(generator, undefined, {uvContext: uv})
         params.computeOutputs = initNodeCompute(generator, params)
-        const genResult = fragmentOf(generator, params)
+        // Hoisted, as in composeAtUV: read inline, the generator would run once for `.rgb` and
+        // again for `.a`.
+        const genResult = asLocal(fragmentOf(generator, params), 'gen')
         return vec4(genResult.member('rgb'), genResult.member('a').mul(mask))
     }
 
@@ -1676,7 +1681,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         const {uv, mask} = foldAnalyticRun(run)
         const rttInput = applyBlend(ZERO, contentBelow, 'normal', floatE(1))
         const tex = convertToTexture(rttInput)
-        const sampled = tex.sample(uv)
+        const sampled = asLocal(tex.sample(uv), 'sampled')
         return {node: vec4(sampled.member('rgb'), sampled.member('a').mul(mask)), endIndex}
     }
 
@@ -1718,7 +1723,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             composedNodeIds.add(terminusGenerator.id)
             const params = makeParams(terminusGenerator, undefined, {uvContext: uv})
             params.computeOutputs = initNodeCompute(terminusGenerator, params)
-            const gen = fragmentOf(terminusGenerator, params)
+            const gen = asLocal(fragmentOf(terminusGenerator, params), 'gen')
             result = vec4(gen.member('rgb'), gen.member('a').mul(mask))
         } else {
             const below = composeNode(terminusComposite!.id, processedMasks)
@@ -1731,7 +1736,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const terminusBlend = (terminusComposite!.metadata.blendMode ?? 'normal') as BlendMode
             const rttInput = applyBlend(WHITE0, below, terminusBlend, opacityExpr(terminusComposite!))
             const tex = convertToTexture(rttInput)
-            const sampled = tex.sample(uv)
+            const sampled = asLocal(tex.sample(uv), 'sampled')
             result = vec4(sampled.member('rgb'), sampled.member('a').mul(mask))
         }
         const transformed = hasBox(parent) ? applyBoxTransform(result, parent) : applyNodeTransform(result, parent)

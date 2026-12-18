@@ -307,3 +307,88 @@ describe('identity bounding box', () => {
         expect(groupWithBox(REAL_BOX).rttPasses.length).toBe(1)
     })
 })
+
+// Splitting a result into `.rgb` and `.a` reads it twice. Read inline, the whole layer (or the
+// texture sample) under the split is computed twice per pixel: a generator with a loop in its
+// body then costs double on the GPU, which no driver folds back. Each of these paths hoists.
+describe('a layer is computed once per pixel', () => {
+    it('a generator under a sibling distortion', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'gen', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'bulge', def: B, parentId: 'root', metadata: {renderOrder: 1}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.rttPasses.length).toBe(0)
+        const wgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
+        expect(calls(wgsl, 'genBody')).toBe(1)
+        expect(calls(wgsl, 'bulgeUV')).toBe(1)
+    })
+
+    it('a generator under a run of sibling distortions', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'gen', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'bulge', def: B, parentId: 'root', metadata: {renderOrder: 1}},
+            {id: 'twirl', def: T, parentId: 'root', metadata: {renderOrder: 2}},
+        ])
+        const wgsl = tgpu.resolve([composeNodeTree(registry).finalPass.entry], {names: 'strict'})
+        expect(calls(wgsl, 'genBody')).toBe(1)
+        expect(calls(wgsl, 'bulgeUV')).toBe(1)
+        expect(calls(wgsl, 'twirlUV')).toBe(1)
+    })
+
+    it('a generator nested in a distortion chain', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'twirl', def: T, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'bulge', def: B, parentId: 'twirl', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'bulge', metadata: {renderOrder: 0}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.rttPasses.length).toBe(0)
+        const wgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
+        expect(calls(wgsl, 'genBody')).toBe(1)
+    })
+
+    it('a generator clipped by its bounding box', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'gen', def: ClipGenerator, parentId: 'root', metadata: {renderOrder: 0, boundingBox: REAL_BOX as never}},
+        ])
+        const wgsl = tgpu.resolve([composeNodeTree(registry).finalPass.entry], {names: 'strict'})
+        expect(calls(wgsl, 'genBody')).toBe(1)
+        expect(calls(wgsl, 'bboxClipMask')).toBe(1)
+    })
+
+    it('content sampled through a distortion over an RTT (chain and sibling)', () => {
+        const chain = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'bulge', def: B, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'filter', def: RttFilter, parentId: 'bulge', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'filter', metadata: {renderOrder: 0}},
+        ])
+        const chainWgsl = tgpu.resolve([composeNodeTree(chain.registry).finalPass.entry], {names: 'strict'})
+        expect(calls(chainWgsl, 'textureSample')).toBe(1)
+
+        const sibling = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'filter', def: RttFilter, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'gen', def: Generator, parentId: 'filter', metadata: {renderOrder: 0}},
+            {id: 'bulge', def: B, parentId: 'root', metadata: {renderOrder: 1}},
+        ])
+        const siblingWgsl = tgpu.resolve([composeNodeTree(sibling.registry).finalPass.entry], {names: 'strict'})
+        expect(calls(siblingWgsl, 'textureSample')).toBe(1)
+    })
+
+    it('a Group resampled into its box', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'group', def: G, parentId: 'root', metadata: {renderOrder: 0, boundingBox: REAL_BOX as never}},
+            {id: 'gen', def: Generator, parentId: 'group', metadata: {renderOrder: 0}},
+        ])
+        const wgsl = tgpu.resolve([composeNodeTree(registry).finalPass.entry], {names: 'strict'})
+        expect(calls(wgsl, 'textureSample')).toBe(1)
+        expect(calls(wgsl, 'bboxGenUVContext')).toBe(1)
+    })
+})
