@@ -28,6 +28,8 @@ interface Frame {
 }
 
 function mockParams(values: Record<string, unknown>) {
+    /** What each `writeTexture` call carried, as it was when the call was made. */
+    const textureUploads: Uint16Array[] = []
     const device = {
         limits: {maxComputeWorkgroupsPerDimension: 65535},
         createBuffer: vi.fn(() => ({destroy: vi.fn()})),
@@ -43,7 +45,14 @@ function mockParams(values: Record<string, unknown>) {
         })),
         pushErrorScope: vi.fn(),
         popErrorScope: vi.fn(() => Promise.resolve(null)),
-        queue: {writeBuffer: vi.fn(), writeTexture: vi.fn(), submit: vi.fn()},
+        queue: {
+            writeBuffer: vi.fn(),
+            // Copied as it arrives: the caller may reuse its array for the next upload
+            writeTexture: vi.fn((_destination: unknown, data: Uint16Array) => {
+                textureUploads.push(data.slice())
+            }),
+            submit: vi.fn(),
+        },
     }
     const texture = () => {
         const tex = {destroy: vi.fn(), $usage: () => tex, createView: () => ({})}
@@ -71,12 +80,12 @@ function mockParams(values: Record<string, unknown>) {
         onResize: () => {},
         getCpuValue: (name: string) => values[name],
     } as unknown as GpuFragmentParams
-    return {params, device, mediaWrites}
+    return {params, device, mediaWrites, textureUploads}
 }
 
 /** Build the inputs, let the pipelines compile, and return a per-frame runner. */
 async function build(inputs: Parameters<typeof planInputs>[0], values: Record<string, unknown> = {}, props: Record<string, unknown> = {}) {
-    const {params, device, mediaWrites} = mockParams(values)
+    const {params, device, mediaWrites, textureUploads} = mockParams(values)
     const hook = inputsCompute(planInputs(inputs), {name: 'Test', props: props as never, animated: false, helpers: null})
     const node = hook(params)!
     let frame = 0
@@ -92,12 +101,12 @@ async function build(inputs: Parameters<typeof planInputs>[0], values: Record<st
     // The first frame starts the compile; the pipelines resolve on the next microtask
     run()
     await new Promise((r) => setTimeout(r, 0))
-    return {run, values, device, mediaWrites, now: () => frame / 60}
+    return {run, values, device, mediaWrites, textureUploads, now: () => frame / 60}
 }
 
 describe('events — uploads its slots only when they change', () => {
     it('uploads once at rest, every frame while a press is ageing, and once more when it expires', async () => {
-        const {run, device, now} = await build({clicks: events('click', {max: 4, maxAge: 0.1})})
+        const {run, device, textureUploads, now} = await build({clicks: events('click', {max: 4, maxAge: 0.1})})
         const uploads = () => device.queue.writeTexture.mock.calls.length
         // The empty queue went up on the first frame; frames at rest add nothing
         expect(uploads()).toBe(1)
@@ -111,6 +120,8 @@ describe('events — uploads its slots only when they change', () => {
         run({clicks})
         run({clicks})
         expect(uploads()).toBe(4)
+        // While it ages the slot holds the press: x 0.25 is 0x3400 and y 0.75 is 0x3a00 as half floats
+        expect(Array.from(textureUploads.at(-1)!.subarray(0, 2))).toEqual([0x3400, 0x3a00])
 
         // Past maxAge (0.1 s is 6 frames) the slot empties: one last upload, then rest again
         for (let i = 0; i < 8; i++) run({clicks})
@@ -119,14 +130,13 @@ describe('events — uploads its slots only when they change', () => {
         run({clicks})
         expect(uploads()).toBe(settled)
         // The texture's last upload is the empty queue (age -1 as a half float is 0xbc00)
-        const last = device.queue.writeTexture.mock.calls.at(-1)![1] as Uint16Array
-        expect(Array.from(last.subarray(0, 4))).toEqual([0, 0, 0xbc00, 0])
+        expect(Array.from(textureUploads.at(-1)!.subarray(0, 4))).toEqual([0, 0, 0xbc00, 0])
     })
 
     it('uploads what the press holds: position, age and seed as half floats', async () => {
-        const {run, device, now} = await build({clicks: events('click', {max: 2, maxAge: 4})})
+        const {run, textureUploads, now} = await build({clicks: events('click', {max: 2, maxAge: 4})})
         run({clicks: [{x: 0.5, y: 0.25, time: now()}]})
-        const data = device.queue.writeTexture.mock.calls.at(-1)![1] as Uint16Array
+        const data = textureUploads.at(-1)!
         // 0.5 → 0x3800, 0.25 → 0x3400; the second slot is empty
         expect(data[0]).toBe(0x3800)
         expect(data[1]).toBe(0x3400)

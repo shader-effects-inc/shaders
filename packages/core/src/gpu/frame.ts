@@ -209,7 +209,7 @@ export interface FrameGateState {
 export interface FrameGateResult {
     /** Whether this frame should render (false = skip, throttled). */
     render: boolean
-    /** Delta since the last frame, in seconds, clamped to 0.1. */
+    /** Delta since the last frame, in seconds, clamped to 0..0.1. */
     deltaTime: number
 }
 
@@ -237,7 +237,10 @@ export function frameGate(now: number, state: FrameGateState): FrameGateResult {
             return {render: false, deltaTime}
         }
     }
-    return {render: true, deltaTime: Math.min(deltaTime, 0.1)}
+    // Never negative: a frame let through after an empty one can carry a timestamp behind the
+    // last render (a direct render earlier in the same RAF batch reads `performance.now()`, which
+    // is ahead of the batch's timestamp). That is no time passed, not time running backwards.
+    return {render: true, deltaTime: Math.min(Math.max(deltaTime, 0), 0.1)}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════

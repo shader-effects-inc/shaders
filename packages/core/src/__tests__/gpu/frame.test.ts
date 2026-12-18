@@ -146,6 +146,15 @@ describe('frameGate (throttle port of renderer.ts:4108)', () => {
         // Off-screen keeps its 1 FPS throttle
         expect(frameGate(now, {lastRenderTime: now - 5, isVisible: false, forceFullFrameRate: false, afterEmptyFrame: true}).render).toBe(false)
     })
+    it('never hands out a negative delta when that frame\'s timestamp is behind the last render', () => {
+        // The empty frame was a direct render inside a RAF batch (stamped with performance.now()),
+        // and the loop's own callback in the same batch carries the batch's earlier timestamp
+        const behind = frameGate(5000, {lastRenderTime: 5005, isVisible: true, forceFullFrameRate: false, afterEmptyFrame: true})
+        expect(behind.render).toBe(true)
+        expect(behind.deltaTime).toBe(0)
+        // Without the empty frame before it, the cap holds such a frame back as it always did
+        expect(frameGate(5000, {lastRenderTime: 5005, isVisible: true, forceFullFrameRate: false}).render).toBe(false)
+    })
     it('clamps a long delta to 0.1s', () => {
         const r = frameGate(10000, {lastRenderTime: 5000, isVisible: true, forceFullFrameRate: false})
         expect(r.render).toBe(true)
