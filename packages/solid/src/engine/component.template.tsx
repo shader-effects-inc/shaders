@@ -306,6 +306,11 @@ export default function ShaderComponent(props: ShaderComponentProps) {
         parentRegister(instanceId, null, null, null, null);
     });
 
+    // The values last sent to the renderer, per prop (null until the first send), and which
+    // props were driven (a PropDriver) at the time
+    let sentProps: Record<string, any> | null = null;
+    let sentDriven = '';
+
     // Update uniform values when specific props change (performance optimization)
     createEffect(() => {
         if (!isRegistered) return;
@@ -315,8 +320,15 @@ export default function ShaderComponent(props: ShaderComponentProps) {
 
         try {
             const props_snapshot = effectiveProps();
+            // A prop that starts or stops being driven sends everything again, as before
+            const driven = Object.keys(mapsFromProps() ?? {}).sort().join(',');
+            const previous = driven === sentDriven ? sentProps : null;
+            sentDriven = driven;
+            const sent: Record<string, any> = {};
 
-            // Update all uniforms based on current prop values
+            // This effect runs when ANY prop changes, so only the props whose value changed are
+            // sent: re-sending the rest made the renderer re-check the whole composition for
+            // every compile-time prop, on every change of an unrelated one.
             Object.entries(uniforms).forEach(([propName, uniformData]) => {
                 if (!uniformData || typeof uniformData !== 'object') return;
 
@@ -324,10 +336,15 @@ export default function ShaderComponent(props: ShaderComponentProps) {
                 // filters out colorStops' expanded array fields (colorsArray/…), which aren't props.
                 if (uniformData.value !== undefined && propName in props_snapshot) {
                     const newValue = props_snapshot[propName];
+                    sent[propName] = newValue;
+                    // An object or array is always sent: it may have been changed in place
+                    const isPlainValue = newValue === null || typeof newValue !== 'object';
+                    if (previous && isPlainValue && propName in previous && previous[propName] === newValue) return;
                     // Send raw value - renderer will handle transformation
                     parentUniformUpdate(instanceId, propName, newValue);
                 }
             });
+            sentProps = sent;
         } catch (error) {
             console.error('Error updating uniforms:', error);
         }

@@ -79,8 +79,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f((textureSample(rtt_0, linearClamp, edgeClampUV(twirlUV(uniforms.n_tw.center, uniforms.n_tw.intensity, uv, uniforms._sys.aspect)))).rgb, ((textureSample(rtt_0, linearClamp, edgeClampUV(twirlUV(uniforms.n_tw.center, uniforms.n_tw.intensity, uv, uniforms._sys.aspect)))).a * 1.0));
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let sampled_0 = textureSample(rtt_0, linearClamp, edgeClampUV(twirlUV(uniforms.n_tw.center, uniforms.n_tw.intensity, uv, uniforms._sys.aspect)));
+  var composed_1 = vec4f(sampled_0.rgb, (sampled_0.a * 1.0));
+  return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;
 

@@ -530,6 +530,8 @@ export function shaderRendererGPU() {
     let forceFullFrameRate = false
     let capToViewport = true
     let lastRenderTime = 0
+    // The last frame found no root to compose, so it drew nothing (see frameGate's afterEmptyFrame)
+    let lastFrameEmpty = false
     // Host-imposed on-screen frame interval cap (ms), 0 = default 60 FPS.
     // See setFrameRateCap — a multi-tile canvas demotes tiny tiles with this.
     let frameIntervalCap = 0
@@ -2983,7 +2985,10 @@ export function shaderRendererGPU() {
         if (overrideDeltaTime !== undefined) {
             delta = overrideDeltaTime // synthetic: bypass throttle + clamp
         } else {
-            const gate = frameGate(now, {lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap})
+            const gate = frameGate(now, {
+                lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap,
+                afterEmptyFrame: lastFrameEmpty && structuralDirty,
+            })
             if (!gate.render) return
             delta = gate.deltaTime
         }
@@ -3028,6 +3033,7 @@ export function shaderRendererGPU() {
                         desiredHash = computeStructuralHash()
                         structuralDirty = false
                     }
+                    lastFrameEmpty = desiredHash === null
                     if (desiredHash === null) return false // no root composed yet
                     // A structure that failed to build draws nothing until it changes
                     if (buildFailures.has(desiredHash)) return false

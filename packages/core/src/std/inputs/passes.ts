@@ -109,7 +109,12 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
                     runs++
                     return [step]
                 }
-                const frameValues = frameRead.map((name) => ctx.frame.values[name])
+                // The module reads these as 32-bit floats, so they are compared as that: a pointer
+                // velocity easing to rest is the same picture long before its 64-bit value is zero.
+                const frameValues = frameRead.map((name) => {
+                    const value = ctx.frame.values[name]
+                    return typeof value === 'number' ? Math.fround(value) : value.map((x) => Math.fround(x))
+                })
                 const propValues = propsRead.map((name) => propSnapshot(mod.params.getCpuValue(name)))
                 if (reuse.same(textures, [target.width(), target.height(), frameValues, propValues])) return []
                 runs++

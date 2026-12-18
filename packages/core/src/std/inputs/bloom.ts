@@ -82,11 +82,10 @@ export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?
                 const scale = canvasToSource(bright.size(), ctx.canvas())
                 const radius = Math.max(0, scalarValue(node.radius, ctx.params, 30) * scale)
                 if (reuse.same(input, [threshold, radius, bright.width(), bright.height()])) return []
-                gaussian.updateRadius(radius)
                 runs++
-                // The args write is a step of the dispatch: this input's own buffer, not new
-                // content for the frame's passes (the renderer counts other queue writes as content)
-                return [() => args.write([threshold, 0.15]), extractStep, ...gaussian.computeSteps]
+                // The radius and args writes are steps of the dispatch: this input's own buffers,
+                // not new content for the frame's passes (the renderer counts other queue writes as content)
+                return [() => gaussian.updateRadius(radius), () => args.write([threshold, 0.15]), extractStep, ...gaussian.computeSteps]
             },
         }
     })

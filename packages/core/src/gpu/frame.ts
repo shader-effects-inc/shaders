@@ -197,12 +197,19 @@ export interface FrameGateState {
      * off-screen 1 FPS throttle.
      */
     minInterval?: number
+    /**
+     * The last frame had nothing to compose (it drew nothing) and layers have registered since.
+     * The on-screen cap spaces out frames that draw, so it doesn't hold this one back: a host
+     * that registers its layers right after `initialize()` starts building on the very next
+     * frame instead of one frame later. The off-screen throttle is unchanged.
+     */
+    afterEmptyFrame?: boolean
 }
 
 export interface FrameGateResult {
     /** Whether this frame should render (false = skip, throttled). */
     render: boolean
-    /** Delta since the last frame, in seconds, clamped to 0.1. */
+    /** Delta since the last frame, in seconds, clamped to 0..0.1. */
     deltaTime: number
 }
 
@@ -226,11 +233,14 @@ export function frameGate(now: number, state: FrameGateState): FrameGateResult {
         if (!isVisible && !forceFullFrameRate && sinceLast < OFF_SCREEN_FPS_INTERVAL) {
             return {render: false, deltaTime}
         }
-        if ((isVisible || forceFullFrameRate) && sinceLast < Math.max(MIN_FRAME_INTERVAL, minInterval)) {
+        if ((isVisible || forceFullFrameRate) && !state.afterEmptyFrame && sinceLast < Math.max(MIN_FRAME_INTERVAL, minInterval)) {
             return {render: false, deltaTime}
         }
     }
-    return {render: true, deltaTime: Math.min(deltaTime, 0.1)}
+    // Never negative: a frame let through after an empty one can carry a timestamp behind the
+    // last render (a direct render earlier in the same RAF batch reads `performance.now()`, which
+    // is ahead of the batch's timestamp). That is no time passed, not time running backwards.
+    return {render: true, deltaTime: Math.min(Math.max(deltaTime, 0), 0.1)}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════════════
