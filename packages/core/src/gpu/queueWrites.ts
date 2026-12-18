@@ -96,7 +96,21 @@ function sameAsLastWrite(args: unknown[]): boolean {
         return false
     }
     const previous = perBuffer?.get(key)
-    if (previous && previous.bytes.every((b, i) => b === bytes![i])) return true
+    if (previous) {
+        // Same key, so the same length: compared and, when different, overwritten in place
+        // (a buffer rewritten every frame would otherwise allocate a copy per write)
+        const kept = previous.bytes
+        let same = true
+        for (let i = 0; i < kept.length; i++) {
+            if (kept[i] !== bytes[i]) {
+                same = false
+                break
+            }
+        }
+        if (same) return true
+        kept.set(bytes)
+        return false
+    }
     if (perBuffer) perBuffer.set(key, {offset, bytes: bytes.slice()})
     else lastBytes.set(buffer, new Map([[key, {offset, bytes: bytes.slice()}]]))
     return false
