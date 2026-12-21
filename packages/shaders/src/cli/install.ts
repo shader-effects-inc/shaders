@@ -2,7 +2,7 @@
 // shaders.com and write it into the project's outDir.
 //
 //   <numeric id>   one of your own saved shaders
-//   <slug> / uuid  a curated preset (cloned into your project first, or the
+//   <slug> / uuid  a Pro Library shader (cloned into your project first, or the
 //                  watermarked preview when you don't have Pro — see presets.ts)
 //   (nothing)      pick from the shaders in the connected project
 import { lstatSync, realpathSync } from 'node:fs'
@@ -636,7 +636,7 @@ export async function listProjectShaders(credentials: Credentials, projectId: st
  */
 async function pickShaders(ctx: ProjectContext, credentials: Credentials, flags: InstallFlags): Promise<string[]> {
   if (!isInteractive(flags) && !flags.all) {
-    throw new Error('Usage: npx shaders install <id|preset> [...]  (or --all to install every shader in the connected project)\nShader IDs are shown in the design editor\'s Export Code dialog; presets look like offsets-1.')
+    throw new Error('Usage: npx shaders install <id|slug> [...]  (or --all to install every shader in the connected project)\nYour shaders\' IDs are shown in the design editor\'s Export Code dialog. Pro Library shaders go by their slug: find one with npx shaders search, or at https://shaders.com/pro')
   }
 
   let projectId = ctx.project
@@ -711,7 +711,7 @@ async function installShader(ctx: ProjectContext, credentials: Credentials, id: 
  * (the lock key becomes the new saved shader's id). Otherwise: offer screen.
  */
 async function installPreset(ctx: ProjectContext, ref: string, lock: LockFile, flags: InstallFlags, state: Awaited<ReturnType<typeof getSignedInState>>): Promise<Awaited<ReturnType<typeof getSignedInState>>> {
-  const preset = await resolvePreset(ref, flags)
+  const preset = await resolvePreset(ref)
 
   // Already cloned into the project? Re-running is a refresh of that clone,
   // not a second copy in the user's project. (Pending clones — created but

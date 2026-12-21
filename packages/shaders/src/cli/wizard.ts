@@ -174,7 +174,7 @@ async function ensureConnected(state: State): Promise<string> {
 
 async function findPreset(): Promise<void> {
   for (;;) {
-    const query = await consola.prompt('Describe the look', { type: 'text', placeholder: 'liquid chrome hero background', cancel: 'symbol' })
+    const query = await consola.prompt('Describe the look, or what it\'s for', { type: 'text', placeholder: 'liquid chrome hero background', cancel: 'symbol' })
     if ((query as unknown) === CANCEL) cancelled()
     const text = String(query ?? '').trim()
     if (!text) return
@@ -182,10 +182,10 @@ async function findPreset(): Promise<void> {
     consola.start('Searching the library…')
     const { results } = await searchPresets(text)
     if (!results.length) {
-      consola.info(`No presets match "${text}". Try different words.`)
+      consola.info(`Nothing in the Pro Library matches "${text}". Try different words.`)
       continue
     }
-    consola.success(`${results.length} preset${results.length === 1 ? '' : 's'} for "${text}"`)
+    consola.success(`${results.length} shader${results.length === 1 ? '' : 's'} for "${text}"`)
     printResults(results)
 
     const pick = await consola.prompt('Install one?', {
@@ -216,13 +216,13 @@ function buildMenu(state: State): Array<{ value: Action, label: string, hint?: s
   if (connected && state.changed) {
     menu.push({ value: 'update', label: `Update ${state.changed} changed shader${state.changed === 1 ? '' : 's'}`, hint: 'pull in what changed in the editor' })
   }
-  menu.push({ value: 'search', label: 'Find a preset to drop in', hint: 'search the library by describing the look' })
+  menu.push({ value: 'search', label: 'Find a shader in the Pro Library', hint: 'describe the look, or what it\'s for' })
   if (connected) {
     menu.push({ value: 'install', label: 'Install a shader from your project', hint: 'the ones you designed in the editor' })
   }
   menu.push({ value: 'editor', label: 'Open the design editor', hint: connected ? undefined : 'signs you in and connects this codebase to a project' })
   if (!state.skill) menu.push({ value: 'skill', label: 'Install the agent skill', hint: 'teaches Claude Code, Cursor, Codex and others how to build with Shaders' })
-  if (!state.mcp) menu.push({ value: 'mcp', label: 'Install the MCP', hint: 'lets your agent search presets and read your shaders' })
+  if (!state.mcp) menu.push({ value: 'mcp', label: 'Install the MCP', hint: 'lets your agent search the Pro Library and read your shaders' })
   if (connected && state.installed && !state.changed) {
     menu.push({ value: 'update', label: 'Check for updates', hint: `${state.installed} installed` })
   }
