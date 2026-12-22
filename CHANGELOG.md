@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.2.0
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.2...v5.2.0)
+
+### Performance
+
+- Compute layers only where they show, faster blurs, one GPU submit per frame ([#49](https://github.com/shader-effects-inc/shaders/pull/49))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.1.2
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.1...v5.1.2)
