@@ -12,8 +12,9 @@
 // places every point each frame, and no particle buffer is allocated.
 import type {WgslBody} from '../wgsl'
 import type {ComputeStep} from '../../gpu/compute'
+import {frameBatchEncoder} from '../../gpu/frameEncoder'
 import {createComputeModule, rewriteForModule, type ModuleResource} from './module'
-import {bindableBytes, bodyText, canvasTexture, finiteOption, floatLiteral, moduleFor, siblingReads} from './common'
+import {bindableBytes, bodyText, canvasTexture, finiteOption, floatLiteral, moduleFor, ownedBufferWriter, siblingReads} from './common'
 import {isPropRef, scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 import type {PropRef} from '../values'
 
@@ -379,10 +380,13 @@ ${rehome}`
             steps.push(update.step(threads1))
         }
         const clear = () => {
-            const enc = ctx.device.createCommandEncoder({label: `${ctx.name}: clear`})
+            // On the frame's encoder when one is open (it runs in sequence with the dispatches
+            // recorded around it); else an encoder and submit of its own
+            const shared = frameBatchEncoder(ctx.device)
+            const enc = shared ?? ctx.device.createCommandEncoder({label: `${ctx.name}: clear`})
             enc.clearBuffer(accum)
             if (crowdCount) enc.clearBuffer(crowdCount)
-            ctx.device.queue.submit([enc.finish()])
+            if (!shared) ctx.device.queue.submit([enc.finish()])
         }
         steps.push(clear)
         const splatBody = node.splat === 'point'
@@ -428,6 +432,8 @@ ${splatBody}${crowdSplat}`, userSegments.slice(1), [...stateRes, accumRes, ...cr
         }
 
         const argData = new Uint32Array(8)
+        // Written while steps are collected, so a change counts as new content for the frame
+        const sendArgs = ownedBufferWriter(ctx.device, args, argData, true)
         let first = true
         // No re-seed on resize: positions and homes are in uv, so they hold at any resolution.
         // (Re-seeding here restarted the swarm whenever the editor changed a frame's render size,
@@ -436,10 +442,13 @@ ${splatBody}${crowdSplat}`, userSegments.slice(1), [...stateRes, accumRes, ...cr
             outputs: {'': target},
             usesPointer: node.forces.some((f) => 'cursor' in f) || spawn === 'atPointer',
             steps() {
-                argData.set([live(), target.width(), target.height(), first ? 1 : 0])
+                argData[0] = live()
+                argData[1] = target.width()
+                argData[2] = target.height()
+                argData[3] = first ? 1 : 0
                 // The first-frame scatter only counts once the update pipeline has compiled.
                 if (!seeder || seeder.ready()) first = false
-                ctx.device.queue.writeBuffer(args, 0, argData)
+                sendArgs()
                 return steps
             },
         }

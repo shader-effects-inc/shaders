@@ -148,18 +148,22 @@ export function buildGrid(ctx: InputBuildContext, config: GridSimConfig): InputI
     let seeding = false
     let start = 1
     let out = 2
-    const free = (): number[] => [0, 1, 2, 3].filter((i) => i !== prev && i !== start)
+    /** The first work slot (one that is neither `prev` nor `start`) other than `skip`. */
+    const workSlot = (skip: number): number => {
+        for (let i = 0; i < 4; i++) {
+            if (i !== prev && i !== start && i !== skip) return i
+        }
+        return 0
+    }
     /** Frame start: the state at the end of last frame is this frame's start; work slots reset. */
     const beginFrame = () => {
         start = cur
-        const [a] = free()
-        out = a
+        out = workSlot(-1)
     }
     /** After a step: its output is the latest; the next step writes the other work slot. */
     const advance = () => {
         cur = out
-        const [a, b] = free()
-        out = cur === a ? b : a
+        out = workSlot(cur)
     }
     /** Frame end: this frame's start becomes next frame's history. */
     const endFrame = () => {
@@ -200,7 +204,8 @@ export function buildGrid(ctx: InputBuildContext, config: GridSimConfig): InputI
             helperNames: GRID_HELPER_NAMES,
         })
     }
-    const threads = () => [size.width, size.height] as const
+    const gridThreads = [size.width, size.height] as const
+    const threads = () => gridThreads
     const stepPlan: ComputeStep[] = []
     /** Every module the grid runs: a frame waits until all have compiled (see `steps`). */
     const modules: {ready(): boolean}[] = []

@@ -32,16 +32,16 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+@group(1) @binding(0) var media_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn srgbToLinear(color: vec3f) -> vec3f {
   let hi = pow(((color + vec3f(0.054999999701976776)) / vec3f(1.0549999475479126)), vec3f(2.4000000953674316));
   let lo = (color / vec3f(12.920000076293945));
   let isLow = (color <= vec3f(0.040449999272823334));
   return select(hi, lo, isLow);
 }
-
-@group(1) @binding(0) var media_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
 
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
@@ -61,7 +61,8 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   _ = uniforms._sys.time;
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(srgbToLinear((textureSample(media_0, linearClamp, uv)).rgb), (textureSample(media_0, linearClamp, uv)).a);
+  let tap_s0 = textureSample(media_0, linearClamp, uv);
+  var composed_0 = vec4f(srgbToLinear(tap_s0.rgb), tap_s0.a);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

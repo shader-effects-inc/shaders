@@ -27,6 +27,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -125,10 +126,10 @@ describe('TiltShift (a) compute → RTT input → mixed fragment composite', () 
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the params write, the fill kernel and the two variable-blur passes (4 steps)', () => {
+    it('getComputeNodes returns the params write, the fill kernel and the blur (3 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
     })
 
     it('bindInputs resolves the child RTT key', () => {
@@ -218,9 +219,9 @@ describe('TiltShift (c3) intensity map driver activates the variable fill path',
         return {steps: result.getComputeNodes().length, requested}
     }
 
-    it('a `map` driver on intensity binds the map source and runs the variable fill kernel (4 steps)', () => {
+    it('a `map` driver on intensity binds the map source and runs the variable fill kernel (3 steps)', () => {
         const {steps, requested} = invokeCompute(true)
-        expect(steps).toBe(4) // params write + fill kernel + variable H + variable V
+        expect(steps).toBe(3) // params write + fill kernel + the blur
         expect(new Set(requested).size).toBe(2) // child RTT + map source both resolved
         expect(requested).toContain('src')
     })
@@ -255,11 +256,11 @@ describe('TiltShift (d) CPU golden — intensity→radius + focus-line blur amou
 
 // ═══════════════════════════════════════════════════════════════════════════════════════
 // (d) Lens dials — dispersion gates the chromatic kernel variant at compose time (propValues),
-// and both dials reach the variable blur's uniforms per frame through setDetail.
+// and both dials reach the variable blur's uniforms with its next dispatch (setDetail).
 // ═══════════════════════════════════════════════════════════════════════════════════════
 describe('TiltShift (d) lens dials → variable-blur detail uniforms', () => {
     function invokeCompute(propValues: Record<string, number>) {
-        const root = mockRoot() as unknown as {createUniform: {mock: {results: {value: {patch: {mock: {calls: unknown[][]}}}}[]}}}
+        const root = mockRoot() as unknown as {createUniform: {mock: {results: {value: {write: {mock: {calls: unknown[][]}}}}[]}}}
         const params = {
             childNode: {} as never,
             gpu: {root} as never,
@@ -272,26 +273,28 @@ describe('TiltShift (d) lens dials → variable-blur detail uniforms', () => {
             onCleanup: () => {},
             onResize: () => {},
         } as unknown as GpuFragmentParams
-        const result = TiltShift.compute!(params) as {getComputeNodes: () => unknown[]}
-        result.getComputeNodes()
-        const patches = root.createUniform.mock.results.flatMap((r) => r.value.patch.mock.calls.map((c) => c[0]))
-        return patches as Record<string, number>[]
+        const result = TiltShift.compute!(params) as {getComputeNodes: () => unknown[]; bindInputs?: (r: (k: string) => unknown) => void}
+        result.bindInputs?.(() => ({texture: {}}))
+        // The dials are written by the blur's own step, with everything else it dispatches
+        for (const step of result.getComputeNodes()) if (typeof step === 'function') (step as () => void)()
+        const writes = root.createUniform.mock.results.flatMap((r) => r.value.write.mock.calls.map((c) => c[0]))
+        // The mock root hands every uniform the same object: one write per call is enough
+        return [...new Set(writes)].filter((w): w is Record<string, number> => typeof w === 'object' && w !== null && 'dispersion' in w)
     }
 
-    it('dispersion 0.5 + jitter 0.2 → setDetail patches jitter 0.2 and the spread-scaled dispersion', () => {
-        const patches = invokeCompute({dispersion: 0.5, jitter: 0.2})
-        const detail = patches.find((p) => 'dispersion' in p)
-        expect(detail).toEqual({jitter: 0.2, dispersion: 0.5 * VARIABLE_BLUR_DISPERSION_SPREAD})
+    it('dispersion 0.5 + jitter 0.2 → the blur is written jitter 0.2 and the spread-scaled dispersion', () => {
+        const [detail, ...rest] = invokeCompute({dispersion: 0.5, jitter: 0.2})
+        expect(rest.length).toBe(0)
+        expect(detail).toMatchObject({jitter: 0.2, dispersion: 0.5 * VARIABLE_BLUR_DISPERSION_SPREAD})
     })
 
     it('dispersion 0 → no chromatic spread reaches the kernel (dispersion stays 0), jitter still pulls through', () => {
-        const patches = invokeCompute({dispersion: 0, jitter: 0.4})
-        const detail = patches.find((p) => 'dispersion' in p)
-        expect(detail).toEqual({jitter: 0.4, dispersion: 0})
+        const [detail] = invokeCompute({dispersion: 0, jitter: 0.4})
+        expect(detail).toMatchObject({jitter: 0.4, dispersion: 0})
     })
 
-    it('both dials at 0 → nothing to patch (the initial write already holds zeros)', () => {
-        const patches = invokeCompute({dispersion: 0, jitter: 0})
-        expect(patches.find((p) => 'dispersion' in p)).toBeUndefined()
+    it('both dials at 0 → the blur is written zeros', () => {
+        const [detail] = invokeCompute({dispersion: 0, jitter: 0})
+        expect(detail).toMatchObject({jitter: 0, dispersion: 0})
     })
 })

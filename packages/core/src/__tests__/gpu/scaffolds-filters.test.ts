@@ -155,7 +155,16 @@ describe('definePointwiseFilter (d) compile-time body pair + compose hook', () =
     })
     it('applies the builder-level compose tail to the body result', () => {
         // `compose` wraps the call, so the emitted expression is no longer a bare `scaleBody(...)`.
-        expect(resolve(def, {mode: 0}).wgsl).toMatch(/scaleBody\(.*\) \+ \(/)
+        expect(resolve(def, {mode: 0}).wgsl).toMatch(/filtered_\d+ \+ \(/)
+    })
+    it('evaluates the child and the body once, however often the compose tail reads them', () => {
+        // The tail reads the child again (its alpha) next to the body's result: inline, every
+        // layer beneath would be emitted once per read.
+        const wgsl = resolve(def, {mode: 0}).wgsl
+        const main = wgsl.slice(wgsl.lastIndexOf('@fragment'))
+        expect(main).toMatch(/let (child_\d+) = genBody\(uv\);\s+let filtered_\d+ = scaleBody\(child_\d+, /)
+        expect(main.match(/genBody\(/g)!.length).toBe(1)
+        expect(main.match(/scaleBody\(/g)!.length).toBe(1)
     })
 })
 

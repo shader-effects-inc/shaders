@@ -9,7 +9,7 @@
 // a grid size (`cell: vec2i`), every frame, or once (`when: 'init'`, again on resize).
 import type {WgslBody} from '../wgsl'
 import {createComputeModule, helperReach, rewriteForModule, type ModuleResource} from './module'
-import {bindableBytes, bodyText, DEFAULT_BINDING_BYTES, finiteOption, moduleFor, siblingReads} from './common'
+import {bindableBytes, bodyText, DEFAULT_BINDING_BYTES, finiteOption, moduleFor, ownedBufferWriter, siblingReads} from './common'
 import {scalarValue, withBuilder, type InputBuildContext, type InputInstance, type InputNode, type ScalarArg} from './types'
 
 /** The field types a `struct` may hold. */
@@ -254,6 +254,7 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
     }
     const step = module.step(threads)
     const countData = new Uint32Array(4)
+    const sendCount = ownedBufferWriter(ctx.device, countBuffer, countData)
     let initialised = false
     ctx.onResize(() => {
         initialised = false
@@ -261,8 +262,11 @@ function buildKernel(ctx: InputBuildContext, node: {body: string; over: string |
     const writeCount = () => {
         const [x, y] = threads()
         // Over a buffer: x = live records, z = row length. Over a grid: x, y = its size.
-        countData.set(over ? [over.count(), 0, x, 0] : [x, y, 0, 0])
-        ctx.device.queue.writeBuffer(countBuffer, 0, countData)
+        countData[0] = over ? over.count() : x
+        countData[1] = over ? 0 : y
+        countData[2] = over ? x : 0
+        countData[3] = 0
+        sendCount()
     }
     return {
         outputs: {},

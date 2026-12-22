@@ -1,35 +1,9 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Shatter (a) Voronoi compute → data-texture crack/refraction fragment > registers a Voronoi compute texture + samples the data texture and child; composites > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
+"@group(1) @binding(0) var compute_0: texture_2d<f32>;
 
-fn crackShardCompose(normalColor: vec4f, rFinal: vec4f, gFinal: vec4f, bFinal: vec4f, crackIntensity: f32, disp: vec2f, shardLighting: f32) -> vec4f {
-  let refractedRGB = vec3f(rFinal.x, gFinal.y, bFinal.z);
-  let shadedRGB = ((normalColor.xyz * (1f - crackIntensity)) + (refractedRGB * crackIntensity));
-  let displacementLength = length(disp);
-  let tiltX = (disp.x / (displacementLength + 1e-3f));
-  let tiltY = (disp.y / (displacementLength + 1e-3f));
-  let normalDot = ((tiltX * 0.4472135954999579f) + (tiltY * 0.8944271909999159f));
-  let lightingFactor = (1f + (normalDot * shardLighting));
-  let lightingIntensity = smoothstep(0f, 0.02f, displacementLength);
-  let finalLighting = (1f + ((lightingFactor - 1f) * lightingIntensity));
-  let finalRGB = (shadedRGB * finalLighting);
-  return vec4f(finalRGB, normalColor.w);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn edgeMirrorUV(uv: vec2f) -> vec2f {
-  let mirrorX = (abs(uv.x) % 2f);
-  let mirrorY = (abs(uv.y) % 2f);
-  return vec2f(select(mirrorX, (2f - mirrorX), (mirrorX >= 1f)), select(mirrorY, (2f - mirrorY), (mirrorY >= 1f)));
-}
+@group(2) @binding(1) var nearestClamp: sampler;
 
 struct CrackGeom {
   crackIntensity: f32,
@@ -59,13 +33,9 @@ fn crackGeom(uv: vec2f, nPosX: f32, nPosY: f32, sPosX: f32, sPosY: f32, dispX: f
 
 @group(1) @binding(1) var media_0: texture_2d<f32>;
 
-@group(2) @binding(1) var nearestClamp: sampler;
-
 fn cellLaneUV(idx: f32, field: f32) -> vec2f {
   return vec2f(((((idx * 4f) + field) + 0.5f) / 64f), 0.5f);
 }
-
-@group(1) @binding(2) var compute_0: texture_2d<f32>;
 
 struct padded {
   _opacity: f32,
@@ -114,6 +84,36 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+fn crackShardCompose(normalColor: vec4f, rFinal: vec4f, gFinal: vec4f, bFinal: vec4f, crackIntensity: f32, disp: vec2f, shardLighting: f32) -> vec4f {
+  let refractedRGB = vec3f(rFinal.x, gFinal.y, bFinal.z);
+  let shadedRGB = ((normalColor.xyz * (1f - crackIntensity)) + (refractedRGB * crackIntensity));
+  let displacementLength = length(disp);
+  let tiltX = (disp.x / (displacementLength + 1e-3f));
+  let tiltY = (disp.y / (displacementLength + 1e-3f));
+  let normalDot = ((tiltX * 0.4472135954999579f) + (tiltY * 0.8944271909999159f));
+  let lightingFactor = (1f + (normalDot * shardLighting));
+  let lightingIntensity = smoothstep(0f, 0.02f, displacementLength);
+  let finalLighting = (1f + ((lightingFactor - 1f) * lightingIntensity));
+  let finalRGB = (shadedRGB * finalLighting);
+  return vec4f(finalRGB, normalColor.w);
+}
+
+@group(1) @binding(2) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn edgeMirrorUV(uv: vec2f) -> vec2f {
+  let mirrorX = (abs(uv.x) % 2f);
+  let mirrorY = (abs(uv.y) % 2f);
+  return vec2f(select(mirrorX, (2f - mirrorX), (mirrorX >= 1f)), select(mirrorY, (2f - mirrorY), (mirrorY >= 1f)));
+}
+
 fn crackRefractUV(displacedUV: vec2f, edgeNormal: vec2f, crackIntensity: f32, refractionStrength: f32, chromaticSplit: f32, channel: f32) -> vec2f {
   let refractionOffset = (edgeNormal * (refractionStrength * 0.01f));
   let chromaticOffset = (chromaticSplit * 5e-3f);
@@ -139,7 +139,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  var composed_0 = unpremultiplyAlpha(crackShardCompose(textureSample(rtt_0, linearClamp, edgeMirrorUV((crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).displacedUV)), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV((crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).displacedUV, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).edgeNormal, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, 1.0))), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV((crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).displacedUV, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).edgeNormal, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, 0.0))), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV((crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).displacedUV, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).edgeNormal, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, -1.0))), (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).crackIntensity, (crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV((textureSample(compute_0, nearestClamp, uv)).r, 3.0))).r, uniforms.n_sh.crackWidth)).disp, uniforms.n_sh.shardLighting));
+  let tap_s0 = textureSample(compute_0, nearestClamp, uv);
+  let crackGeom_s1 = crackGeom(uv, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.r, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.r, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.g, 0.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.g, 1.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.r, 2.0))).r, (textureSample(media_0, nearestClamp, cellLaneUV(tap_s0.r, 3.0))).r, uniforms.n_sh.crackWidth);
+  var composed_0 = unpremultiplyAlpha(crackShardCompose(textureSample(rtt_0, linearClamp, edgeMirrorUV(crackGeom_s1.displacedUV)), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV(crackGeom_s1.displacedUV, crackGeom_s1.edgeNormal, crackGeom_s1.crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, 1.0))), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV(crackGeom_s1.displacedUV, crackGeom_s1.edgeNormal, crackGeom_s1.crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, 0.0))), textureSample(rtt_0, linearClamp, edgeMirrorUV(crackRefractUV(crackGeom_s1.displacedUV, crackGeom_s1.edgeNormal, crackGeom_s1.crackIntensity, uniforms.n_sh.refractionStrength, uniforms.n_sh.chromaticSplit, -1.0))), crackGeom_s1.crackIntensity, crackGeom_s1.disp, uniforms.n_sh.shardLighting));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

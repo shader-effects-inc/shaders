@@ -17,8 +17,11 @@
  *   - `.gpuPath` / `.accessorPath` — how the composer references the field on GPU when it
  *     emits glue WGSL (see the "GPU reference contract" note below).
  *
- * Patches accumulate across a frame and flush once (`flush()`), one `buffer.patch(...)` with
- * a single merged nested-partial object. `writeAll()` is the whole-buffer fallback.
+ * Patches accumulate across a frame and flush once (`flush()`). On a real device the store keeps
+ * its own byte mirror of the buffer, laid out by the WGSL rules, and a flush is one ranged
+ * `queue.writeBuffer` from it (see "Direct writes" below); elsewhere (the GPU-free tests, a field
+ * type the mirror doesn't lay out) it is one `buffer.patch(...)` with a merged nested-partial
+ * object. `writeAll()` is the whole-buffer write.
  *
  * NOTE (transforms): the setter accepts every value shape a prop transform can produce — a
  * `{ node, data }` pair, a `Vector4`/`Vector2`-like `{ x, y, z, w }`, a `d.vec2f`/`d.vec4f`
@@ -28,6 +31,7 @@
 import tgpu, {type TgpuRoot, type TgpuBindGroupLayout, type TgpuBindGroup} from 'typegpu'
 import * as d from 'typegpu/data'
 import type {AnyWgslData, WgslStruct, WgslArray} from 'typegpu/data'
+import {writeBufferDirect} from './queueWrites'
 import {GpuUnavailableError} from './support'
 
 // ---------------------------------------------------------------------------------------
@@ -305,6 +309,70 @@ function sameOnGpuFor(schema: unknown): SameOnGpu {
     return schema ? sameExact : sameF32
 }
 
+// ---------------------------------------------------------------------------------------
+// Direct writes: the store's own byte mirror of the uniform buffer
+// ---------------------------------------------------------------------------------------
+//
+// `buffer.patch` walks the whole schema on every call (every member of every touched struct, a
+// closure and a byte copy per field, one `queue.writeBuffer` per run of fields), which made the
+// per-frame uniform upload the most expensive step of a simple frame. The store instead lays the
+// combined struct out itself (WGSL's layout rules: a member sits at the next multiple of its
+// alignment, a struct is as aligned as its widest member and its size a multiple of that, an
+// array element takes its size rounded up to its alignment), writes changed fields straight
+// into typed-array views at their offsets, and uploads the range that changed in one write.
+//
+// Only 32-bit scalar and vector fields and arrays of them are laid out (everything the engine
+// declares). A schema holding anything else, or whose computed size disagrees with TypeGPU's,
+// keeps the `buffer.patch` path, so a layout the mirror doesn't understand can never be written
+// wrong.
+
+/** A view over the byte mirror: which one a field writes through follows its scalar type. */
+type WordView = Float32Array | Int32Array | Uint32Array
+
+const WORD_F32 = 0
+const WORD_I32 = 1
+const WORD_U32 = 2
+
+interface WordLayout {
+    /** Bytes. */
+    size: number
+    align: number
+    /** WORD_F32 / WORD_I32 / WORD_U32. */
+    word: number
+    /** 4-byte words between array elements (arrays only). */
+    stride: number
+}
+
+const WORD_LAYOUTS: Record<string, WordLayout> = (() => {
+    const out: Record<string, WordLayout> = {}
+    const scalars: [string, string, number][] = [['f32', 'f', WORD_F32], ['i32', 'i', WORD_I32], ['u32', 'u', WORD_U32]]
+    for (const [scalar, suffix, word] of scalars) {
+        out[scalar] = {size: 4, align: 4, word, stride: 0}
+        out[`vec2${suffix}`] = {size: 8, align: 8, word, stride: 0}
+        out[`vec3${suffix}`] = {size: 12, align: 16, word, stride: 0}
+        out[`vec4${suffix}`] = {size: 16, align: 16, word, stride: 0}
+    }
+    return out
+})()
+
+const roundUpTo = (value: number, multiple: number): number => Math.ceil(value / multiple) * multiple
+
+/** How a struct member is laid out, or null when the mirror doesn't handle its type. */
+function wordLayoutOf(schema: AnyWgslData): WordLayout | null {
+    const s = schema as {type?: string; elementType?: {type?: string}; elementCount?: number}
+    if (s.type === 'array') {
+        const element = WORD_LAYOUTS[s.elementType?.type ?? '']
+        const count = s.elementCount
+        if (!element || typeof count !== 'number' || count <= 0) return null
+        const stride = roundUpTo(element.size, element.align)
+        return {size: stride * count, align: element.align, word: element.word, stride: stride / 4}
+    }
+    return WORD_LAYOUTS[s.type ?? ''] ?? null
+}
+
+/** The changed-member name of a field: its node's struct key, or `_sys.<field>` for a system value. */
+const memberOf = (path: readonly [string, string]): string => (path[0] === '_sys' ? `_sys.${path[1]}` : path[0])
+
 /** Minimal surface the store exposes to its handles for coalesced dirty-tracking. */
 
 interface DirtySink {
@@ -390,6 +458,12 @@ export class FieldHandle {
     readonly _componentCount: number
     /** @internal CPU mirror: index 0 for scalar; [x,y,(z),(w)] for vectors; raw value for cpu-only. */
     _mirror: number[]
+    /** @internal the member this field reports as changed (see `takeChangedMembers`). */
+    readonly _member: string
+    /** @internal where the field sits in the store's byte mirror, in 4-byte words (-1: not laid out). */
+    _at = -1
+    /** @internal the byte-mirror view its components are written through. */
+    _words: WordView | null = null
     private _raw: unknown
     private readonly _kind: FieldKind
     /** Equality at the field's GPU type (see sameOnGpuFor). */
@@ -408,6 +482,7 @@ export class FieldHandle {
         this._sink = opts.sink
         this.gpuPath = opts.gpuPath
         this.accessorPath = `${opts.gpuPath[0]}.${opts.gpuPath[1]}`
+        this._member = memberOf(opts.gpuPath)
         this.transform = opts.transform
         this.cpu = opts.cpu ?? false
         this.schema = opts.schema
@@ -503,6 +578,29 @@ export class FieldHandle {
         for (let i = 0; i < this._componentCount && i < values.length; i++) changed = this._assign(i, values[i]) || changed
         if (changed) this._enqueue()
     }
+
+    /**
+     * Write a number to a scalar field, or the first component of a vector: what
+     * `setComponents(v)` does, without building an argument list (the per-frame writers).
+     */
+    setNumber(value: number): void {
+        if (this.cpu) {
+            this._raw = value
+            return
+        }
+        if (this._assign(0, value)) this._sink.markScalar(this)
+    }
+
+    /** Write the first two components of a vector field (`setComponents(x, y)`, allocation-free). */
+    setPair(x: number, y: number): void {
+        if (this.cpu || this._kind === 'scalar') {
+            this.setNumber(x)
+            return
+        }
+        const a = this._assign(0, x)
+        const b = this._assign(1, y)
+        if (a || b) this._sink.markScalar(this)
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -535,6 +633,14 @@ export class ArrayFieldHandle {
     private _sent: number[] | null = null
     private readonly _sink: DirtySink
     private readonly _same: SameOnGpu
+    /** @internal the member this field reports as changed (see `takeChangedMembers`). */
+    readonly _member: string
+    /** @internal where the array starts in the store's byte mirror, in 4-byte words (-1: not laid out). */
+    _at = -1
+    /** @internal the byte-mirror view its components are written through. */
+    _words: WordView | null = null
+    /** @internal 4-byte words from one element to the next in the byte mirror. */
+    _stride = 0
 
     constructor(opts: {
         sink: DirtySink
@@ -546,6 +652,7 @@ export class ArrayFieldHandle {
         this._sink = opts.sink
         this.gpuPath = opts.gpuPath
         this.accessorPath = `${opts.gpuPath[0]}.${opts.gpuPath[1]}`
+        this._member = memberOf(opts.gpuPath)
         this.transform = opts.transform
         this.schema = opts.schema
         this._same = sameOnGpuFor(opts.schema)
@@ -631,6 +738,42 @@ export class ArrayFieldHandle {
         const comps = this.componentsPerElement
         this._noteSent(elemIndex * comps, (elemIndex + 1) * comps)
         return this._mirror.slice(elemIndex * comps, (elemIndex + 1) * comps)
+    }
+
+    /**
+     * @internal write the whole array into the store's byte mirror (the direct counterpart of
+     * `_wholeArray`); returns the word after its last component.
+     */
+    _packAll(): number {
+        const words = this._words!
+        const mirror = this._mirror
+        const comps = this.componentsPerElement
+        const stride = this._stride
+        const flat = this.length * comps
+        let sent = this._sent
+        if (!sent || sent.length !== flat) sent = this._sent = new Array<number>(flat)
+        let at = this._at
+        let i = 0
+        for (let e = 0; e < this.length; e++) {
+            for (let c = 0; c < comps; c++) {
+                const v = mirror[i]
+                words[at + c] = v
+                sent[i++] = v
+            }
+            at += stride
+        }
+        return this._at + (this.length - 1) * stride + comps
+    }
+
+    /** @internal write one element into the store's byte mirror; returns its first word. */
+    _packElement(elemIndex: number): number {
+        const words = this._words!
+        const comps = this.componentsPerElement
+        const from = elemIndex * comps
+        const at = this._at + elemIndex * this._stride
+        for (let c = 0; c < comps; c++) words[at + c] = this._mirror[from + c]
+        this._noteSent(from, from + comps)
+        return at
     }
 }
 
@@ -722,14 +865,15 @@ export interface UniformStore {
      * values. Idempotent — returns the cached result on subsequent calls.
      */
     finalize(): FinalizeResult
-    /** Coalesced flush — one `buffer.patch(...)` for every field touched since the last flush. */
+    /** Coalesced flush: one upload for every field touched since the last flush. */
     flush(): void
     /**
      * The struct members whose values changed since the last call (`n_<k>` per node,
-     * `_sys.<field>` per system value), then forgets them. An equal write doesn't count.
+     * `_sys.<field>` per system value), then forgets them. An equal write doesn't count. The
+     * returned set is the store's own and is reused: read it before the next call.
      */
     takeChangedMembers(): ReadonlySet<string>
-    /** Whole-buffer write fallback (`buffer.write(...)`). */
+    /** Whole-buffer write: every field, from its CPU mirror. */
     writeAll(): void
     /** Build the GPU accessor string for glue WGSL, e.g. `layout.$.uniforms.n_x3.speed`. */
     gpuAccessor(handle: FieldHandle | ArrayFieldHandle, layoutVar?: string): string
@@ -771,8 +915,9 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
     // The struct members whose values changed since the last takeChangedMembers(): `n_<k>` for a
     // node, `_sys.<field>` for a system value (they change at different rates, and most
     // compositions read few of them). Feeds the idle-frame and pass-reuse checks.
-    const changedMembers = new Set<string>()
-    const memberOf = (path: readonly [string, string]): string => (path[0] === '_sys' ? `_sys.${path[1]}` : path[0])
+    // Two sets, swapped by takeChangedMembers, so a frame that changed something allocates nothing.
+    let changedMembers = new Set<string>()
+    let takenMembers = new Set<string>()
 
     // Hidden `_pad*` field names added per struct key at finalize (strict uniform layout).
     // They have no handles; fullTree() writes them as zeros so whole-buffer writes stay clean.
@@ -781,10 +926,10 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
     const sink: DirtySink = {
         markScalar(handle) {
             dirtyScalars.add(handle)
-            changedMembers.add(memberOf(handle.gpuPath))
+            changedMembers.add(handle._member)
         },
         markArray(handle, index) {
-            changedMembers.add(memberOf(handle.gpuPath))
+            changedMembers.add(handle._member)
             if (index === 'all') {
                 dirtyArrays.set(handle, 'all')
                 return
@@ -797,6 +942,91 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
     }
 
     let finalized: FinalizeResult | undefined
+
+    /** The byte mirror and the raw buffer it uploads to; null on the `buffer.patch` path. */
+    let direct: {device: GPUDevice; buffer: GPUBuffer; f32: Float32Array} | null = null
+
+    /**
+     * Lay the combined struct out in a byte mirror and point every handle at its place in it.
+     * Null (the `buffer.patch` path) without a real device, for a field type the mirror doesn't
+     * lay out, or if the computed layout disagrees with TypeGPU's sizes.
+     */
+    function layoutDirect(combined: WgslStruct, buffer: unknown): typeof direct {
+        const device = root.device as GPUDevice | undefined
+        if (!device || typeof device.queue?.writeBuffer !== 'function' || typeof (root as {unwrap?: unknown}).unwrap !== 'function') return null
+        const placed: [FieldHandle | ArrayFieldHandle, number, WordLayout][] = []
+        let cursor = 0
+        let widest = 4
+        for (const [key, struct] of Object.entries(combined.propTypes as Record<string, WgslStruct>)) {
+            const members = struct.propTypes as StructProps | undefined
+            if ((struct as {type?: string}).type !== 'struct' || !members) return null
+            const offsets: Record<string, number> = {}
+            const layouts: Record<string, WordLayout> = {}
+            let size = 0
+            let align = 4
+            for (const name of Object.keys(members)) {
+                const layout = wordLayoutOf(members[name])
+                if (!layout) return null
+                size = roundUpTo(size, layout.align)
+                offsets[name] = size
+                layouts[name] = layout
+                size += layout.size
+                if (layout.align > align) align = layout.align
+            }
+            size = roundUpTo(size, align)
+            if (size !== d.sizeOf(struct)) return null
+            cursor = roundUpTo(cursor, align)
+            const handles = key === '_sys' ? systemHandles : nodeHandles.get(key)
+            if (handles) {
+                for (const h of Object.values(handles)) {
+                    if (h instanceof FieldHandle && h.cpu) continue
+                    const name = h.gpuPath[1]
+                    const layout = layouts[name]
+                    if (!layout) return null
+                    // A handle writes as many components as its kind has: they must fit the member
+                    const components = h instanceof ArrayFieldHandle ? h.componentsPerElement : h._componentCount
+                    const room = h instanceof ArrayFieldHandle ? layout.stride : layout.size / 4
+                    if (components > room || (h instanceof ArrayFieldHandle) !== layout.stride > 0) return null
+                    placed.push([h, cursor + offsets[name], layout])
+                }
+            }
+            cursor += size
+            if (align > widest) widest = align
+        }
+        const total = roundUpTo(cursor, widest)
+        if (total === 0 || total !== d.sizeOf(combined)) return null
+        let raw: GPUBuffer
+        try {
+            raw = root.unwrap(buffer as never) as unknown as GPUBuffer
+        } catch {
+            return null
+        }
+        if (!raw || typeof raw !== 'object') return null
+        const bytes = new ArrayBuffer(total)
+        const views: WordView[] = [new Float32Array(bytes), new Int32Array(bytes), new Uint32Array(bytes)]
+        for (const [h, offset, layout] of placed) {
+            h._at = offset / 4
+            h._words = views[layout.word]
+            if (h instanceof ArrayFieldHandle) h._stride = layout.stride
+        }
+        return {device, buffer: raw, f32: views[WORD_F32] as Float32Array}
+    }
+
+    /** Write every field into the byte mirror (pads stay zero, as `fullTree` writes them). */
+    function packAll(): void {
+        const pack = (handles: NodeHandles): void => {
+            for (const h of Object.values(handles)) {
+                if (h instanceof ArrayFieldHandle) {
+                    h._packAll()
+                } else if (!h.cpu) {
+                    const words = h._words!
+                    for (let i = 0; i < h._componentCount; i++) words[h._at + i] = h._mirror[i]
+                }
+            }
+        }
+        for (const handles of nodeHandles.values()) pack(handles)
+        pack(systemHandles)
+    }
 
     function buildHandles(key: string, fields: FieldInit[]): {handles: NodeHandles; struct: StructProps} {
         const handles: NodeHandles = {}
@@ -1011,6 +1241,7 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
                 bindGroup: bindGroup as TgpuBindGroup,
                 uniformEntryKey: UNIFORM_ENTRY_KEY,
             }
+            direct = layoutDirect(combined, buffer)
             // Seed the buffer with initial values, then clear the "everything is dirty" state.
             this.writeAll()
             return finalized
@@ -1019,6 +1250,42 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
         flush() {
             if (!finalized) return
             if (dirtyScalars.size === 0 && dirtyArrays.size === 0) return
+            if (direct) {
+                // Changed fields go into the byte mirror; the range they span uploads in one
+                // write (the bytes between them are the mirror's, which is what the buffer holds)
+                let lo = Infinity
+                let hi = 0
+                for (const h of dirtyScalars) {
+                    const at = h._at
+                    const words = h._words!
+                    const mirror = h._mirror
+                    const n = h._componentCount
+                    for (let i = 0; i < n; i++) words[at + i] = mirror[i]
+                    if (at < lo) lo = at
+                    if (at + n > hi) hi = at + n
+                }
+                for (const [h, idxs] of dirtyArrays) {
+                    const comps = h.componentsPerElement
+                    if (idxs === 'all') {
+                        const end = h._packAll()
+                        if (h._at < lo) lo = h._at
+                        if (end > hi) hi = end
+                        continue
+                    }
+                    // Flat component indices from setElement: whole elements are written
+                    for (const i of idxs) {
+                        const element = comps === 1 ? i : Math.floor(i / comps)
+                        if (!(element >= 0 && element < h.length) || Math.floor(element) !== element) continue
+                        const at = h._packElement(element)
+                        if (at < lo) lo = at
+                        if (at + comps > hi) hi = at + comps
+                    }
+                }
+                dirtyScalars.clear()
+                dirtyArrays.clear()
+                if (hi > lo) writeBufferDirect(direct.device, direct.buffer, lo * 4, direct.f32, lo, hi - lo)
+                return
+            }
             const patch: Record<string, Record<string, unknown>> = {}
             const bucket = (key: string) => (patch[key] ??= {})
 
@@ -1053,14 +1320,21 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
 
         takeChangedMembers() {
             if (changedMembers.size === 0) return EMPTY_MEMBERS
-            const out = new Set(changedMembers)
+            const out = changedMembers
+            changedMembers = takenMembers
             changedMembers.clear()
+            takenMembers = out
             return out
         },
 
         writeAll() {
             if (!finalized) return
-            finalized.buffer.write(fullTree())
+            if (direct) {
+                packAll()
+                writeBufferDirect(direct.device, direct.buffer, 0, direct.f32, 0, direct.f32.length)
+            } else {
+                finalized.buffer.write(fullTree())
+            }
             dirtyScalars.clear()
             dirtyArrays.clear()
         },
@@ -1072,6 +1346,7 @@ export function createUniformStore(root: TgpuRoot, options: UniformStoreOptions 
         destroy() {
             finalized?.buffer.destroy?.()
             finalized = undefined
+            direct = null
             nodeStructs.clear()
             nodeHandles.clear()
             dirtyScalars.clear()

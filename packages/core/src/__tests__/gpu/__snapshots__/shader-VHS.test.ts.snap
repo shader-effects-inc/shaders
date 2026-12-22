@@ -110,6 +110,10 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   let alpha = color.w;
   let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
@@ -129,10 +133,6 @@ fn yiqRecombine(luma: vec4f, c1: vec4f, c2: vec4f, c3: vec4f, c4: vec4f, c5: vec
   let accQ = (((((dot(c1.xyz, qAxis) * 0.06666666666666667f) + (dot(c2.xyz, qAxis) * 0.13333333333333333f)) + (dot(c3.xyz, qAxis) * 0.2f)) + (dot(c4.xyz, qAxis) * 0.26666666666666666f)) + (dot(c5.xyz, qAxis) * 0.3333333333333333f));
   return vec3f(((sharpY + (accI * 0.956f)) + (accQ * 0.621f)), ((sharpY - (accI * 0.272f)) - (accQ * 0.647f)), ((sharpY - (accI * 1.106f)) + (accQ * 1.703f)));
 }
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
 
 fn vhsChromaTapUV(chromaUV: vec2f, smearScale: f32, i: f32) -> vec2f {
   return vec2f((chromaUV.x + ((i * -1f) * smearScale)), chromaUV.y);
@@ -161,7 +161,8 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let tapeUVs_0 = vhsSampleUVs(uv, uniforms._sys.time, uniforms.n_vhs.speed, uniforms.n_vhs.wobble, uniforms.n_vhs.scanlineNoise);
-  var composed_1 = unpremultiplyAlpha(beatShade(vec4f(yiqRecombine(textureSample(rtt_0, linearClamp, tapeUVs_0.xy), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 1.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 2.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 3.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 4.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 5.0))), (textureSample(rtt_0, linearClamp, tapeUVs_0.xy)).a), vhsAcBeat(uv, uniforms._sys.time, uniforms.n_vhs.speed, uniforms.n_vhs.wobble)));
+  let tap_s0 = textureSample(rtt_0, linearClamp, tapeUVs_0.xy);
+  var composed_1 = unpremultiplyAlpha(beatShade(vec4f(yiqRecombine(tap_s0, textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 1.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 2.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 3.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 4.0)), textureSample(rtt_0, linearClamp, vhsChromaTapUV(tapeUVs_0.zw, (uniforms.n_vhs.smear * 0.0075), 5.0))), tap_s0.a), vhsAcBeat(uv, uniforms._sys.time, uniforms.n_vhs.speed, uniforms.n_vhs.wobble)));
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;

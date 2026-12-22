@@ -35,7 +35,7 @@ import {packStops, packConvertedStops, type ColorStop} from './kit/colorStops'
 import {composeNodeTree, collectStructuralHashInputs, structuralNodeOrder, LayerBuildError, type CompositionIR, type ComposeOptions} from './composer'
 import {createPipelineCache, structuralHash, type PipelineCache} from './pipelineCache'
 import {createPassManager, settleAll, type FrameChangeSource, type FrameChanges, type PassManager} from './passManager'
-import {asyncWriteCount, trackQueueWrites, uncounted, withFrameScope, type QueueWriteScope} from './queueWrites'
+import {asyncWriteCount, onAsyncWrite, trackQueueWrites, uncounted, withFrameScope, type QueueWriteScope} from './queueWrites'
 import {explainCustomWgslErrors} from './wgslDiagnostics'
 import {acquireShared, registerShared, releaseShared, type SharedEntry} from './sharedPipelines'
 import {createTextureManager, type TextureManager, type RenderTexture} from './textures'
@@ -50,7 +50,10 @@ import {
     awaitGpuIdle,
     createFrameLoop,
     runFrameSequence,
+    OFF_SCREEN_FPS_INTERVAL,
+    type FrameGateState,
     type FrameLoop,
+    type FrameSequence,
 } from './frame'
 import type {
     GpuShaderDefinition,
@@ -448,6 +451,9 @@ function shapeConfigUsesMouse(raw: unknown): boolean {
     return false
 }
 
+/** What a node without drivers reads as its maps (shared, never written). */
+const NO_MAPS: NonNullable<NodeMetadata['maps']> = Object.freeze({})
+
 /** Stable per-element token for the structural hash (capturesDOM wrappers; see extraHashInputs). */
 const domElementTokens = new WeakMap<HTMLElement, number>()
 let nextDomElementToken = 1
@@ -484,6 +490,13 @@ export function shaderRendererGPU() {
 
     // ── Registry ─────────────────────────────────────────────────────────────────────────
     const nodes = new Map<string, GpuNodeInfo>()
+    // The layers that fade: their opacity has rested at exactly 0 (a hover or entrance state
+    // waiting to play). The composer draws such a layer inside a branch on its opacity, so at 0
+    // it costs nothing (ComposeOptions.fades). A layer joins when it gets there and stays: one
+    // that came back to 0 once will again, and leaving would mean recomposing in mid-fade.
+    // Joining recomposes nothing either; the next composition that includes the layer has the
+    // branch (one built while it sits at 0, which is how a hover layer starts, has it at once).
+    const fadingNodes = new Set<string>()
     let rootId: string | null = null
     const parentToChildren = new Map<string | null, Set<string>>()
     let pendingRegistrationQueue: QueuedRegistration[] = []
@@ -680,7 +693,120 @@ export function shaderRendererGPU() {
     }
 
     // ── Frame loop (RAF; throttle decision lives in renderFrameInternal) ────────────────
-    const frameLoop: FrameLoop = createFrameLoop((frameTime) => renderFrame(frameTime))
+    //
+    // Resting. A loop frame with no GPU work (nothing dispatched, no pass that needed drawing)
+    // changes nothing on screen, yet asking for it still costs a frame callback here and a
+    // frame's worth of work in the browser, 60 times a second. After REST_AFTER_FRAMES of them
+    // in a row the loop parks: it asks for no more frames until something changes. Whatever can
+    // change the picture ends the park: requestRender (a prop, the pointer, a resize, a compile
+    // that finished, a layer asking for a frame), a queue write made between frames (an image,
+    // a font or a field that finished loading), a frame drawn outside the loop that had work.
+    // For a change that reaches the renderer with no such signal there is a heartbeat: a parked
+    // loop still runs a frame every REST_HEARTBEAT_MS, and returns to full rate if it had work.
+    // The heartbeat runs from a timer, not from a browser frame: one that finds nothing to do
+    // (all of them, at rest) costs the browser no frame at all.
+    const REST_AFTER_FRAMES = 60
+    const REST_HEARTBEAT_MS = 250
+    /** Frames the loop runs once a change has ended a park (a change can take a few frames to show). */
+    const WAKE_FRAMES = 8
+    /** The step a frame takes when a change ends a park: one frame, not the time parked. */
+    const WAKE_FRAME_SECONDS = 1 / 60
+    const FRAME_NONE = 0
+    const FRAME_RESTED = 1
+    const FRAME_WORKED = 2
+    /** What the last renderFrameInternal call did (FRAME_NONE: held back, or it couldn't draw). */
+    let frameOutcome = FRAME_NONE
+    /** Loop frames in a row that had no GPU work. */
+    let restedFrames = 0
+    /** The loop has parked to rest since the last frame, so the time since isn't a frame interval. */
+    let afterRest = false
+    /** A change ended that park (the heartbeat didn't). */
+    let wokeForChange = false
+    /** Set by a tick the off-screen throttle held back: ms until the next off-screen frame is due. */
+    let offScreenWait = 0
+    const frameLoop: FrameLoop = createFrameLoop((frameTime) => {
+        frameOutcome = FRAME_NONE
+        offScreenWait = 0
+        renderFrame(frameTime)
+        if (!frameLoop.running) return
+        if (frameOutcome === FRAME_RESTED) {
+            if (++restedFrames >= REST_AFTER_FRAMES && canRest()) {
+                afterRest = true
+                frameLoop.park(REST_HEARTBEAT_MS, true)
+            }
+        } else if (frameOutcome === FRAME_NONE && offScreenWait > 0) {
+            // Off screen, and the next 1 FPS frame isn't due: nothing to do until it is
+            frameLoop.park(offScreenWait)
+        }
+    })
+
+    // ── Per-frame work lists ─────────────────────────────────────────────────────────────
+    // The driver step used to walk every node on every frame looking for work (a mouse or auto
+    // driver, a driven list, an animated clock, child bounds). Most nodes have none, and the walk
+    // was most of what an extra layer cost per frame. The nodes that do have work are listed
+    // once, in registry order, and listed again after anything that can change the answer: a node
+    // registered or removed, driver state created, a list prop or a maps edit.
+    let frameListsStale = true
+    /** Nodes with mouse / auto-animate driver state or a list holding a driven position. */
+    const drivenNodes: GpuNodeInfo[] = []
+    /** Nodes with an animated-time accumulator, extra clocks, or a gated global clock. */
+    const clockNodes: GpuNodeInfo[] = []
+    /** Nodes that take their child's shape bounds (Repeater). */
+    const boundsNodes: GpuNodeInfo[] = []
+    /** Whether any node has a prop on an auto-animate driver. */
+    let autoAnimated = false
+    const hasKeys = (record: object): boolean => {
+        for (const _key in record) return true
+        return false
+    }
+    /**
+     * Whether a prop of `node` is on an auto-animate driver now. State left behind by a driver
+     * that was removed doesn't count: nothing advances it, so it mustn't keep the loop awake.
+     */
+    const hasAutoDriver = (node: GpuNodeInfo): boolean => {
+        const maps = node.metadata.maps
+        if (!maps) return false
+        for (const prop in node.autoAnimateState) if (maps[prop]?.type === 'auto-animate') return true
+        return false
+    }
+    const refreshFrameLists = (): void => {
+        frameListsStale = false
+        drivenNodes.length = 0
+        clockNodes.length = 0
+        boundsNodes.length = 0
+        autoAnimated = false
+        for (const node of nodes.values()) {
+            if (hasAutoDriver(node)) autoAnimated = true
+            if (hasKeys(node.mouseDriverState) || hasKeys(node.autoAnimateState) || listsUseMouse(node)) drivenNodes.push(node)
+            const definition = node.definition
+            if (definition.animatedTime || definition.clockGates?.length || definition.extraAnimatedTimes) clockNodes.push(node)
+            if (definition.wantsBoundsParams) boundsNodes.push(node)
+        }
+    }
+    /** Whether any node is a layout group; null until asked again after the answer may have changed. */
+    let layoutGroupsCached: boolean | null = null
+
+    /** Whether the loop may park while its frames have nothing to do (see REST_AFTER_FRAMES). */
+    const canRest = (): boolean => {
+        // A host that asked for every frame gets every frame
+        if (forceFullFrameRate || frameLocked || profiling) return false
+        if (frameListsStale) refreshFrameLists()
+        // An auto-animated prop follows the clock even through a stretch where its value holds
+        // still, so its frames keep their timing
+        return !autoAnimated
+    }
+    /** End a park because something changed, or may have: the loop's next frames run as usual. */
+    const wakeLoop = (): void => {
+        if (!frameLoop.parked) return
+        // Off screen the loop parks between its 1 FPS frames too: that timing stays as it was
+        if (afterRest) {
+            wokeForChange = true
+            if (restedFrames > REST_AFTER_FRAMES - WAKE_FRAMES) restedFrames = REST_AFTER_FRAMES - WAKE_FRAMES
+        }
+        frameLoop.wake()
+    }
+    /** Ends this renderer's subscription to queue writes made between frames. */
+    let stopHearingWrites: (() => void) | null = null
 
     // ────────────────────────────────────────────────────────────────────────────────────
     // Registry helpers
@@ -935,8 +1061,8 @@ export function shaderRendererGPU() {
 
     // Refresh each wantsBoundsParams node's _childBounds_* fields from its shape child each frame.
     const updateChildBounds = (): void => {
-        for (const node of nodes.values()) {
-            if (!node.definition.wantsBoundsParams) continue
+        if (frameListsStale) refreshFrameLists()
+        for (const node of boundsNodes) {
             const b = childBoundsValues(node)
             if (!b) continue
             writeSyntheticScalar(node, '_childBounds_centerX', b.centerX)
@@ -963,12 +1089,19 @@ export function shaderRendererGPU() {
         layoutDirty = true
         requestRender()
     }
+    // Asked on every prop and metadata edit, so the answer is kept until the node set or a
+    // node's flow changes (registerNode, removeNode, updateNodeMetadata, cleanup)
     const anyLayoutGroups = (): boolean => {
+        if (layoutGroupsCached !== null) return layoutGroupsCached
+        layoutGroupsCached = false
         for (const node of nodes.values()) {
             const m = node.metadata.flow?.mode
-            if (m === 'column' || m === 'row') return true
+            if (m === 'column' || m === 'row') {
+                layoutGroupsCached = true
+                break
+            }
         }
-        return false
+        return layoutGroupsCached
     }
 
     const buildLayoutView = (node: GpuNodeInfo): LayoutNodeView => {
@@ -1146,6 +1279,7 @@ export function shaderRendererGPU() {
             s = {currentX: initial, currentY: 0, velocityX: 0, velocityY: 0, pointerSnapped: pointerSeen}
         }
         node.mouseDriverState[prop] = s
+        frameListsStale = true
         return s
     }
 
@@ -1171,7 +1305,10 @@ export function shaderRendererGPU() {
                 ensureMouseState(node, prop, driver)
                 ensureMapValues(node, prop, driver)
             } else if (driver.type === 'auto-animate') {
-                if (!node.autoAnimateState[prop]) node.autoAnimateState[prop] = {}
+                if (!node.autoAnimateState[prop]) {
+                    node.autoAnimateState[prop] = {}
+                    frameListsStale = true
+                }
                 ensureMapValues(node, prop, driver)
             }
         }
@@ -1298,7 +1435,10 @@ export function shaderRendererGPU() {
 
     const writeSyntheticScalar = (node: GpuNodeInfo, field: string, value: number): void => {
         const h = node._liveHandles?.[field]
-        if (h instanceof FieldHandle) h.value = value
+        if (!(h instanceof FieldHandle)) return
+        // A scalar field takes the number as it is; anything else goes through the coercing setter
+        if (h._componentCount === 1) h.setNumber(value)
+        else h.value = value
     }
 
     // Write an extraFields field's live handle (scalar OR vec components — FieldHandle.value
@@ -1567,6 +1707,11 @@ export function shaderRendererGPU() {
             const node = nodes.get(nodeId)
             if (node) writeExtraFieldValue(node, name, value)
         },
+        // Back GpuFragmentParams.invalidate: a layer whose content changed in a way only its own
+        // render callback would notice (HTMLInCanvas's paint) gets the resting loop drawing again.
+        invalidate: () => wakeLoop(),
+        fades: (nodeId) => fadingNodes.has(nodeId),
+        opacityOf: (nodeId) => nodes.get(nodeId)?.metadata.opacity ?? 1,
         // Back GpuFragmentParams.createMediaTexture — a media shader (ImageTexture/Text/
         // HTMLInCanvas) creates its upload target through the renderer's TextureManager (so it's
         // counted + destroyed with the renderer). Read `textureManager` at call time (set in initialize).
@@ -1631,7 +1776,7 @@ export function shaderRendererGPU() {
      * change the emitted WGSL / field set, so same-hash ⟹ same-struct ⟹ same-IR holds
      * (required by the store-keyed-by-hash cache):
      *   - analytic-opacity: a uvRemap / acceptsUVContext node crossing opacity<1 flips analytic
-     *     eligibility (base hash only buckets opacity as zero/nonzero).
+     *     eligibility (base hash only buckets opacity as fading or not).
      *   - driver fingerprint: the STRUCTURAL bits of each driver (type/source/channel/axis) —
      *     the same bits updateNodeMetadata treats as a structural change.
      *   - colorStops count: a gradient's `stopCount > 1` two-color↔multi-stop selection is a
@@ -1674,7 +1819,7 @@ export function shaderRendererGPU() {
             // opacity<1 is a COMPILE-TIME branch for every node, not just the analytic ones: the
             // sibling loop skips the blend entirely for a first child at opacity 1 (`needsRTT`), and
             // analytic eligibility flips on the same boundary. The base hash only buckets opacity as
-            // zero/nonzero, so without this a layer whose opacity leaves 1 would keep the
+            // fading or not, so without this a layer whose opacity leaves 1 would keep the
             // composition that never reads `_opacity` — the slider would do nothing. Same-bucket
             // edits (0.9 → 0.5) keep an identical fingerprint and stay a pure uniform patch.
             parts.push(`aopac:${id}:${(m.opacity ?? 1) < 1}`)
@@ -1899,12 +2044,15 @@ export function shaderRendererGPU() {
      */
     const compileInBackground = (bc: BuiltComposition, computePipelines: {initAsync(): Promise<void>}[]): void => {
         const pending: Promise<void>[] = []
-        const renderCompile = bc.passManager.compile()
+        // Borrowed pipelines are only usable once their owner's compile says so. When it already
+        // has, there is nothing to wait for: the composition draws in the frame that built it,
+        // instead of one frame later (a promise, even a settled one, only answers after the frame)
+        const borrowed = bc.shared && !bc.sharedOwner ? bc.shared : null
+        const borrowedReady = borrowed?.shareable === true
+        const renderCompile = borrowedReady ? null : bc.passManager.compile()
         if (renderCompile) pending.push(renderCompile)
         for (const p of computePipelines) pending.push(p.initAsync())
-        // Borrowed pipelines are only usable once their owner's compile says so
-        const borrowed = bc.shared && !bc.sharedOwner ? bc.shared : null
-        if (borrowed) pending.push(borrowed.ready.then((ok) => {
+        if (borrowed && !borrowedReady) pending.push(borrowed.ready.then((ok) => {
             if (!ok) bc.unshared = true
         }))
         if (!pending.length) {
@@ -2068,6 +2216,8 @@ export function shaderRendererGPU() {
                 writeNodeSynthetic(node)
             }
             bc.store.writeAll()
+            // The whole buffer was sent again: every pass draws with it
+            forceNextFrame = true
         } else {
             // A fresh build seeded _clock when it was built, which can be a background compile
             // ago: a running clock catches up to now
@@ -2097,7 +2247,11 @@ export function shaderRendererGPU() {
     /** Ensure a frame runs soon. No-op while the animation loop is running (it will render). */
     const requestRender = (): void => {
         if (failureReason || frameLocked) return
-        if (frameLoop.running) return
+        if (frameLoop.running) {
+            // The loop draws it; one that has parked to rest starts ticking again
+            wakeLoop()
+            return
+        }
         if (pendingRenderRAF !== null) return
         if (typeof requestAnimationFrame !== 'function') return
         pendingRenderRAF = requestAnimationFrame((frameTime) => {
@@ -2240,6 +2394,9 @@ export function shaderRendererGPU() {
         }
 
         nodes.set(id, node)
+        if (node.metadata.opacity === 0) fadingNodes.add(id)
+        frameListsStale = true
+        layoutGroupsCached = null
         if (parentId === null) rootId = id
 
         const childrenSet = parentToChildren.get(parentId) || new Set<string>()
@@ -2280,6 +2437,7 @@ export function shaderRendererGPU() {
         // uniform, so adding or removing an item never recompiles.
         if (u.transform === (listPropTransform as unknown)) {
             u._rawList = value
+            frameListsStale = true
             repackListProp(node, uniformName)
             updateMouseListenerRegistration()
             requestRender()
@@ -2367,6 +2525,7 @@ export function shaderRendererGPU() {
             const oldOpacity = node.metadata.opacity ?? 1
             const newOpacity = metadata.opacity
             node.metadata.opacity = newOpacity
+            if (newOpacity === 0) fadingNodes.add(nodeId)
             writeSyntheticScalar(node, '_opacity', newOpacity)
             // Crossing opacity=1 changes the emitted glue for ANY node: analytic UV-remap
             // eligibility flips on it, and composeSiblings emits no blend at all for a first child
@@ -2402,6 +2561,7 @@ export function shaderRendererGPU() {
             const oldMaps = node.metadata.maps
             const newMaps = metadata.maps
             node.metadata.maps = newMaps
+            frameListsStale = true
             updateMouseListenerRegistration()
             const isStructuralChange = ((): boolean => {
                 if (!oldMaps || !newMaps) return true
@@ -2492,6 +2652,7 @@ export function shaderRendererGPU() {
         if ('flow' in metadata && JSON.stringify(node.metadata.flow) !== JSON.stringify(metadata.flow)) {
             const wasActive = node.metadata.flow?.mode === 'column' || node.metadata.flow?.mode === 'row'
             node.metadata.flow = metadata.flow ?? undefined
+            layoutGroupsCached = null
             const nowActive = node.metadata.flow?.mode === 'column' || node.metadata.flow?.mode === 'row'
             if (wasActive && !nowActive) {
                 const restore = (id: string): void => {
@@ -2529,6 +2690,9 @@ export function shaderRendererGPU() {
             if (siblingSet.size === 0) parentToChildren.delete(node.parentId)
         }
         nodes.delete(id)
+        fadingNodes.delete(id)
+        frameListsStale = true
+        layoutGroupsCached = null
         updateMouseListenerRegistration()
         markStructuralDirty()
         if (anyLayoutGroups()) markLayoutDirty()
@@ -2549,8 +2713,9 @@ export function shaderRendererGPU() {
             ? globalElapsedTime + deltaTime
             : deriveElapsedTime(sharedTimeOrigin, globalElapsedTime, deltaTime, performance.now())
 
-        for (const node of nodes.values()) {
-            const maps = node.metadata.maps ?? {}
+        if (frameListsStale) refreshFrameLists()
+        for (const node of drivenNodes) {
+            const maps = node.metadata.maps ?? NO_MAPS
 
             for (const propName in node.mouseDriverState) {
                 const state = node.mouseDriverState[propName]
@@ -2657,7 +2822,8 @@ export function shaderRendererGPU() {
             }
 
             // Driven list elements: re-resolve + re-pack from the states the loop above advanced.
-            for (const [prop, u] of Object.entries(node.uniforms)) {
+            for (const prop in node.uniforms) {
+                const u = node.uniforms[prop]
                 if (u._listSpec && listHasDrivers(u._rawList, u._listSpec)) repackListProp(node, prop)
             }
 
@@ -2702,7 +2868,8 @@ export function shaderRendererGPU() {
      */
     const updateAnimatedTime = (): void => {
         const dt = frameParams.deltaTime
-        for (const node of nodes.values()) {
+        if (frameListsStale) refreshFrameLists()
+        for (const node of clockNodes) {
             const at = node.definition.animatedTime
             if (at) {
                 const speedU = node.uniforms[at.speed]
@@ -2717,7 +2884,8 @@ export function shaderRendererGPU() {
             // Advance each extra clock on its own accumulator (FlowField's evolution speed).
             const extras = node.definition.extraAnimatedTimes
             if (extras) {
-                for (const [key, speedProp] of Object.entries(extras)) {
+                for (const key in extras) {
+                    const speedProp = extras[key]
                     const su = node.uniforms[speedProp]
                     const sp = su ? Number(su.value) || 0 : 0
                     const st = getAnimatedTimeState(extraAnimatedTimeKey(node, speedProp))
@@ -2884,6 +3052,8 @@ export function shaderRendererGPU() {
         const entry = entries[0]
         if (!entry) return
         isVisible = entry.isIntersecting
+        // Back on screen: a loop parked until its next off-screen frame draws now
+        if (isVisible && frameLoop.parked) frameLoop.wake()
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────
@@ -2893,20 +3063,29 @@ export function shaderRendererGPU() {
     const canRender = (): boolean =>
         isInitialized && !!root && !!context && currentWidth > 0 && currentHeight > 0
 
+    // The system handles of the store last written, looked up once per store (a frame writes the
+    // same store until the composition changes)
+    let sysStore: UniformStore | null = null
+    const sysFields: (FieldHandle | null)[] = [null, null, null, null, null, null]
+    const SYS_NAMES = ['time', 'viewportSize', 'logicalViewportSize', 'aspect', 'pointer', 'pointerActive'] as const
     const writeSystemUniforms = (store: UniformStore): void => {
-        const sys = store.systemHandles
-        const {width, height} = bufferSize()
-        const bpr = basePixelRatio()
-        const set = (name: string, value: number | number[]): void => {
-            const h = sys[name]
-            if (h instanceof FieldHandle) h.value = value
+        if (store !== sysStore) {
+            sysStore = store
+            const sys = store.systemHandles
+            for (let i = 0; i < SYS_NAMES.length; i++) {
+                const h = sys[SYS_NAMES[i]]
+                sysFields[i] = h instanceof FieldHandle ? h : null
+            }
         }
-        set('time', globalElapsedTime)
-        set('viewportSize', [width, height])
-        set('logicalViewportSize', [pxResWidth() * bpr, pxResHeight() * bpr])
-        set('aspect', width / Math.max(1, height))
-        set('pointer', [pointerX, pointerY])
-        set('pointerActive', pointerActive ? 1 : 0)
+        const width = Math.max(1, Math.round(currentWidth * pixelRatio))
+        const height = Math.max(1, Math.round(currentHeight * pixelRatio))
+        const bpr = basePixelRatio()
+        sysFields[0]?.setNumber(globalElapsedTime)
+        sysFields[1]?.setPair(width, height)
+        sysFields[2]?.setPair(pxResWidth() * bpr, pxResHeight() * bpr)
+        sysFields[3]?.setNumber(width / Math.max(1, height))
+        sysFields[4]?.setPair(pointerX, pointerY)
+        sysFields[5]?.setNumber(pointerActive ? 1 : 0)
     }
 
     const runCallbacks = (callbacks: ((p: unknown) => void)[]): void => {
@@ -2964,6 +3143,184 @@ export function shaderRendererGPU() {
         runLayoutPassIfDirty() // group layout re-arrange (deferred from prop/metadata edits)
     }
 
+    // One frame's working state, shared by the steps of `frameSequence` below. The steps are
+    // built once: a closure per step per frame (and the objects around them) was measurable at
+    // 60 fps, where a frame's code runs cold. renderFrameInternal saves and restores these, so a
+    // frame drawn from inside another's callback leaves the outer one's state as it found it.
+    let frameDriversStepped = false
+    let frameForced = false
+    let frameBuilt: BuiltComposition | null = null
+    let frameRenderComp: BuiltComposition | null = null
+    let frameChangesFor: BuiltComposition | null = null
+    /** This frame had nothing to draw and no GPU work (see REST_AFTER_FRAMES). */
+    let frameRested = false
+
+    const flushBoundStore = (): void => {
+        boundComposition?.store.flush()
+    }
+    // afterCompute: re-flush field patches written during compute-node collection (setExtraField)
+    // so they reach the GPU before this frame's passes encode — see passManager.render's comment
+    // (one-frame _vf* domain mismatch otherwise). The store reports what changed per member; its
+    // own writes aren't media writes.
+    const flushAfterCompute = (): void => uncounted(flushBoundStore)
+
+    /** Whether anything wrote to the GPU queue since the last call (outside flush and dispatch). */
+    const takeQueueWrites = (): boolean => {
+        const asyncWrites = root ? asyncWriteCount(root.device) : 0
+        const written = frameWrites.writes > 0 || asyncWrites !== seenAsyncWrites
+        frameWrites.writes = 0
+        seenAsyncWrites = asyncWrites
+        return written
+    }
+
+    /**
+     * What changed since the last frame, read by passManager.render once compute has run: the
+     * uniform members the store saw change, and whether anything wrote to the queue outside the
+     * uniform flush (this frame's render callbacks, or anything on the device between frames).
+     * One source and one result object, reused every frame (the pass manager reads them inside
+     * `render` and keeps neither).
+     */
+    const frameChangesResult: FrameChanges = {force: true, members: new Set<string>(), mediaWritten: false}
+    const frameChangeSource: FrameChangeSource = {
+        // Async uploads and writes made before the render step (onBeforeRender)
+        writesBefore: takeQueueWrites,
+        read: (): FrameChanges => {
+            const comp = frameChangesFor!
+            frameChangesResult.mediaWritten = takeQueueWrites() // during compute collection
+            frameChangesResult.force = frameForced || forceNextFrame || comp !== lastDrawnComposition
+            forceNextFrame = false
+            frameChangesResult.members = comp.store.takeChangedMembers()
+            return frameChangesResult
+        },
+    }
+
+    // Frame order: drivers/time → [ensure composition] → onBeforeRender →
+    // flush → render → markReady → onAfterRender.
+    const frameSequence: FrameSequence = {
+        updateDrivers: () => {
+            if (!frameDriversStepped) stepDrivers()
+        },
+        ensureComposition: () => {
+            // Recompute the structural hash only when a structural change is pending.
+            if (structuralDirty || desiredHash === null) {
+                desiredHash = computeStructuralHash()
+                structuralDirty = false
+            }
+            lastFrameEmpty = desiredHash === null
+            // No root composed yet, or a structure that failed to build: nothing draws until the
+            // structure changes (which asks for a frame), so the loop can rest meanwhile
+            if (desiredHash === null || buildFailures.has(desiredHash)) {
+                frameRested = true
+                return false
+            }
+            let candidate: BuiltComposition
+            try {
+                candidate = pipelineCache.getOrBuild(desiredHash, () => buildComposition(desiredHash!))
+            } catch (e) {
+                // Only an author-written layer (a custom WGSL / agent component, stamped
+                // with a `revision`) is contained here: a later edit can fix it. Anything
+                // else keeps the old contract — a library shader that can't build, or a
+                // renderer-wide verdict (limit-exceeded), stops the renderer so the host
+                // shows its fallback.
+                const authored = e instanceof LayerBuildError && !!nodes.get(e.nodeId)?.definition?.revision
+                if (!authored) throw e
+                const message = e.message
+                // Remembered under this structure, so later frames skip it and
+                // getCompositionError() reports it; a fixed body has a new hash
+                buildFailures.set(desiredHash, message)
+                while (buildFailures.size > 16) buildFailures.delete(buildFailures.keys().next().value!)
+                authorError(`[gpu] a layer failed to build — it draws nothing until it changes:\n${message}`)
+                return false
+            }
+            // Still compiling in the background: keep drawing the composition on
+            // screen (nothing, on a first build) until it's ready
+            if (!candidate.compiled) return !!boundComposition?.compiled
+            frameBuilt = candidate
+            bindComposition(candidate)
+            return !!boundComposition
+        },
+        beforeRender: () => {
+            const callbacks = boundComposition!.ir.onBeforeRender
+            if (callbacks.length > 0) runCallbacks(callbacks)
+        },
+        flush: () => {
+            writeSystemUniforms(boundComposition!.store)
+            // The store reports what changed per member; its own writes aren't media writes
+            uncounted(flushBoundStore)
+        },
+        render: () => {
+            if (enablePerformanceTracking) performance.mark('shader-gpu-start')
+            // The composition on screen keeps drawing while a new one compiles in the
+            // background (ensureComposition leaves it bound), so a recompile never
+            // flashes; once the new one has compiled it draws straight away.
+            frameRenderComp = frameBuilt ?? boundComposition
+            // A composition a custom WGSL body broke draws nothing (the last good frame
+            // stays up) until the structure — a fixed body, a new revision — changes.
+            if (frameRenderComp?.broken) {
+                // Nothing more to draw, unless its replacement is still compiling
+                frameRested = !!frameBuilt
+                return false
+            }
+            const comp = frameRenderComp
+            const scopeDevice = comp && comp.validationFrames > 0 && comp.ir.usesCustomWgsl ? root?.device : undefined
+            if (scopeDevice) scopeDevice.pushErrorScope('validation')
+            try {
+                if (comp) {
+                    frameChangesFor = comp
+                    const drew = comp.passManager.render(context, frameParams, flushAfterCompute, frameTimer, frameChangeSource)
+                    if (drew) {
+                        frameStats.drawn++
+                        lastDrawnComposition = comp
+                    } else {
+                        frameStats.skipped++
+                    }
+                    // Not while a newer structure compiles behind this one, nor on a frame told
+                    // to draw everything
+                    frameRested = !!frameBuilt && !frameForced && comp.passManager.rested
+                }
+            } finally {
+                // Pop in `finally` so a throwing frame cannot leave the scope open.
+                if (scopeDevice && comp) {
+                    comp.validationFrames--
+                    scopeDevice.popErrorScope().then((error) => {
+                        if (error && !comp.broken) markBroken(comp, error.message)
+                    }).catch(() => {
+                        /* device lost mid-frame — the loss handler owns recovery */
+                    })
+                }
+            }
+            if (enablePerformanceTracking) {
+                performance.mark('shader-gpu-end')
+                try {
+                    performance.measure('shader-gpu-time', 'shader-gpu-start', 'shader-gpu-end')
+                    const gpuMeasure = performance.getEntriesByName('shader-gpu-time')[0]
+                    if (gpuMeasure) performanceTracker.recordGpuTime(gpuMeasure.duration)
+                    performance.clearMeasures('shader-gpu-time')
+                    performance.clearMarks('shader-gpu-start')
+                    performance.clearMarks('shader-gpu-end')
+                } catch {
+                    /* ignore measurement errors */
+                }
+            }
+        },
+        markReady: () => {
+            if (frameBuilt) pipelineCache.markReady(desiredHash!)
+            if (firstRenderPending && !hasEmittedReady) {
+                hasEmittedReady = true
+                firstRenderPending = false
+                if (onReadyCallback) queueMicrotask(onReadyCallback)
+            }
+        },
+        afterRender: () => {
+            const callbacks = (frameRenderComp ?? boundComposition!).ir.onAfterRender
+            if (callbacks.length > 0) runCallbacks(callbacks)
+        },
+    }
+    const runFrame = (): void => runFrameSequence(frameSequence)
+
+    /** The gate's inputs, refilled each tick (see frameGate). */
+    const gateState: FrameGateState = {lastRenderTime: 0, isVisible: false, forceFullFrameRate: false, minInterval: 0, afterEmptyFrame: false}
+
     /**
      * Draw one frame. `driversStepped`: the caller already ran prepareFrame + stepDrivers for it
      * (renderSyntheticFrame, which waits for the structure that step selected before drawing).
@@ -2985,27 +3342,55 @@ export function shaderRendererGPU() {
         if (overrideDeltaTime !== undefined) {
             delta = overrideDeltaTime // synthetic: bypass throttle + clamp
         } else {
-            const gate = frameGate(now, {
-                lastRenderTime, isVisible, forceFullFrameRate, minInterval: frameIntervalCap,
-                afterEmptyFrame: lastFrameEmpty && structuralDirty,
-            })
-            if (!gate.render) return
+            gateState.lastRenderTime = lastRenderTime
+            gateState.isVisible = isVisible
+            gateState.forceFullFrameRate = forceFullFrameRate
+            gateState.minInterval = frameIntervalCap
+            gateState.afterEmptyFrame = lastFrameEmpty && structuralDirty
+            const gate = frameGate(now, gateState)
+            if (!gate.render) {
+                // Off screen the loop sleeps until its next 1 FPS frame is due (see frameLoop)
+                if (!isVisible && !forceFullFrameRate && lastRenderTime > 0) {
+                    offScreenWait = Math.max(1, OFF_SCREEN_FPS_INTERVAL - (now - lastRenderTime))
+                }
+                return
+            }
             delta = gate.deltaTime
+            if (afterRest) {
+                afterRest = false
+                // The time parked isn't a frame interval: the FPS readout keeps what it measured
+                performanceTracker.skipInterval()
+                if (wokeForChange) {
+                    // A change ended the rest. Its first frame steps by one frame's time, as it
+                    // would have had the loop kept ticking: a spring starts from rest and a
+                    // press starts at age zero, instead of jumping ahead by the time parked.
+                    delta = Math.min(delta, WAKE_FRAME_SECONDS)
+                    lastPrepareNow = 0
+                }
+            }
+            wokeForChange = false
         }
         lastRenderTime = now
 
         if (enablePerformanceTracking) performance.mark('shader-cpu-start')
 
         if (!driversStepped) prepareFrame(delta)
+
+        // This frame's state for the steps of `frameSequence` (the outer frame's is put back below)
+        const outerStepped = frameDriversStepped
+        const outerForced = frameForced
+        const outerBuilt = frameBuilt
+        const outerRenderComp = frameRenderComp
+        const outerChangesFor = frameChangesFor
+        const outerRested = frameRested
+        let rested = false
+        frameRested = false
+        frameDriversStepped = driversStepped
         // Synthetic (export) frames, captures and profiles always draw every pass
-        const forced = overrideDeltaTime !== undefined || profiling
+        frameForced = overrideDeltaTime !== undefined || profiling
+        frameBuilt = null
+        frameRenderComp = null
 
-        let built: BuiltComposition | null = null
-        let renderComp: BuiltComposition | null = null
-
-        // Frame order: drivers/time → [ensure composition] → onBeforeRender →
-        // flush → render → markReady → onAfterRender.
-        //
         // The whole sequence is guarded: composition BUILD (WGSL resolve, pipeline creation,
         // RTT allocation) happens inside `ensureComposition`, and on a driver that can't
         // honour our shaders that throws every single frame. Unguarded it escapes the RAF
@@ -3023,128 +3408,26 @@ export function shaderRendererGPU() {
             scopeDevice.pushErrorScope('validation')
         }
         try {
-            withFrameScope(frameWrites, () => runFrameSequence({
-                updateDrivers: () => {
-                    if (!driversStepped) stepDrivers()
-                },
-                ensureComposition: () => {
-                    // Recompute the structural hash only when a structural change is pending.
-                    if (structuralDirty || desiredHash === null) {
-                        desiredHash = computeStructuralHash()
-                        structuralDirty = false
-                    }
-                    lastFrameEmpty = desiredHash === null
-                    if (desiredHash === null) return false // no root composed yet
-                    // A structure that failed to build draws nothing until it changes
-                    if (buildFailures.has(desiredHash)) return false
-                    let candidate: BuiltComposition
-                    try {
-                        candidate = pipelineCache.getOrBuild(desiredHash, () => buildComposition(desiredHash!))
-                    } catch (e) {
-                        // Only an author-written layer (a custom WGSL / agent component, stamped
-                        // with a `revision`) is contained here: a later edit can fix it. Anything
-                        // else keeps the old contract — a library shader that can't build, or a
-                        // renderer-wide verdict (limit-exceeded), stops the renderer so the host
-                        // shows its fallback.
-                        const authored = e instanceof LayerBuildError && !!nodes.get(e.nodeId)?.definition?.revision
-                        if (!authored) throw e
-                        const message = e.message
-                        // Remembered under this structure, so later frames skip it and
-                        // getCompositionError() reports it; a fixed body has a new hash
-                        buildFailures.set(desiredHash, message)
-                        while (buildFailures.size > 16) buildFailures.delete(buildFailures.keys().next().value!)
-                        authorError(`[gpu] a layer failed to build — it draws nothing until it changes:\n${message}`)
-                        return false
-                    }
-                    // Still compiling in the background: keep drawing the composition on
-                    // screen (nothing, on a first build) until it's ready
-                    if (!candidate.compiled) return !!boundComposition?.compiled
-                    built = candidate
-                    bindComposition(candidate)
-                    return !!boundComposition
-                },
-                beforeRender: () => runCallbacks(boundComposition!.ir.onBeforeRender),
-                flush: () => {
-                    writeSystemUniforms(boundComposition!.store)
-                    // The store reports what changed per member; its own writes aren't media writes
-                    uncounted(() => boundComposition!.store.flush())
-                },
-                render: () => {
-                    if (enablePerformanceTracking) performance.mark('shader-gpu-start')
-                    // The composition on screen keeps drawing while a new one compiles in the
-                    // background (ensureComposition leaves it bound), so a recompile never
-                    // flashes; once the new one has compiled it draws straight away.
-                    renderComp = built ?? boundComposition
-                    // A composition a custom WGSL body broke draws nothing (the last good frame
-                    // stays up) until the structure — a fixed body, a new revision — changes.
-                    if (renderComp?.broken) return false
-                    const comp = renderComp
-                    const scopeDevice = comp && comp.validationFrames > 0 && comp.ir.usesCustomWgsl ? root?.device : undefined
-                    if (scopeDevice) scopeDevice.pushErrorScope('validation')
-                    try {
-                        // afterCompute: re-flush field patches written during compute-node collection
-                        // (setExtraField) so they reach the GPU before this frame's passes encode —
-                        // see passManager.render's comment (one-frame _vf* domain mismatch otherwise).
-                        if (comp) {
-                            const drew = comp.passManager.render(
-                                context,
-                                frameParams,
-                                () => uncounted(() => boundComposition?.store.flush()),
-                                frameTimer,
-                                frameChanges(comp, forced),
-                            )
-                            if (drew) {
-                                frameStats.drawn++
-                                lastDrawnComposition = comp
-                            } else {
-                                frameStats.skipped++
-                            }
-                        }
-                    } finally {
-                        // Pop in `finally` so a throwing frame cannot leave the scope open.
-                        if (scopeDevice && comp) {
-                            comp.validationFrames--
-                            scopeDevice.popErrorScope().then((error) => {
-                                if (error && !comp.broken) markBroken(comp, error.message)
-                            }).catch(() => {
-                                /* device lost mid-frame — the loss handler owns recovery */
-                            })
-                        }
-                    }
-                    if (enablePerformanceTracking) {
-                        performance.mark('shader-gpu-end')
-                        try {
-                            performance.measure('shader-gpu-time', 'shader-gpu-start', 'shader-gpu-end')
-                            const gpuMeasure = performance.getEntriesByName('shader-gpu-time')[0]
-                            if (gpuMeasure) performanceTracker.recordGpuTime(gpuMeasure.duration)
-                            performance.clearMeasures('shader-gpu-time')
-                            performance.clearMarks('shader-gpu-start')
-                            performance.clearMarks('shader-gpu-end')
-                        } catch {
-                            /* ignore measurement errors */
-                        }
-                    }
-                },
-                markReady: () => {
-                    if (built) pipelineCache.markReady(desiredHash!)
-                    if (firstRenderPending && !hasEmittedReady) {
-                        hasEmittedReady = true
-                        firstRenderPending = false
-                        if (onReadyCallback) queueMicrotask(onReadyCallback)
-                    }
-                },
-                afterRender: () => runCallbacks((renderComp ?? boundComposition!).ir.onAfterRender),
-            }))
+            withFrameScope(frameWrites, runFrame)
             consecutiveRenderErrors = 0
         } catch (error) {
+            frameOutcome = FRAME_WORKED
+            restedFrames = 0
             noteRenderFailure(error)
             return
         } finally {
+            // The composition this frame drew: a result that settles after a structural edit
+            // marks it, never the one bound by then
+            const origin = frameRenderComp ?? boundComposition
+            rested = frameRested
+            frameRested = outerRested
+            frameDriversStepped = outerStepped
+            frameForced = outerForced
+            frameBuilt = outerBuilt
+            frameRenderComp = outerRenderComp
+            frameChangesFor = outerChangesFor
             // Popped in `finally` (innermost first) so a throwing frame can't leave them open
             if (scopeDevice) {
-                // The composition this frame drew: a result that settles after a structural edit
-                // marks it, never the one bound by then
-                const origin = renderComp ?? boundComposition
                 for (let i = 0; i < 2; i++) {
                     scopeDevice.popErrorScope().then((gpuError) => {
                         if (!gpuError || scopeSession !== drawSession) return
@@ -3171,34 +3454,18 @@ export function shaderRendererGPU() {
             }
         }
         performanceTracker.recordFrame(performance.now() - cpuStart)
+
+        if (rested) {
+            frameOutcome = FRAME_RESTED
+        } else {
+            frameOutcome = FRAME_WORKED
+            restedFrames = 0
+            // A frame drawn outside the loop (a resize, a capture) had work: the loop's next may too
+            if (frameLoop.parked) frameLoop.wake()
+        }
     }
 
     const renderFrame = (frameTime?: number): void => renderFrameInternal(undefined, frameTime)
-
-    /**
-     * What changed since the last frame, read by passManager.render once compute has run: the
-     * uniform members the store saw change, and whether anything wrote to the queue outside the
-     * uniform flush (this frame's render callbacks, or anything on the device between frames).
-     */
-    /** Whether anything wrote to the GPU queue since the last call (outside flush and dispatch). */
-    const takeQueueWrites = (): boolean => {
-        const asyncWrites = root ? asyncWriteCount(root.device) : 0
-        const written = frameWrites.writes > 0 || asyncWrites !== seenAsyncWrites
-        frameWrites.writes = 0
-        seenAsyncWrites = asyncWrites
-        return written
-    }
-
-    const frameChanges = (comp: BuiltComposition, forced: boolean): FrameChangeSource => ({
-        // Async uploads and writes made before the render step (onBeforeRender)
-        writesBefore: takeQueueWrites,
-        read: (): FrameChanges => {
-            const mediaWritten = takeQueueWrites() // during compute collection
-            const force = forced || forceNextFrame || comp !== lastDrawnComposition
-            forceNextFrame = false
-            return {force, members: comp.store.takeChangedMembers(), mediaWritten}
-        },
-    })
 
     /** The awaited draw in progress (or queued last): the next one starts after it. */
     let drawQueue: Promise<unknown> = Promise.resolve()
@@ -3482,6 +3749,9 @@ export function shaderRendererGPU() {
         // visibility observers, which keep firing long after we've given up.
         if (failureReason || frameLocked || frameLoop.running || !shouldAnimate) return
         performanceTracker.setRendering(true)
+        restedFrames = 0
+        afterRest = false
+        wokeForChange = false
         frameLoop.start()
     }
 
@@ -3902,6 +4172,10 @@ export function shaderRendererGPU() {
             root = rootCtx.root
             // Notice texture/buffer writes made straight to the queue (see queueWrites.ts)
             trackQueueWrites(root.device)
+            // One made between frames (an image or a font that finished loading) may change the
+            // picture: a loop that has parked to rest draws again
+            stopHearingWrites?.()
+            stopHearingWrites = onAsyncWrite(root.device, wakeLoop)
             forceNextFrame = true
             lastDrawnComposition = null
 
@@ -4050,6 +4324,8 @@ export function shaderRendererGPU() {
         }
 
         stopAnimation()
+        stopHearingWrites?.()
+        stopHearingWrites = null
         detachUncapturedErrorHandler()
         unsubscribeNaturalSize?.()
         unsubscribeNaturalSize = null
@@ -4096,6 +4372,8 @@ export function shaderRendererGPU() {
         }
 
         nodes.clear()
+        frameListsStale = true
+        layoutGroupsCached = null
         rootId = null
         parentToChildren.clear()
         pendingRegistrationQueue = []
@@ -4227,6 +4505,8 @@ export function shaderRendererGPU() {
         setForceFullFrameRate: (enabled: boolean): boolean => {
             const previous = forceFullFrameRate
             forceFullFrameRate = enabled
+            // Every frame from now on: a loop parked to rest, or between off-screen frames, ticks again
+            if (enabled && frameLoop.parked) frameLoop.wake()
             return previous
         },
 

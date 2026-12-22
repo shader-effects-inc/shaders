@@ -417,9 +417,12 @@ describe('composer (h) RTT reuse: no layer evaluated twice', () => {
         expect(ir.rttPasses.length).toBe(1)
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
         expect(finalWgsl).toMatch(/bboxClipMask/)
-        // The generators ran once, in the RTT pass; outside the box the final pass reads them back.
+        // The generators ran once, in the RTT pass; outside the box the final pass reads them back:
+        // one read of the texture, which the filter inside the box works from too.
         expect(finalWgsl).not.toMatch(/genBody/)
-        expect(finalWgsl).toMatch(/unpremultiplyAlpha\(textureSample\(rtt_0/)
+        const main = finalWgsl.slice(finalWgsl.lastIndexOf('@fragment'))
+        expect(main).toMatch(/let (tap_s\d+) = textureSample\(rtt_0, linearClamp, uv\);[\s\S]*unpremultiplyAlpha\(\1\)/)
+        expect(main.match(/textureSample\(rtt_0/g)).toHaveLength(1)
     })
 
     it('keeps a single raw layer inline beneath a boxed filter (its colour under transparency survives)', () => {
@@ -444,5 +447,59 @@ describe('composer (h) RTT reuse: no layer evaluated twice', () => {
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
         expect(finalWgsl).toMatch(/bboxClipMask/)
         expect(finalWgsl).not.toMatch(/genBody/)
+    })
+})
+
+describe('composer (i) a colour filter mixed back over its input evaluates the layers beneath once', () => {
+    // Pointwise: reads its child inline, no render to texture
+    const Tint: GpuShaderDefinition = {
+        name: 'Tint',
+        requiresChild: true,
+        props: {amount: {default: 0.5}} as never,
+        fragment: ({uniforms, childNode}: GpuFragmentParams): Expr => call(filterBody, 'filterBody', [childNode ?? vec4(0, 0, 0, 0), uniforms.amount]),
+    }
+    const finalBody = (metadata: Partial<NodeMetadata>, def = Tint): string => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'g1', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'g2', def: Generator, parentId: 'root', metadata: {renderOrder: 1, blendMode: 'multiply'}},
+            {id: 't1', def, parentId: 'root', metadata: {renderOrder: 2, ...metadata}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(() => tgpu.resolve([ir.finalPass.entry], {names: 'strict'})).not.toThrow()
+        return ir.finalPass.body
+    }
+    const generatorCalls = (body: string): number => body.match(/genBody\(/g)!.length
+
+    it('at partial opacity: the filter and the mix share one local', () => {
+        const body = finalBody({opacity: 0.5})
+        expect(body).toMatch(/let (beneath_\d+) = blend_multiply\(/)
+        expect(body).toMatch(/mix\(beneath_\d+, filterBody\(beneath_\d+, uni\.\$\.uniforms\.n_t1\.amount\), uni\.\$\.uniforms\.n_t1\._opacity\)/)
+        expect(generatorCalls(body)).toBe(2)
+    })
+
+    it('under a blend mode: the filter and the blend share one local', () => {
+        const body = finalBody({blendMode: 'screen'})
+        expect(body).toMatch(/blend_screen\(beneath_\d+, filterBody\(beneath_\d+, /)
+        expect(generatorCalls(body)).toBe(2)
+    })
+
+    it('at full opacity the filter alone reads them: nothing to share, nothing hoisted', () => {
+        const body = finalBody({})
+        expect(body).not.toMatch(/beneath_/)
+        expect(generatorCalls(body)).toBe(2)
+    })
+
+    it('leaves a filter that renders its input to a texture reading the base back from there', () => {
+        const {registry} = buildRegistry([
+            {id: 'root', def: RootContainer, parentId: null},
+            {id: 'g1', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+            {id: 'g2', def: Generator, parentId: 'root', metadata: {renderOrder: 1, blendMode: 'multiply'}},
+            {id: 'f1', def: Filter, parentId: 'root', metadata: {renderOrder: 2, opacity: 0.5}},
+        ])
+        const ir = composeNodeTree(registry)
+        expect(ir.finalPass.body).not.toMatch(/genBody\(|beneath_/)
+        // One read of the texture feeds both the filter and the base it is mixed back over
+        expect(ir.finalPass.body).toMatch(/let (tap_s\d+) = textureSample\(tex\.\$\.rtt_0, samp\.\$\.linearClamp, uv\);\s+var composed_\d+ = mix\(unpremultiplyAlpha\(\1\), filterBody\(\1, /)
     })
 })

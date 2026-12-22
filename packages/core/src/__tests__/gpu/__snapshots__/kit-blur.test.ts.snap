@@ -1,303 +1,482 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — horizontal + vertical kernels > fixed-horizontal 1`] = `
-"@group(0) @binding(0) var input: texture_2d<f32>;
+exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — area average, halve, one axis of the Gaussian, upsample > fixed-area 1`] = `
+"@group(0) @binding(0) var src: texture_2d<f32>;
 
-@group(0) @binding(1) var intermediate: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(1) var samp: sampler;
 
-@group(0) @binding(2) var<storage, read> weights: array<f32, 49>;
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 
 struct item {
-  activeHalf: i32,
-  inputWidth: f32,
-  inputHeight: f32,
-  stride: f32,
+  src: vec4f,
+  dst: vec4f,
+  scale: vec4f,
 }
 
 @group(0) @binding(3) var<uniform> params: item;
 
-fn gaussianBlurH(cx: u32, cy: u32) {
+fn blurAreaTap(lo: f32, hi: f32, j: i32) -> vec2f {
+  let k = (floor(lo) + (f32(j) * 2f));
+  let a = max((min(hi, (k + 1f)) - max(lo, k)), 0f);
+  let b = max((min(hi, (k + 2f)) - max(lo, (k + 1f))), 0f);
+  let w = (a + b);
+  return vec2f(((k + 0.5f) + (b / max(w, 1e-6f))), w);
+}
+
+fn gaussianBlurArea(cx: u32, cy: u32) {
   let p = (&params);
-  let inputCx = ((((f32(cx) + 0.5f) * (*p).inputWidth) / 1024f) - 0.5f);
-  let inputCy = ((((f32(cy) + 0.5f) * (*p).inputHeight) / 640f) - 0.5f);
-  let inputWm1 = i32(((*p).inputWidth - 1f));
-  let inputHm1 = i32(((*p).inputHeight - 1f));
-  let inputCxI = i32(round(inputCx));
-  let inputCyI = clamp(i32(round(inputCy)), 0i, inputHm1);
-  let ah = (*p).activeHalf;
-  let count = ((ah * 2i) + 1i);
-  let stride = (*p).stride;
-  var sum = vec4f();
-  if ((stride <= 1f)) {
-    for (var i = 0; (i < count); i++) {
-      let off = (i - ah);
-      let sampleX = clamp((inputCxI + off), 0i, inputWm1);
-      let texel = textureLoad(input, vec2u(u32(sampleX), u32(inputCyI)), 0);
-      sum = (sum + (texel * weights[(off + 24i)]));
-    }
-  }
-  else {
-    let centerX = f32(inputCxI);
-    let width = min(stride, 8f);
-    let halfSpan = (width * 0.5f);
-    let invWidth = (1f / width);
-    let texels = (i32(ceil(width)) + 1i);
-    for (var i = 0; (i < count); i++) {
-      let off = (i - ah);
-      let x = (centerX + (f32(off) * stride));
-      let lo = (x - halfSpan);
-      let hi = (x + halfSpan);
-      let first = i32(floor((lo + 0.5f)));
-      var run = vec4f();
-      for (var j = 0; (j < texels); j++) {
-        let k = (first + j);
-        let kf = f32(k);
-        let cover = max((min(hi, (kf + 0.5f)) - max(lo, (kf - 0.5f))), 0f);
-        let sx = clamp(k, 0i, inputWm1);
-        run = (run + (textureLoad(input, vec2u(u32(sx), u32(inputCyI)), 0) * cover));
+  if (((f32(cx) < (*p).dst.x) && (f32(cy) < (*p).dst.y))) {
+    let x0 = ((((f32(cx) - (*p).dst.z) + 0.5f) * (*p).scale.x) - ((*p).scale.z * 0.5f));
+    let y0 = ((((f32(cy) - (*p).dst.z) + 0.5f) * (*p).scale.y) - ((*p).scale.w * 0.5f));
+    let x1 = (x0 + (*p).scale.z);
+    let y1 = (y0 + (*p).scale.w);
+    let nx = i32(ceil(((ceil(x1) - floor(x0)) * 0.5f)));
+    let ny = i32(ceil(((ceil(y1) - floor(y0)) * 0.5f)));
+    var sum = vec4f();
+    for (var jy = 0; (jy < ny); jy++) {
+      let ty = blurAreaTap(y0, y1, jy);
+      for (var jx = 0; (jx < nx); jx++) {
+        let tx = blurAreaTap(x0, x1, jx);
+        let uv = vec2f(((tx.x + (*p).src.z) / (*p).src.x), ((ty.x + (*p).src.z) / (*p).src.y));
+        sum = (sum + (textureSampleLevel(src, samp, uv, 0f) * (tx.y * ty.y)));
       }
-      sum = (sum + (run * (weights[(off + 24i)] * invWidth)));
     }
+    textureStore(dst, vec2u(cx, cy), (sum * (1f / ((*p).scale.z * (*p).scale.w))));
   }
-  textureStore(intermediate, vec2u(cx, cy), sum);
 }"
 `;
 
-exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — horizontal + vertical kernels > fixed-vertical 1`] = `
-"@group(0) @binding(0) var src: texture_storage_2d<rgba16float, read>;
+exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — area average, halve, one axis of the Gaussian, upsample > fixed-gauss 1`] = `
+"@group(0) @binding(0) var src: texture_2d<f32>;
 
-@group(0) @binding(1) var output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(1) var samp: sampler;
 
-@group(0) @binding(2) var<storage, read> weights: array<f32, 49>;
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
 
 struct item {
-  activeHalf: i32,
-  stride: f32,
+  src: vec4f,
+  dst: vec4f,
+  step: vec2f,
+  centre: f32,
+  pairs: i32,
 }
 
 @group(0) @binding(3) var<uniform> params: item;
 
-fn gaussianBlurV(cx: u32, cy: u32) {
-  let av = params.activeHalf;
-  let stride = params.stride;
-  let count = ((av * 2i) + 1i);
-  let cyi = i32(cy);
+@group(0) @binding(4) var<uniform> taps: array<vec4f, 32>;
+
+fn gaussianBlurAxis(cx: u32, cy: u32) {
+  let p = (&params);
+  if (((f32(cx) < (*p).dst.x) && (f32(cy) < (*p).dst.y))) {
+    let uv = vec2f(((((f32(cx) - (*p).dst.z) + 0.5f) + (*p).src.z) / (*p).src.x), ((((f32(cy) - (*p).dst.z) + 0.5f) + (*p).src.z) / (*p).src.y));
+    var sum = (textureSampleLevel(src, samp, uv, 0f) * (*p).centre);
+    for (var i = 0; (i < (*p).pairs); i++) {
+      let tap = (&taps[i]);
+      let off = ((*p).step * (*tap).x);
+      let a = textureSampleLevel(src, samp, (uv + off), 0f);
+      let b = textureSampleLevel(src, samp, (uv - off), 0f);
+      sum = (sum + ((a + b) * (*tap).y));
+    }
+    textureStore(dst, vec2u(cx, cy), sum);
+  }
+}"
+`;
+
+exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — area average, halve, one axis of the Gaussian, upsample > fixed-halve 1`] = `
+"@group(0) @binding(0) var src: texture_2d<f32>;
+
+@group(0) @binding(1) var samp: sampler;
+
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
+
+struct item {
+  src: vec4f,
+  dst: vec4f,
+  scale: vec4f,
+}
+
+@group(0) @binding(3) var<uniform> params: item;
+
+fn gaussianBlurHalve(cx: u32, cy: u32) {
+  let p = (&params);
+  if (((f32(cx) < (*p).dst.x) && (f32(cy) < (*p).dst.y))) {
+    let u = ((((f32(cx) - (*p).dst.z) * 2f) + 1f) + (*p).src.z);
+    let v = ((((f32(cy) - (*p).dst.z) * 2f) + 1f) + (*p).src.z);
+    let u0 = ((u - 0.75f) / (*p).src.x);
+    let u1 = ((u + 0.75f) / (*p).src.x);
+    let v0 = ((v - 0.75f) / (*p).src.y);
+    let v1 = ((v + 0.75f) / (*p).src.y);
+    let a = textureSampleLevel(src, samp, vec2f(u0, v0), 0f);
+    let b = textureSampleLevel(src, samp, vec2f(u1, v0), 0f);
+    let c = textureSampleLevel(src, samp, vec2f(u0, v1), 0f);
+    let e = textureSampleLevel(src, samp, vec2f(u1, v1), 0f);
+    textureStore(dst, vec2u(cx, cy), ((((a + b) + c) + e) * 0.25f));
+  }
+}"
+`;
+
+exports[`WGSL resolve snapshots (GPU-free) > fixed Gaussian — area average, halve, one axis of the Gaussian, upsample > fixed-upsample 1`] = `
+"@group(0) @binding(0) var src: texture_2d<f32>;
+
+@group(0) @binding(1) var samp: sampler;
+
+@group(0) @binding(2) var dst: texture_storage_2d<rgba16float, write>;
+
+struct item {
+  src: vec4f,
+  dst: vec4f,
+  scale: vec4f,
+}
+
+@group(0) @binding(3) var<uniform> params: item;
+
+fn gaussianBlurUpsample(cx: u32, cy: u32) {
+  let p = (&params);
+  if (((f32(cx) < (*p).dst.x) && (f32(cy) < (*p).dst.y))) {
+    let px = ((((f32(cx) - (*p).dst.z) + 0.5f) * (*p).scale.x) - 0.5f);
+    let py = ((((f32(cy) - (*p).dst.z) + 0.5f) * (*p).scale.y) - 0.5f);
+    let bx = floor(px);
+    let by = floor(py);
+    let fx = (px - bx);
+    let fy = (py - by);
+    let ix = (1f - fx);
+    let iy = (1f - fy);
+    let wx0 = (((ix * ix) * ix) / 6f);
+    let wx1 = ((((((3f * fx) * fx) * fx) - ((6f * fx) * fx)) + 4f) / 6f);
+    let wx3 = (((fx * fx) * fx) / 6f);
+    let wx2 = (((1f - wx0) - wx1) - wx3);
+    let wy0 = (((iy * iy) * iy) / 6f);
+    let wy1 = ((((((3f * fy) * fy) * fy) - ((6f * fy) * fy)) + 4f) / 6f);
+    let wy3 = (((fy * fy) * fy) / 6f);
+    let wy2 = (((1f - wy0) - wy1) - wy3);
+    let gx0 = (wx0 + wx1);
+    let gx1 = (wx2 + wx3);
+    let gy0 = (wy0 + wy1);
+    let gy1 = (wy2 + wy3);
+    let u0 = ((((bx - 0.5f) + (wx1 / gx0)) + (*p).src.z) / (*p).src.x);
+    let u1 = ((((bx + 1.5f) + (wx3 / gx1)) + (*p).src.z) / (*p).src.x);
+    let v0 = ((((by - 0.5f) + (wy1 / gy0)) + (*p).src.z) / (*p).src.y);
+    let v1 = ((((by + 1.5f) + (wy3 / gy1)) + (*p).src.z) / (*p).src.y);
+    let a = (textureSampleLevel(src, samp, vec2f(u0, v0), 0f) * (gx0 * gy0));
+    let b = (textureSampleLevel(src, samp, vec2f(u1, v0), 0f) * (gx1 * gy0));
+    let c = (textureSampleLevel(src, samp, vec2f(u0, v1), 0f) * (gx0 * gy1));
+    let e = (textureSampleLevel(src, samp, vec2f(u1, v1), 0f) * (gx1 * gy1));
+    textureStore(dst, vec2u(cx, cy), (((a + b) + c) + e));
+  }
+}"
+`;
+
+exports[`WGSL resolve snapshots (GPU-free) > per-pixel Gaussian (chromatic) — three gathers, red/blue radii spread by dispersion > variable-chromatic 1`] = `
+"@group(0) @binding(0) var blurMap: texture_storage_2d<rgba32float, read>;
+
+@group(0) @binding(1) var src: texture_2d<f32>;
+
+@group(0) @binding(2) var level0: texture_2d<f32>;
+
+@group(0) @binding(3) var level1: texture_2d<f32>;
+
+@group(0) @binding(4) var level2: texture_2d<f32>;
+
+@group(0) @binding(5) var level3: texture_2d<f32>;
+
+@group(0) @binding(6) var level4: texture_2d<f32>;
+
+@group(0) @binding(7) var level5: texture_2d<f32>;
+
+@group(0) @binding(8) var level6: texture_2d<f32>;
+
+@group(0) @binding(9) var samp: sampler;
+
+@group(0) @binding(10) var output: texture_storage_2d<rgba16float, write>;
+
+@group(0) @binding(11) var<uniform> rects: array<vec4f, 7>;
+
+struct item {
+  scale: vec2f,
+  spread: f32,
+  base: f32,
+  maxLevel: f32,
+  dispersion: f32,
+  jitter: f32,
+  tap: f32,
+  texel: vec2f,
+}
+
+@group(0) @binding(12) var<uniform> params: item;
+
+fn variableBlurCentre(cx: u32, cy: u32, radius: f32) -> vec2f {
+  let p = (&params);
+  let nx = (fract((52.9829189f * fract(((f32(cx) * 0.06711056f) + (f32(cy) * 0.00583715f))))) - 0.5f);
+  let ny = (fract((52.9829189f * fract(((f32(cx) * 0.00583715f) + (f32(cy) * 0.06711056f))))) - 0.5f);
+  let reach = ((radius * (*p).jitter) * (*p).tap);
+  return vec2f(((f32(cx) + 0.5f) + ((nx * reach) / (*p).scale.x)), ((f32(cy) + 0.5f) + ((ny * reach) / (*p).scale.y)));
+}
+
+fn variableBlurLevel(level: texture_2d<f32>, rect: vec4f, f: vec2f, variance: vec2f) -> vec4f {
+  let ix = floor(f.x);
+  let iy = floor(f.y);
+  let nx = i32(clamp(ceil((3f * sqrt(variance.x))), 1f, 16f));
+  let ny = i32(clamp(ceil((3f * sqrt(variance.y))), 1f, 16f));
+  let kx = (0.5f / variance.x);
+  let ky = (0.5f / variance.y);
+  let x0 = ((1f - f32(nx)) - (f.x - ix));
+  let y0 = ((1f - f32(ny)) - (f.y - iy));
+  let wx0 = exp(((-(kx) * x0) * x0));
+  let wy0 = exp(((-(ky) * y0) * y0));
+  let rx0 = exp((-(kx) * ((2f * x0) + 1f)));
+  let ry0 = exp((-(ky) * ((2f * y0) + 1f)));
+  let qx = exp((-2f * kx));
+  let qy = exp((-2f * ky));
+  let left = ((((ix + 1f) - f32(nx)) + 0.5f) + rect.z);
+  let top = ((((iy + 1f) - f32(ny)) + 0.5f) + rect.z);
   var sum = vec4f();
-  if ((stride <= 1f)) {
-    for (var i = 0; (i < count); i++) {
-      let off = (i - av);
-      let sampleY = clamp((cyi + off), 0i, 639i);
-      let texel = textureLoad(src, vec2u(cx, u32(sampleY)));
-      sum = (sum + (texel * weights[(off + 24i)]));
+  var total = 0f;
+  var wy = wy0;
+  var ry = ry0;
+  for (var jy = 0; (jy < ny); jy++) {
+    let wya = wy;
+    let wyb = (wya * ry);
+    ry = (ry * qy);
+    wy = (wyb * ry);
+    ry = (ry * qy);
+    let rowWeight = (wya + wyb);
+    let v = (((top + (f32(jy) * 2f)) + (wyb / max(rowWeight, 1e-30f))) / rect.y);
+    var wx = wx0;
+    var rx = rx0;
+    for (var jx = 0; (jx < nx); jx++) {
+      let wxa = wx;
+      let wxb = (wxa * rx);
+      rx = (rx * qx);
+      wx = (wxb * rx);
+      rx = (rx * qx);
+      let columnWeight = (wxa + wxb);
+      let u = (((left + (f32(jx) * 2f)) + (wxb / max(columnWeight, 1e-30f))) / rect.x);
+      let w = (columnWeight * rowWeight);
+      sum = (sum + (textureSampleLevel(level, samp, vec2f(u, v), 0f) * w));
+      total = (total + w);
     }
   }
+  return (sum * (1f / max(total, 1e-30f)));
+}
+
+fn variableBlurGather(at: vec2f, radius: f32) -> vec4f {
+  let p = (&params);
+  let variance = ((radius * radius) * (*p).spread);
+  let askX = (variance / ((*p).scale.x * (*p).scale.x));
+  let askY = (variance / ((*p).scale.y * (*p).scale.y));
+  let restX = max((askX - (*p).base), 0f);
+  let restY = max((askY - (*p).base), 0f);
+  let fit = ((min(restX, restY) + 0.25f) / 0.61f);
+  let level = clamp(floor((0.5f * log2(fit))), 0f, (*p).maxLevel);
+  let size = exp2(level);
+  let left = vec2f(max((((restX + 0.25f) / (size * size)) - 0.25f), 0.09f), max((((restY + 0.25f) / (size * size)) - 0.25f), 0.09f));
+  let index = i32(level);
+  let rect = (&rects[index]);
+  let f = vec2f(((at.x / size) - 0.5f), ((at.y / size) - 0.5f));
+  var color = vec4f();
+  if ((index == 0i)) {
+    color = variableBlurLevel(level0, (*rect), f, left);
+  }
   else {
-    let centerY = f32(cyi);
-    let width = min(stride, 8f);
-    let halfSpan = (width * 0.5f);
-    let invWidth = (1f / width);
-    let texels = (i32(ceil(width)) + 1i);
-    for (var i = 0; (i < count); i++) {
-      let off = (i - av);
-      let y = (centerY + (f32(off) * stride));
-      let lo = (y - halfSpan);
-      let hi = (y + halfSpan);
-      let first = i32(floor((lo + 0.5f)));
-      var run = vec4f();
-      for (var j = 0; (j < texels); j++) {
-        let k = (first + j);
-        let kf = f32(k);
-        let cover = max((min(hi, (kf + 0.5f)) - max(lo, (kf - 0.5f))), 0f);
-        let sy = clamp(k, 0i, 639i);
-        run = (run + (textureLoad(src, vec2u(cx, u32(sy))) * cover));
+    if ((index == 1i)) {
+      color = variableBlurLevel(level1, (*rect), f, left);
+    }
+    else {
+      if ((index == 2i)) {
+        color = variableBlurLevel(level2, (*rect), f, left);
       }
-      sum = (sum + (run * (weights[(off + 24i)] * invWidth)));
+      else {
+        if ((index == 3i)) {
+          color = variableBlurLevel(level3, (*rect), f, left);
+        }
+        else {
+          if ((index == 4i)) {
+            color = variableBlurLevel(level4, (*rect), f, left);
+          }
+          else {
+            if ((index == 5i)) {
+              color = variableBlurLevel(level5, (*rect), f, left);
+            }
+            else {
+              color = variableBlurLevel(level6, (*rect), f, left);
+            }
+          }
+        }
+      }
     }
   }
-  textureStore(output, vec2u(cx, cy), sum);
-}"
-`;
-
-exports[`WGSL resolve snapshots (GPU-free) > variable Gaussian (chromatic) — three loads per tap, red/blue radii spread by dispersion > variable-horizontal-chromatic 1`] = `
-"@group(0) @binding(0) var blurMap: texture_storage_2d<rgba32float, read>;
-
-@group(0) @binding(1) var input: texture_2d<f32>;
-
-@group(0) @binding(2) var intermediate: texture_storage_2d<rgba16float, write>;
-
-@group(0) @binding(3) var<storage, read> weights: array<f32, 49>;
-
-struct item {
-  inputWidth: f32,
-  inputHeight: f32,
-  jitter: f32,
-  dispersion: f32,
+  let own = max(askX, askY);
+  if ((own < (*p).base)) {
+    let sharp = textureSampleLevel(src, samp, vec2f((at.x * (*p).texel.x), (at.y * (*p).texel.y)), 0f);
+    let share = (own / (*p).base);
+    color = ((sharp * (1f - share)) + (color * share));
+  }
+  return color;
 }
 
-@group(0) @binding(4) var<uniform> params: item;
-
-fn variableBlurHChromatic(cx: u32, cy: u32) {
+fn variableBlurChromatic(cx: u32, cy: u32) {
   let p = (&params);
-  let blurRadius = textureLoad(blurMap, vec2u(cx, cy)).r;
-  let inputCx = ((((f32(cx) + 0.5f) * (*p).inputWidth) / 1024f) - 0.5f);
-  let inputCy = ((((f32(cy) + 0.5f) * (*p).inputHeight) / 640f) - 0.5f);
-  let inputWm1 = i32(((*p).inputWidth - 1f));
-  let inputHm1 = i32(((*p).inputHeight - 1f));
-  let inputCyI = clamp(i32(round(inputCy)), 0i, inputHm1);
-  if ((blurRadius < 0.5f)) {
-    let cxClamp = clamp(i32(round(inputCx)), 0i, inputWm1);
-    let texel = textureLoad(input, vec2u(u32(cxClamp), u32(inputCyI)), 0);
-    textureStore(intermediate, vec2u(cx, cy), texel);
-  }
-  else {
-    let jitterH = ((fract((52.9829189f * fract(((f32(cx) * 0.06711056f) + (f32(cy) * 0.00583715f))))) - 0.5f) * (*p).jitter);
-    let radiusR = (blurRadius * (1f + (*p).dispersion));
-    let radiusB = (blurRadius * (1f - (*p).dispersion));
-    var sum = vec4f();
-    for (var i = -24; (i <= 24i); i++) {
-      let t = ((f32(i) + jitterH) * 0.041666666666666664f);
-      let xG = clamp(i32(round((inputCx + (t * blurRadius)))), 0i, inputWm1);
-      let xR = clamp(i32(round((inputCx + (t * radiusR)))), 0i, inputWm1);
-      let xB = clamp(i32(round((inputCx + (t * radiusB)))), 0i, inputWm1);
-      let texG = textureLoad(input, vec2u(u32(xG), u32(inputCyI)), 0);
-      let texR = textureLoad(input, vec2u(u32(xR), u32(inputCyI)), 0);
-      let texB = textureLoad(input, vec2u(u32(xB), u32(inputCyI)), 0);
-      let texel = vec4f(texR.x, texG.y, texB.z, max(max(texR.w, texG.w), texB.w));
-      sum = (sum + (texel * weights[(i + 24i)]));
-    }
-    textureStore(intermediate, vec2u(cx, cy), sum);
-  }
+  let radius = textureLoad(blurMap, vec2u(cx, cy)).x;
+  let at = variableBlurCentre(cx, cy, radius);
+  let green = variableBlurGather(at, radius);
+  let red = variableBlurGather(at, (radius * (1f + (*p).dispersion)));
+  let blue = variableBlurGather(at, (radius * (1f - (*p).dispersion)));
+  let alpha = max(max(red.w, green.w), blue.w);
+  textureStore(output, vec2u(cx, cy), vec4f(red.x, green.y, blue.z, alpha));
 }"
 `;
 
-exports[`WGSL resolve snapshots (GPU-free) > variable Gaussian (chromatic) — three loads per tap, red/blue radii spread by dispersion > variable-vertical-chromatic 1`] = `
+exports[`WGSL resolve snapshots (GPU-free) > per-pixel Gaussian — the radius map picks a level per pixel, one gather reads it > variable 1`] = `
 "@group(0) @binding(0) var blurMap: texture_storage_2d<rgba32float, read>;
 
-@group(0) @binding(1) var src: texture_storage_2d<rgba16float, read>;
+@group(0) @binding(1) var src: texture_2d<f32>;
 
-@group(0) @binding(2) var output: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var level0: texture_2d<f32>;
 
-@group(0) @binding(3) var<storage, read> weights: array<f32, 49>;
+@group(0) @binding(3) var level1: texture_2d<f32>;
 
-struct item {
-  scaleY: f32,
-  jitter: f32,
-  dispersion: f32,
-}
+@group(0) @binding(4) var level2: texture_2d<f32>;
 
-@group(0) @binding(4) var<uniform> params: item;
+@group(0) @binding(5) var level3: texture_2d<f32>;
 
-fn variableBlurVChromatic(cx: u32, cy: u32) {
-  let blurRadius = textureLoad(blurMap, vec2u(cx, cy)).r;
-  if ((blurRadius < 0.5f)) {
-    let texel = textureLoad(src, vec2u(cx, cy));
-    textureStore(output, vec2u(cx, cy), texel);
-  }
-  else {
-    let yi = i32(cy);
-    let p = (&params);
-    let radiusComputeY = (blurRadius / (*p).scaleY);
-    let radiusR = (radiusComputeY * (1f + (*p).dispersion));
-    let radiusB = (radiusComputeY * (1f - (*p).dispersion));
-    let jitterV = ((fract((52.9829189f * fract(((f32(cx) * 0.00583715f) + (f32(cy) * 0.06711056f))))) - 0.5f) * (*p).jitter);
-    var sum = vec4f();
-    for (var i = -24; (i <= 24i); i++) {
-      let t = ((f32(i) + jitterV) * 0.041666666666666664f);
-      let yG = clamp((yi + i32(round((t * radiusComputeY)))), 0i, 639i);
-      let yR = clamp((yi + i32(round((t * radiusR)))), 0i, 639i);
-      let yB = clamp((yi + i32(round((t * radiusB)))), 0i, 639i);
-      let texG = textureLoad(src, vec2u(cx, u32(yG)));
-      let texR = textureLoad(src, vec2u(cx, u32(yR)));
-      let texB = textureLoad(src, vec2u(cx, u32(yB)));
-      let texel = vec4f(texR.x, texG.y, texB.z, max(max(texR.w, texG.w), texB.w));
-      sum = (sum + (texel * weights[(i + 24i)]));
-    }
-    textureStore(output, vec2u(cx, cy), sum);
-  }
-}"
-`;
+@group(0) @binding(6) var level4: texture_2d<f32>;
 
-exports[`WGSL resolve snapshots (GPU-free) > variable Gaussian — horizontal + vertical kernels (runtime jitter uniform, one load per tap) > variable-horizontal 1`] = `
-"@group(0) @binding(0) var blurMap: texture_storage_2d<rgba32float, read>;
+@group(0) @binding(7) var level5: texture_2d<f32>;
 
-@group(0) @binding(1) var input: texture_2d<f32>;
+@group(0) @binding(8) var level6: texture_2d<f32>;
 
-@group(0) @binding(2) var intermediate: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(9) var samp: sampler;
 
-@group(0) @binding(3) var<storage, read> weights: array<f32, 49>;
+@group(0) @binding(10) var output: texture_storage_2d<rgba16float, write>;
+
+@group(0) @binding(11) var<uniform> rects: array<vec4f, 7>;
 
 struct item {
-  inputWidth: f32,
-  inputHeight: f32,
-  jitter: f32,
+  scale: vec2f,
+  spread: f32,
+  base: f32,
+  maxLevel: f32,
   dispersion: f32,
+  jitter: f32,
+  tap: f32,
+  texel: vec2f,
 }
 
-@group(0) @binding(4) var<uniform> params: item;
+@group(0) @binding(12) var<uniform> params: item;
 
-fn variableBlurH(cx: u32, cy: u32) {
+fn variableBlurCentre(cx: u32, cy: u32, radius: f32) -> vec2f {
   let p = (&params);
-  let blurRadius = textureLoad(blurMap, vec2u(cx, cy)).r;
-  let inputCx = ((((f32(cx) + 0.5f) * (*p).inputWidth) / 1024f) - 0.5f);
-  let inputCy = ((((f32(cy) + 0.5f) * (*p).inputHeight) / 640f) - 0.5f);
-  let inputWm1 = i32(((*p).inputWidth - 1f));
-  let inputHm1 = i32(((*p).inputHeight - 1f));
-  let inputCyI = clamp(i32(round(inputCy)), 0i, inputHm1);
-  if ((blurRadius < 0.5f)) {
-    let cxClamp = clamp(i32(round(inputCx)), 0i, inputWm1);
-    let texel = textureLoad(input, vec2u(u32(cxClamp), u32(inputCyI)), 0);
-    textureStore(intermediate, vec2u(cx, cy), texel);
-  }
-  else {
-    let jitterH = ((fract((52.9829189f * fract(((f32(cx) * 0.06711056f) + (f32(cy) * 0.00583715f))))) - 0.5f) * (*p).jitter);
-    var sum = vec4f();
-    for (var i = -24; (i <= 24i); i++) {
-      let offset = (((f32(i) + jitterH) * 0.041666666666666664f) * blurRadius);
-      let sampleX = clamp(i32(round((inputCx + offset))), 0i, inputWm1);
-      let texel = textureLoad(input, vec2u(u32(sampleX), u32(inputCyI)), 0);
-      sum = (sum + (texel * weights[(i + 24i)]));
-    }
-    textureStore(intermediate, vec2u(cx, cy), sum);
-  }
-}"
-`;
-
-exports[`WGSL resolve snapshots (GPU-free) > variable Gaussian — horizontal + vertical kernels (runtime jitter uniform, one load per tap) > variable-vertical 1`] = `
-"@group(0) @binding(0) var blurMap: texture_storage_2d<rgba32float, read>;
-
-@group(0) @binding(1) var src: texture_storage_2d<rgba16float, read>;
-
-@group(0) @binding(2) var output: texture_storage_2d<rgba16float, write>;
-
-@group(0) @binding(3) var<storage, read> weights: array<f32, 49>;
-
-struct item {
-  scaleY: f32,
-  jitter: f32,
-  dispersion: f32,
+  let nx = (fract((52.9829189f * fract(((f32(cx) * 0.06711056f) + (f32(cy) * 0.00583715f))))) - 0.5f);
+  let ny = (fract((52.9829189f * fract(((f32(cx) * 0.00583715f) + (f32(cy) * 0.06711056f))))) - 0.5f);
+  let reach = ((radius * (*p).jitter) * (*p).tap);
+  return vec2f(((f32(cx) + 0.5f) + ((nx * reach) / (*p).scale.x)), ((f32(cy) + 0.5f) + ((ny * reach) / (*p).scale.y)));
 }
 
-@group(0) @binding(4) var<uniform> params: item;
+fn variableBlurLevel(level: texture_2d<f32>, rect: vec4f, f: vec2f, variance: vec2f) -> vec4f {
+  let ix = floor(f.x);
+  let iy = floor(f.y);
+  let nx = i32(clamp(ceil((3f * sqrt(variance.x))), 1f, 16f));
+  let ny = i32(clamp(ceil((3f * sqrt(variance.y))), 1f, 16f));
+  let kx = (0.5f / variance.x);
+  let ky = (0.5f / variance.y);
+  let x0 = ((1f - f32(nx)) - (f.x - ix));
+  let y0 = ((1f - f32(ny)) - (f.y - iy));
+  let wx0 = exp(((-(kx) * x0) * x0));
+  let wy0 = exp(((-(ky) * y0) * y0));
+  let rx0 = exp((-(kx) * ((2f * x0) + 1f)));
+  let ry0 = exp((-(ky) * ((2f * y0) + 1f)));
+  let qx = exp((-2f * kx));
+  let qy = exp((-2f * ky));
+  let left = ((((ix + 1f) - f32(nx)) + 0.5f) + rect.z);
+  let top = ((((iy + 1f) - f32(ny)) + 0.5f) + rect.z);
+  var sum = vec4f();
+  var total = 0f;
+  var wy = wy0;
+  var ry = ry0;
+  for (var jy = 0; (jy < ny); jy++) {
+    let wya = wy;
+    let wyb = (wya * ry);
+    ry = (ry * qy);
+    wy = (wyb * ry);
+    ry = (ry * qy);
+    let rowWeight = (wya + wyb);
+    let v = (((top + (f32(jy) * 2f)) + (wyb / max(rowWeight, 1e-30f))) / rect.y);
+    var wx = wx0;
+    var rx = rx0;
+    for (var jx = 0; (jx < nx); jx++) {
+      let wxa = wx;
+      let wxb = (wxa * rx);
+      rx = (rx * qx);
+      wx = (wxb * rx);
+      rx = (rx * qx);
+      let columnWeight = (wxa + wxb);
+      let u = (((left + (f32(jx) * 2f)) + (wxb / max(columnWeight, 1e-30f))) / rect.x);
+      let w = (columnWeight * rowWeight);
+      sum = (sum + (textureSampleLevel(level, samp, vec2f(u, v), 0f) * w));
+      total = (total + w);
+    }
+  }
+  return (sum * (1f / max(total, 1e-30f)));
+}
 
-fn variableBlurV(cx: u32, cy: u32) {
-  let blurRadius = textureLoad(blurMap, vec2u(cx, cy)).r;
-  if ((blurRadius < 0.5f)) {
-    let texel = textureLoad(src, vec2u(cx, cy));
-    textureStore(output, vec2u(cx, cy), texel);
+fn variableBlurGather(at: vec2f, radius: f32) -> vec4f {
+  let p = (&params);
+  let variance = ((radius * radius) * (*p).spread);
+  let askX = (variance / ((*p).scale.x * (*p).scale.x));
+  let askY = (variance / ((*p).scale.y * (*p).scale.y));
+  let restX = max((askX - (*p).base), 0f);
+  let restY = max((askY - (*p).base), 0f);
+  let fit = ((min(restX, restY) + 0.25f) / 0.61f);
+  let level = clamp(floor((0.5f * log2(fit))), 0f, (*p).maxLevel);
+  let size = exp2(level);
+  let left = vec2f(max((((restX + 0.25f) / (size * size)) - 0.25f), 0.09f), max((((restY + 0.25f) / (size * size)) - 0.25f), 0.09f));
+  let index = i32(level);
+  let rect = (&rects[index]);
+  let f = vec2f(((at.x / size) - 0.5f), ((at.y / size) - 0.5f));
+  var color = vec4f();
+  if ((index == 0i)) {
+    color = variableBlurLevel(level0, (*rect), f, left);
   }
   else {
-    let yi = i32(cy);
-    let radiusComputeY = (blurRadius / params.scaleY);
-    let jitterV = ((fract((52.9829189f * fract(((f32(cx) * 0.00583715f) + (f32(cy) * 0.06711056f))))) - 0.5f) * params.jitter);
-    var sum = vec4f();
-    for (var i = -24; (i <= 24i); i++) {
-      let offset = (((f32(i) + jitterV) * 0.041666666666666664f) * radiusComputeY);
-      let sampleY = clamp((yi + i32(round(offset))), 0i, 639i);
-      let texel = textureLoad(src, vec2u(cx, u32(sampleY)));
-      sum = (sum + (texel * weights[(i + 24i)]));
+    if ((index == 1i)) {
+      color = variableBlurLevel(level1, (*rect), f, left);
     }
-    textureStore(output, vec2u(cx, cy), sum);
+    else {
+      if ((index == 2i)) {
+        color = variableBlurLevel(level2, (*rect), f, left);
+      }
+      else {
+        if ((index == 3i)) {
+          color = variableBlurLevel(level3, (*rect), f, left);
+        }
+        else {
+          if ((index == 4i)) {
+            color = variableBlurLevel(level4, (*rect), f, left);
+          }
+          else {
+            if ((index == 5i)) {
+              color = variableBlurLevel(level5, (*rect), f, left);
+            }
+            else {
+              color = variableBlurLevel(level6, (*rect), f, left);
+            }
+          }
+        }
+      }
+    }
   }
+  let own = max(askX, askY);
+  if ((own < (*p).base)) {
+    let sharp = textureSampleLevel(src, samp, vec2f((at.x * (*p).texel.x), (at.y * (*p).texel.y)), 0f);
+    let share = (own / (*p).base);
+    color = ((sharp * (1f - share)) + (color * share));
+  }
+  return color;
+}
+
+fn variableBlur(cx: u32, cy: u32) {
+  let radius = textureLoad(blurMap, vec2u(cx, cy)).x;
+  textureStore(output, vec2u(cx, cy), variableBlurGather(variableBlurCentre(cx, cy, radius), radius));
 }"
 `;
 
@@ -375,21 +554,18 @@ fn testBloomExtractMap(cx: u32, cy: u32) {
 }"
 `;
 
-exports[`bloom extract graphs (GPU-free) > uniform-radius extract resolves, names its kernel, writes bright + radius > bloom-extract-uniform 1`] = `
+exports[`bloom extract graphs (GPU-free) > uniform-radius extract resolves, names its kernel, writes the bright buffer and no radius map > bloom-extract-uniform 1`] = `
 "@group(0) @binding(0) var childTexture: texture_2d<f32>;
 
 @group(0) @binding(1) var brightMap: texture_storage_2d<rgba16float, write>;
 
-@group(0) @binding(2) var blurMap: texture_storage_2d<rgba32float, write>;
-
 struct Params {
   threshold: f32,
-  size: f32,
   inputWidth: f32,
   inputHeight: f32,
 }
 
-@group(0) @binding(3) var<uniform> params: Params;
+@group(0) @binding(2) var<uniform> params: Params;
 
 fn bloomExtractSoftKnee(childTexture_1: texture_2d<f32>, cx: u32, cy: u32, inputSize: vec2f, computeSize: vec2f, threshold: f32) -> vec4f {
   let iw = inputSize.x;
@@ -419,6 +595,5 @@ fn testBloomExtract(cx: u32, cy: u32) {
   let p = (&params);
   let bright = bloomExtractSoftKnee(childTexture, cx, cy, vec2f((*p).inputWidth, (*p).inputHeight), vec2f(1024, 640), (*p).threshold);
   textureStore(brightMap, vec2u(cx, cy), bright);
-  textureStore(blurMap, vec2u(cx, cy), vec4f((*p).size, 0f, 0f, 1f));
 }"
 `;

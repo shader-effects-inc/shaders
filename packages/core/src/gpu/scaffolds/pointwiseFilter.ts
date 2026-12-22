@@ -32,7 +32,7 @@
  * `colorSpace` at builder level, which a body fn cannot do).
  */
 import type {ComponentProps} from '../../types'
-import {call, ZERO} from '../composer'
+import {asLocal, call, ZERO} from '../composer'
 import type {Expr, GpuFragmentParams, GpuShaderDefinition} from '../contract'
 
 /**
@@ -120,9 +120,12 @@ export function definePointwiseFilter<T extends ComponentProps = ComponentProps>
             if (missingChildMessage) console.error(missingChildMessage)
             return ZERO
         }
-        const params = rawParams as FilterParams
         // Compile-time bypass: a pointwise filter's child is straight-alpha, so it passes through raw.
-        if (isFilterIdentity(identity, params)) return params.childNode
+        if (isFilterIdentity(identity, rawParams)) return rawParams.childNode
+        // `compose` goes on to read the body's result and the child again, often several times
+        // (Tritone: three factors and the alpha). An Expr re-emits its whole subtree at every use,
+        // and the child's subtree is every layer beneath: hoisted, they are evaluated once.
+        const params = (compose ? {...rawParams, childNode: asLocal(rawParams.childNode, 'child')} : rawParams) as FilterParams
         setup?.(params)
         let result: Expr
         if (build) {
@@ -131,7 +134,7 @@ export function definePointwiseFilter<T extends ComponentProps = ComponentProps>
             const {fn, hint} = typeof body === 'function' ? body!(params.propValues) : body!
             result = call(fn, hint, [params.childNode, ...(args?.(params) ?? [])])
         }
-        return compose ? compose(result, params) : result
+        return compose ? compose(asLocal(result, 'filtered'), params) : result
     }
 
     return {...meta, requiresChild: true, fragment}

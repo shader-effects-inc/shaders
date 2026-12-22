@@ -131,6 +131,10 @@ fn glitchSplitUVs(mirroredUV: vec2f, rgbShift: f32, spread: f32) -> vec4f {
   return vec4f(redX, mirroredUV.y, blueX, mirroredUV.y);
 }
 
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   let alpha = color.w;
   let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
@@ -165,10 +169,6 @@ fn fillBarsShade(color: vec4f, uv: vec2f, bandY1: f32, slowFrame: f32, colorBarM
   return vec4f(withBars.x, withBars.y, withBars.z, color.w);
 }
 
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -188,7 +188,8 @@ struct final_Input {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let glitch_1 = glitchGeom(uv, uniforms._sys.time, uniforms.n_glitch.intensity, uniforms.n_glitch.speed, uniforms.n_glitch.blockDensity, uniforms.n_glitch.mirrorAmount);
   let splitUVs_0 = glitchSplitUVs(glitch_1.mirroredUV, uniforms.n_glitch.rgbShift, glitch_1.spread);
-  var composed_2 = unpremultiplyAlpha(distortScanShade(fillBarsShade(vec4f((textureSample(rtt_0, linearClamp, splitUVs_0.xy)).r, (textureSample(rtt_0, linearClamp, glitch_1.mirroredUV)).g, (textureSample(rtt_0, linearClamp, splitUVs_0.zw)).b, (textureSample(rtt_0, linearClamp, glitch_1.mirroredUV)).a), uv, glitch_1.bandY1, glitch_1.slowFrame, uniforms.n_glitch.colorBarIntensity, glitch_1.strength, glitch_1.bandGate, glitch_1.blockGate), uv.y, uniforms._sys.viewportSize.y, uniforms.n_glitch.scanlineIntensity, glitch_1.distortion));
+  let tap_s0 = textureSample(rtt_0, linearClamp, glitch_1.mirroredUV);
+  var composed_2 = unpremultiplyAlpha(distortScanShade(fillBarsShade(vec4f((textureSample(rtt_0, linearClamp, splitUVs_0.xy)).r, tap_s0.g, (textureSample(rtt_0, linearClamp, splitUVs_0.zw)).b, tap_s0.a), uv, glitch_1.bandY1, glitch_1.slowFrame, uniforms.n_glitch.colorBarIntensity, glitch_1.strength, glitch_1.bandGate, glitch_1.blockGate), uv.y, uniforms._sys.viewportSize.y, uniforms.n_glitch.scanlineIntensity, glitch_1.distortion));
   return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;

@@ -401,9 +401,30 @@ export interface VideoElementSource {
      * has a decodable frame; the pass manager skips the pass for a frame where it is null.
      */
     getSource(): HTMLVideoElement | null
+    /**
+     * Which frame the element is showing, for `registerExternalTexture`'s second argument: a number
+     * that changes with each new frame, so the pass that samples the video is only redrawn for one
+     * (NaN where the browser can't report frames: every read counts as new).
+     */
+    getVersion(): number
     /** The live element, or null before the first successful load. */
     element(): HTMLVideoElement | null
 }
+
+/** A video element with `requestVideoFrameCallback` (not in every DOM typing, nor every browser). */
+interface FrameReportingVideo {
+    requestVideoFrameCallback?(callback: () => void): number
+    cancelVideoFrameCallback?(handle: number): void
+}
+
+/**
+ * How long a playing video may go without reporting a frame before its reports stop being
+ * trusted: this much wall time, in which its clock moved on by at least this much. Footage slower
+ * than about three frames a second trips it too, and is then drawn every display frame, as all
+ * video was before frames were tracked.
+ */
+const FRAME_REPORT_STALL_MS = 400
+const FRAME_REPORT_STALL_SECONDS = 0.3
 
 /** Create a muted, inline-playing video element with the shared attributes. */
 function makeVideoElement(): HTMLVideoElement {
@@ -442,6 +463,71 @@ export function createVideoElementSource(
     let mediaStream: MediaStream | null = null
     let isDisposed = false
 
+    // ── New-frame tracking ───────────────────────────────────────────────────────────────
+    // A pass that samples the video only has to be drawn again when the element shows a new
+    // frame: 24 to 30 times a second for most footage, and never while it is paused or has
+    // ended. The browser reports each frame it presents (requestVideoFrameCallback, which runs
+    // just before that display frame's animation callbacks); each report moves the version on
+    // and wakes a resting frame loop. Where there are no reports, or they stop while the clock
+    // runs, the version is NaN: every read counts as a new frame and the pass draws every time.
+    let frameVersion = 0
+    let frameReports = false
+    let trackedVideo: (HTMLVideoElement & FrameReportingVideo) | null = null
+    let frameCallback = 0
+    let lastFrameClock = 0
+    let lastFrameAt = 0
+    /** The element has something to show (its first frame, or its first after a stall). */
+    const onFrameData = (): void => {
+        frameVersion++
+        params.invalidate?.()
+    }
+
+    const stopTrackingFrames = (): void => {
+        if (trackedVideo && frameCallback) trackedVideo.cancelVideoFrameCallback?.(frameCallback)
+        trackedVideo?.removeEventListener('loadeddata', onFrameData)
+        trackedVideo = null
+        frameCallback = 0
+    }
+
+    /** Follow `video`'s frames (the element just adopted): whatever it shows now is a new frame. */
+    const trackFrames = (video: HTMLVideoElement & FrameReportingVideo): void => {
+        stopTrackingFrames()
+        frameVersion++
+        frameReports = typeof video.requestVideoFrameCallback === 'function'
+        params.invalidate?.()
+        if (!frameReports) return
+        trackedVideo = video
+        lastFrameClock = video.currentTime
+        lastFrameAt = performance.now()
+        // Adopted before it could show anything (autoplay refused, data still arriving): the
+        // pass waits, and this says when its first frame can be drawn
+        video.addEventListener('loadeddata', onFrameData)
+        const onFrame = (): void => {
+            if (trackedVideo !== video || isDisposed) return
+            frameVersion++
+            lastFrameClock = video.currentTime
+            lastFrameAt = performance.now()
+            frameCallback = video.requestVideoFrameCallback!(onFrame)
+            params.invalidate?.()
+        }
+        frameCallback = video.requestVideoFrameCallback!(onFrame)
+    }
+
+    const currentFrameVersion = (): number => {
+        const video = videoElement
+        if (!video || !frameReports) return NaN
+        // Playing, yet no frame reported while its clock ran on: the reports can't be relied on
+        // for this element, so from here it is drawn every display frame
+        if (!video.paused && !video.ended && video.readyState > 2
+            && performance.now() - lastFrameAt > FRAME_REPORT_STALL_MS
+            && Math.abs(video.currentTime - lastFrameClock) > FRAME_REPORT_STALL_SECONDS) {
+            frameReports = false
+            stopTrackingFrames()
+            return NaN
+        }
+        return frameVersion
+    }
+
     /** `loop` packs to an f32 field (1 = true, -1/0 = false); an unset value means true. */
     const readLoop = (): boolean => {
         if (!opts.loop) return false
@@ -466,6 +552,7 @@ export function createVideoElementSource(
             videoElement.src = ''
         }
         videoElement = video
+        trackFrames(video)
         const key = opts.naturalSizeKey ?? url
         if (key) registerNaturalSize(key, video.videoWidth, video.videoHeight)
     }
@@ -508,6 +595,7 @@ export function createVideoElementSource(
 
         onCleanup(() => {
             isDisposed = true
+            stopTrackingFrames()
             if (videoElement) {
                 videoElement.pause()
                 videoElement.src = ''
@@ -548,6 +636,7 @@ export function createVideoElementSource(
 
         onCleanup(() => {
             isDisposed = true
+            stopTrackingFrames()
             if (mediaStream) {
                 mediaStream.getTracks().forEach((track) => track.stop())
                 mediaStream = null
@@ -572,6 +661,7 @@ export function createVideoElementSource(
 
     return {
         getSource: readySource,
+        getVersion: currentFrameVersion,
         element: () => videoElement,
     }
 }

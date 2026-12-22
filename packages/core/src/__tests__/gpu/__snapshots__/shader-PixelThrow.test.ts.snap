@@ -1,11 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`PixelThrow (a) RTT displacement filter over a flow-field data texture > samples the flow field + child, displaces by key-scaled flow, unpremultiplies > final-pass 1`] = `
-"@group(1) @binding(0) var media_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-struct PixelThrowBicubicTaps {
+"struct PixelThrowBicubicTaps {
   uvA: vec2f,
   uvB: vec2f,
   uvC: vec2f,
@@ -41,6 +37,10 @@ fn pixelThrowBicubicSetup(uv: vec2f) -> PixelThrowBicubicTaps {
   let h1y = ((pyf + 1f) + (wy3 / g1y));
   return PixelThrowBicubicTaps(vec2f(((h0x + 0.5f) / gf), ((h0y + 0.5f) / gf)), vec2f(((h1x + 0.5f) / gf), ((h0y + 0.5f) / gf)), vec2f(((h0x + 0.5f) / gf), ((h1y + 0.5f) / gf)), vec2f(((h1x + 0.5f) / gf), ((h1y + 0.5f) / gf)), vec4f((g0x * g0y), (g1x * g0y), (g0x * g1y), (g1x * g1y)));
 }
+
+@group(1) @binding(0) var media_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
 
 fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   let alpha = color.w;
@@ -110,7 +110,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  let flowVec_1 = (((((textureSample(media_0, linearClamp, (pixelThrowBicubicSetup(uv)).uvA)).xy * ((pixelThrowBicubicSetup(uv)).w).x) + ((textureSample(media_0, linearClamp, (pixelThrowBicubicSetup(uv)).uvB)).xy * ((pixelThrowBicubicSetup(uv)).w).y)) + ((textureSample(media_0, linearClamp, (pixelThrowBicubicSetup(uv)).uvC)).xy * ((pixelThrowBicubicSetup(uv)).w).z)) + ((textureSample(media_0, linearClamp, (pixelThrowBicubicSetup(uv)).uvD)).xy * ((pixelThrowBicubicSetup(uv)).w).w));
+  let pixelThrowBicubicSetup_s0 = pixelThrowBicubicSetup(uv);
+  let flowVec_1 = (((((textureSample(media_0, linearClamp, pixelThrowBicubicSetup_s0.uvA)).xy * pixelThrowBicubicSetup_s0.w.x) + ((textureSample(media_0, linearClamp, pixelThrowBicubicSetup_s0.uvB)).xy * pixelThrowBicubicSetup_s0.w.y)) + ((textureSample(media_0, linearClamp, pixelThrowBicubicSetup_s0.uvC)).xy * pixelThrowBicubicSetup_s0.w.z)) + ((textureSample(media_0, linearClamp, pixelThrowBicubicSetup_s0.uvD)).xy * pixelThrowBicubicSetup_s0.w.w));
   let displacedUV_0 = (uv - (flowVec_1 * mix(1.0, clamp(dot((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (uv - (flowVec_1 * 0.5))))).rgb, vec3f(0.299, 0.587, 0.114)), 0.0, 1.0), uniforms.n_pt.keyInfluence)));
   var composed_2 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, displacedUV_0));
   return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);

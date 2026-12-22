@@ -84,13 +84,13 @@ const FRAME = {pointer: {x: 0.5, y: 0.5}, deltaTime: 0.016, dimensions: {width: 
 const FLAT_SHAPE = {shape: JSON.stringify({type: 'circleSDF', radius: 0.35}), shapeType: 'circleSDF'}
 
 describe('Irradiance (a) compute-gathered light field → fragment', () => {
-    it('registers the irradiance texture; each frame = params write + gather + accumulate + copy + denoise H/V; a still scene converges then idles', () => {
+    it('registers the irradiance texture; each frame = params write + gather + accumulate + copy + denoise; a still scene converges then idles', () => {
         const {registry, root} = buildRegistry(tree(FLAT_SHAPE))
         const ir = composeNodeTree(registry, composeOpts(root))
         expect(ir.computeSteps.length).toBe(1)
         expect(ir.textures.map((t) => t.kind)).toContain('compute')
         const step = ir.computeSteps[0]
-        expect(step.getComputeNodes(FRAME)?.length).toBe(6)
+        expect(step.getComputeNodes(FRAME)?.length).toBe(5)
         // Two startup warm-up re-gathers (async inputs settling), then progressive refinement: a still
         // scene keeps folding new sample sets into the running mean…
         let refining = 0
@@ -210,9 +210,9 @@ describe('Irradiance (d) volumetric (3D) shape path', () => {
         expect(ir.textures.filter((t) => t.kind === 'compute').length).toBe(2) // marched field + irradiance
         // First frame: field-march thunk + the silhouette jump-flood (params write + seed, then
         // 9 halving steps of write + pass for 512²) + params write + gather + accumulate + copy +
-        // denoise H/V.
+        // denoise.
         const nodes = ir.computeSteps[0].getComputeNodes(FRAME)
-        expect(nodes?.length).toBe(1 + (2 + 2 * 9) + 6)
+        expect(nodes?.length).toBe(1 + (2 + 2 * 9) + 5)
         // Run the thunks: the silhouette passes must write the ABI's field names (vfSpanX…, step).
         const uniform = (root as unknown as {_uniform: {write: ReturnType<typeof vi.fn>}})._uniform
         uniform.write.mockClear()

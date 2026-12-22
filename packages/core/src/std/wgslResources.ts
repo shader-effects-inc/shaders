@@ -113,7 +113,7 @@ function videoTexture(params: GpuFragmentParams, prop: string, loopProp: string 
             ...(loopProp ? {loop: {prop: loopProp}} : {}),
             metadataTimeoutMs: 10000,
         })
-        return params.registerExternalTexture(source.getSource)
+        return params.registerExternalTexture(source.getSource, source.getVersion)
     })
 }
 

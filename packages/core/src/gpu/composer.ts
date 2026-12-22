@@ -18,7 +18,7 @@
  *     composition texture layout + the kit shared-sampler layout directly (no slots).
  *   - `tgpu.resolve`'s linker rewrites those accessor prefixes to the real binding names.
  */
-import tgpu, {type TgpuBindGroupLayout, type TgpuFragmentFn} from 'typegpu'
+import tgpu, {isBindGroupLayout, type TgpuBindGroupLayout, type TgpuFragmentFn} from 'typegpu'
 import * as d from 'typegpu/data'
 import {blendModes, unpremultiplyAlpha as unpremultiplyAlphaFn, type BlendMode} from './kit/blend'
 import {maskFunctions, type MaskType} from './kit/mask'
@@ -80,7 +80,9 @@ export function floatE(n: number): Expr {
 export function call(fn: unknown, hint: string, args: Expr[]): Expr {
     return new Expr((ctx) => {
         const name = ctx.external(fn, hint)
-        return `${name}(${args.map((a) => a._emit(ctx)).join(', ')})`
+        const text = `${name}(${args.map((a) => a._emit(ctx)).join(', ')})`
+        // Written once however often it is read (see EmitContext.share)
+        return ctx.share ? ctx.share(text, hint) : text
     })
 }
 
@@ -120,6 +122,113 @@ export function asLocal(e: Expr, hint: string): Expr {
             return name
         }),
     )
+}
+
+/**
+ * `value` where `condition` holds and transparent black elsewhere, with the whole subtree inside
+ * a branch: a pixel that fails the condition never computes it. For a layer whose coverage is
+ * known before it is drawn (the box it is clipped to, the mask over it), which used to be computed
+ * for every pixel of the canvas and then multiplied by zero outside. The caller must already
+ * discard `value` wherever `condition` fails, its colour included.
+ *
+ * Two subtrees are hoisted into a plain `let` instead, drawn everywhere as before. One that
+ * takes a screen-space derivative (an implicit-LOD texture sample, `fwidth`): WGSL allows none
+ * inside a per-pixel branch. And one lighter than `minOps` operators and calls with no loop in
+ * it, for a caller whose branch costs more than so little work saves.
+ *
+ * Not for a layer that shows on most pixels most of the time: a branch that is taken is not
+ * free (a few percent of the layer it wraps, measured on an Apple GPU, whether its condition
+ * varies per pixel or reads a uniform). It pays where it is mostly skipped.
+ *
+ * `uniform`: the condition reads uniforms alone, the same for every pixel. Derivatives stay
+ * legal in such a branch, so that subtree is branched too. `gate`: the id the block is noted
+ * under (`EmitContext.gate`), for a condition the renderer can also read on the CPU. A gated
+ * block that samples a compute's output is branched whatever it weighs: what it saves is that
+ * compute's passes.
+ */
+export function guardedExpr(
+    value: Expr,
+    condition: Expr,
+    hint: string,
+    {minOps = 0, uniform = false, gate}: {minOps?: number; uniform?: boolean; gate?: string} = {},
+): Expr {
+    const id = hoistCounter++
+    return new Expr((ctx) =>
+        ctx.memo(`culled:${id}`, () => {
+            const name = ctx.freshLocal(hint)
+            const when = condition._emit(ctx)
+            const block = ctx.scoped?.(() => value._emit(ctx))
+            const inner = block ? [...block.statements, `${name} = ${block.value};`].join('\n    ') : ''
+            const light = !!block && block.ops < minOps && !block.loops && !(gate !== undefined && COMPUTE_READ.test(inner))
+            if (!block || (block.derivatives && !uniform) || light) {
+                ctx.statement(`let ${name} = ${value._emit(ctx)};`)
+                return name
+            }
+            ctx.statement(`var ${name} = vec4f(0.0, 0.0, 0.0, 0.0);`)
+            ctx.statement(`if (${when}) {\n    ${inner}\n  }`)
+            ctx.freeze?.(name)
+            if (gate !== undefined) ctx.gate?.(gate, inner)
+            return name
+        }),
+    )
+}
+
+/** A sample of a compute's output texture (keys are `compute_<n>`, see registerComputeTexture). */
+const COMPUTE_READ = /\btex\.\$\.compute_\d+/
+
+/** `e > 0.0`: the pixels a coverage value (a clip mask) leaves anything on. */
+function positive(e: Expr): Expr {
+    return new Expr((ctx) => `${e._emit(ctx)} > 0.0`)
+}
+
+// A branch is not free. Around a boxed filter (a clip window) it measured about what 140
+// operators and calls cost when they run for every pixel, so a window whose filter is lighter
+// than that (a hue rotation, a wipe, one resample) is cheaper left unbranched. A boxed or
+// masked layer's own branch measured near nothing, and always pays.
+const WINDOW_GUARD_MIN_OPS = 140
+// The branch around a layer that fades costs about the same while the layer shows.
+const FADE_GUARD_MIN_OPS = 140
+
+// Builtins that take a screen-space derivative. WGSL rejects them wherever control flow is not
+// uniform, which the inside of a per-pixel branch never is. (`textureSampleLevel`,
+// `textureSampleGrad` and `textureSampleBaseClampToEdge` take none.)
+const IMPLICIT_DERIVATIVE = /\b(?:textureSample|textureSampleBias|textureSampleCompare|dpdx|dpdy|fwidth)(?:Coarse|Fine)?\s*\(/
+// A rough size of the work in a piece of WGSL: its operators and calls. Anything that loops is
+// heavy whatever its size.
+const OPS = /[-+*/%]|\b\w+\(/g
+const LOOPS = /\b(?:for|while|loop)\b/
+const opsIn = (wgsl: string): number => wgsl.match(OPS)?.length ?? 0
+
+/** What the functions a block calls add to it, everything they call in turn included. */
+interface CalleeCost {
+    /** One of them takes a screen-space derivative. */
+    derivatives: boolean
+    ops: number
+    loops: boolean
+}
+const NO_CALLEES: CalleeCost = {derivatives: false, ops: 0, loops: false}
+// Keyed by the functions themselves, so each distinct set is resolved once for the page
+const calleeCosts = weakTrie()
+
+function calleeCost(values: Iterable<unknown>): CalleeCost {
+    const linked: object[] = []
+    for (const value of values) {
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function')) continue
+        if (isBindGroupLayout(value)) continue
+        linked.push(value)
+    }
+    if (linked.length === 0) return NO_CALLEES
+    return weakMemo(calleeCosts, linked, () => {
+        try {
+            const wgsl = (tgpu.resolve as (items: unknown[]) => string)(linked)
+            // Only what runs: a struct's fields and a binding's attributes are not work
+            const code = wgsl.replace(/struct\s+\w+\s*\{[^}]*\}/g, '').replace(/^@group.*$/gm, '')
+            return {derivatives: IMPLICIT_DERIVATIVE.test(wgsl), ops: opsIn(code), loops: LOOPS.test(code)}
+        } catch {
+            // Not resolvable on its own. Assume a derivative, so the layer is drawn as it always was
+            return {derivatives: true, ops: 0, loops: true}
+        }
+    })
 }
 
 // ── Module-scope reads (arrays a fn indexes) ────────────────────────────────────────────
@@ -270,6 +379,14 @@ export function applyBlend(base: Expr, overlay: Expr, mode: BlendMode, opacity: 
     return call(fn, `blend_${sanitizeName(mode)}`, [base, overlay, opacity])
 }
 
+/**
+ * The blend modes that weigh the BASE's colour by the base's alpha and nothing else, so a base
+ * pixel at alpha zero contributes none of its colour. Every other mode also mixes the base's
+ * colour into the blended term (`multiply` is base times overlay), whatever the base's alpha.
+ * `normal-oklch` is left out: an achromatic overlay borrows the base's hue.
+ */
+const BASE_ALPHA_WEIGHTED_BLENDS: ReadonlySet<string> = new Set(['normal', 'normal-oklab'])
+
 /** `maskFunctions[type](target, mask)`. */
 export function applyMaskFn(target: Expr, mask: Expr, type: MaskType): Expr {
     const fn = maskFunctions[type] ?? maskFunctions.alpha
@@ -307,6 +424,12 @@ export interface FragmentSpec {
      * whose inputs didn't change. Undefined (a hand-built spec) means "reads everything".
      */
     uniformReads?: string[]
+    /**
+     * The `reads` this pass samples only inside the branches of one gate (a layer that has faded
+     * out, see `CompositionIR.gates`), by that gate's id. While the gate is closed the pass
+     * samples none of them.
+     */
+    gatedReads?: Record<string, string>
 }
 
 /** An RTT pass: render `fragment` into the texture bound at `textureKey`. */
@@ -330,6 +453,8 @@ export interface ExternalTextureBinding {
     key: string
     /** Returns the live source each frame (HTMLVideoElement / VideoFrame). */
     getSource: () => unknown
+    /** Changes when the source shows a new frame (see the contract); absent → drawn every frame. */
+    getVersion?: () => number
 }
 
 /** A compute step provider for one node (drained per frame by frame.ts / passManager). */
@@ -350,6 +475,8 @@ export interface ComputeSpec {
     outputKeys?: string[]
     /** It also outputs a storage buffer, which passes don't list as a read: a dispatch redraws every pass. */
     writesBuffers?: boolean
+    /** Its outputs depend only on what it reads (see the contract's `GpuComputeNode.pure`). */
+    pure?: boolean
 }
 
 export interface CompositionIR {
@@ -379,6 +506,12 @@ export interface CompositionIR {
     onCleanup: (() => void)[]
     /** The set of node ids included in this composition (opacity-transition tracking). */
     composedNodeIds: Set<string>
+    /**
+     * Whether each gate is open this frame, by id: false while the layer it belongs to rests at
+     * exactly zero opacity. A pass or a pure compute whose output is only sampled behind one
+     * gate (`FragmentSpec.gatedReads`) is not run while that gate is closed.
+     */
+    gates?: Record<string, () => boolean>
     /** True when a builder lowered user-authored WGSL into this composition (see `GpuFragmentParams.noteCustomWgsl`). */
     usesCustomWgsl: boolean
     /**
@@ -417,6 +550,20 @@ export interface ComposeOptions {
      * render). Not part of the structural hash (a function identity).
      */
     writeExtraField?: (nodeId: string, name: string, value: number | number[]) => void
+    /** Backs `params.invalidate`: a resting frame loop draws again. Absent → a no-op. */
+    invalidate?: () => void
+    /**
+     * Whether a layer fades: its opacity has rested at exactly 0 (a hover or entrance state
+     * waiting to play). Below full opacity such a layer is drawn inside a branch on its opacity,
+     * so while it rests at 0 it costs nothing. Part of the structural hash. Absent → none does.
+     */
+    fades?: (nodeId: string) => boolean
+    /**
+     * A node's opacity right now, read each frame by the gate of a layer that fades. Looked up
+     * by id, since a composition outlives the node objects it was built from (it is kept and
+     * reused when the same tree comes back). Absent → the node it was composed from is read.
+     */
+    opacityOf?: (nodeId: string) => number
     /**
      * Create a shader-owned media texture. The renderer injects its TextureManager's
      * `createMediaTexture` (the composer has no texture-manager access); `params.createMediaTexture`
@@ -477,18 +624,163 @@ function uniformReadsOf(text: string, memos: ReadonlyMap<string, string>): strin
     return [...out]
 }
 
+/** Names a shared call may read besides the locals declared before it: nothing in a pass assigns them. */
+const STABLE_ROOTS = new Set(['uv', 'in', 'uni', 'tex', 'samp', 'ext', 'true', 'false'])
+const WGSL_TYPE = /^(?:array|bool|[fiu]32|f16|vec[234][fiuh]?|mat[234]x[234][fh]?)$/
+// A name with what tells its kind: a leading dot (a member) or an opening parenthesis (a call)
+const NAME_IN_CALL = /(\.)?\b([A-Za-z_]\w*)\b(\s*\()?/g
+const SHARED_LOCAL = /\b[A-Za-z_]\w*_s\d+\b/g
+const LET_NAME = /^let ([A-Za-z_]\w*)\b/
+
+const isWordCode = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+
+const isNameAt = (text: string, from: number, to: number): boolean => {
+    if (to <= from) return false
+    const first = text.charCodeAt(from)
+    if (first >= 48 && first <= 57) return false
+    for (let i = from; i < to; i++) if (!isWordCode(text.charCodeAt(i))) return false
+    return true
+}
+
+/**
+ * `text` without the parentheses `member()` puts round a call it reads a member of:
+ * `(f(x)).y` and `f(x).y` are one expression, and with a shared local in the call's place
+ * the same read is written `local.y`. Calls are compared in this form.
+ */
+function withoutCallParens(text: string): string {
+    if (!text.includes(').')) return text
+    const opens: number[] = []
+    let drop: number[] | null = null
+    // The `(` of the pair closed last
+    let lastOpen = -1
+    for (let j = 0; j < text.length; j++) {
+        const c = text.charCodeAt(j)
+        if (c === 40) {
+            opens.push(j)
+        } else if (c === 41) {
+            const i = opens.pop() ?? -1
+            // `(` name `(` … `))` `.`: a pair that groups one call, with a member read off it
+            if (
+                i >= 0 && text.charCodeAt(j + 1) === 46 && text.charCodeAt(j - 1) === 41 &&
+                (i === 0 || !isWordCode(text.charCodeAt(i - 1))) && isNameAt(text, i + 1, lastOpen)
+            ) {
+                ;(drop ??= []).push(i, j)
+            }
+            lastOpen = i
+        }
+    }
+    if (!drop) return text
+    drop.sort((a, b) => a - b)
+    let out = ''
+    let from = 0
+    for (const at of drop) {
+        out += text.slice(from, at)
+        from = at + 1
+    }
+    return out + text.slice(from)
+}
+
+/** Where the call `text` starts in `body`: not inside a longer name that ends in its own, nor as a method. */
+function callSites(body: string, text: string, limit = Infinity): number[] {
+    const sites: number[] = []
+    for (let i = body.indexOf(text); i >= 0 && sites.length < limit; i = body.indexOf(text, i + text.length)) {
+        const before = i > 0 ? body.charCodeAt(i - 1) : 32
+        if (!isWordCode(before) && before !== 46) sites.push(i)
+    }
+    return sites
+}
+
+/**
+ * Of `calls`, the ones `body` writes more than once. Longest first: once a call is shared its
+ * repeats are one definition, so what it calls in turn is counted once for all of them
+ * (`f(g(x))` written three times shares `f(g(x))`, and `g(x)` only if something else calls it).
+ */
+function repeatedCalls(body: string, calls: ReadonlySet<string>): Set<string> {
+    const repeated = new Set<string>()
+    let work = body
+    let mark = 0
+    for (const text of [...calls].sort((a, b) => b.length - a.length)) {
+        if (callSites(work, text, 2).length < 2) continue
+        repeated.add(text)
+        const sites = callSites(work, text)
+        const token = `\u0001${mark++}\u0001`
+        let out = ''
+        let from = 0
+        for (const at of sites) {
+            out += work.slice(from, at) + token
+            from = at + text.length
+        }
+        work = `${out}${work.slice(from)}\n${text}`
+    }
+    return repeated
+}
+
+const braceBalance = (wgsl: string): number => {
+    let n = 0
+    for (let i = 0; i < wgsl.length; i++) {
+        const c = wgsl.charCodeAt(i)
+        if (c === 123) n++
+        else if (c === 125) n--
+    }
+    return n
+}
+
+/** One open block of a pass body: what is memoised in it, and what a shared call may rely on. */
+interface EmitScope {
+    memos: Map<string, string>
+    /** Locals declared in this block that are never assigned again */
+    stable: Set<string>
+    /** Braces its statements have opened by hand and not closed yet (`if (…) {` as a statement of its own) */
+    braces: number
+}
+
 function serialiseFragment(
     root: Expr,
     tail: (composed: string, ctx: EmitContext) => string,
     flipY: boolean,
     uniformLayout?: TgpuBindGroupLayout,
-): {body: string; externals: Record<string, unknown>; uniformReads: string[]} {
+): {body: string; externals: Record<string, unknown>; uniformReads: string[]; gatedReads?: Record<string, string>} {
     const externals: Record<string, unknown> = {}
     const byIdentity = new Map<unknown, string>()
     const usedNames = new Set<string>()
-    const statements: string[] = []
-    const memos = new Map<string, string>()
+    // Per writing of the body (see `write`): it is written once to find the calls it repeats,
+    // and again, sharing them, when it has any.
+    // The blocks noted as running only while a gate is open (see EmitContext.gate), by gate id
+    let gateBlocks = new Map<string, string[]>()
+    let statements: string[] = []
+    let memos = new Map<string, string>()
     let localCounter = 0
+    // Where statements go, and the blocks in reach: the body's own, then one per open block
+    // (see `scoped`). A block's tables are dropped with it, since its locals end at its brace.
+    let sink = statements
+    let scopes: EmitScope[] = []
+    // Shared calls. First writing: every call that could be shared. Second: the ones to share.
+    let census: Set<string> | null = new Set()
+    let repeated: ReadonlySet<string> | null = null
+    let sharedCounter = 0
+    // A shared local → the call it stands for, written out in full: a call that takes it as an
+    // argument is recognised by the text it had before anything was shared
+    const expansions = new Map<string, string>()
+    const externalsNamedIn = (text: string): unknown[] => {
+        const found: unknown[] = []
+        for (const word of new Set(text.match(/[A-Za-z_]\w*/g) ?? [])) {
+            if (Object.prototype.hasOwnProperty.call(externals, word)) found.push(externals[word])
+        }
+        return found
+    }
+    // Every bare name in the call is one no statement assigns after it is declared: sharing the
+    // call then cannot change what it returns. (A pointer argument could be written through.)
+    const valueIsSettled = (text: string): boolean => {
+        if (text.includes('&')) return false
+        NAME_IN_CALL.lastIndex = 0
+        for (let m = NAME_IN_CALL.exec(text); m; m = NAME_IN_CALL.exec(text)) {
+            if (m[1] || m[3]) continue
+            const name = m[2]
+            if (STABLE_ROOTS.has(name) || WGSL_TYPE.test(name) || Object.prototype.hasOwnProperty.call(externals, name)) continue
+            if (!scopes.some((scope) => scope.stable.has(name))) return false
+        }
+        return true
+    }
 
     const ctx: EmitContext = {
         external(value, hint) {
@@ -506,26 +798,105 @@ function serialiseFragment(
             return name
         },
         statement(wgsl) {
-            statements.push(wgsl)
+            sink.push(wgsl)
+            const scope = scopes[scopes.length - 1]
+            if (scope.braces === 0) {
+                const declared = LET_NAME.exec(wgsl)
+                if (declared) scope.stable.add(declared[1])
+            }
+            scope.braces += braceBalance(wgsl)
         },
         freshLocal(hint) {
             return `${sanitizeName(hint)}_${localCounter++}`
         },
         memo(key, factory) {
-            const hit = memos.get(key)
-            if (hit !== undefined) return hit
+            for (let i = scopes.length - 1; i >= 0; i--) {
+                const hit = scopes[i].memos.get(key)
+                if (hit !== undefined) return hit
+            }
             const v = factory()
-            memos.set(key, v)
+            // A uniform a fn reads in place is a note about the whole pass (see uniformReadsOf),
+            // not a local of the block it was first met in
+            const table = key.startsWith(UNIFORM_REF_MEMO) ? memos : scopes[scopes.length - 1].memos
+            table.set(key, v)
             return v
+        },
+        scoped(emit) {
+            const outer = sink
+            const own: string[] = []
+            sink = own
+            scopes.push({memos: new Map(), stable: new Set(), braces: 0})
+            let value: string
+            try {
+                value = emit()
+            } finally {
+                sink = outer
+                scopes.pop()
+            }
+            const text = `${own.join('\n')}\n${value}`
+            const callees = calleeCost(externalsNamedIn(text))
+            return {
+                value,
+                statements: own,
+                derivatives: IMPLICIT_DERIVATIVE.test(text) || callees.derivatives,
+                ops: opsIn(text) + callees.ops,
+                loops: LOOPS.test(text) || callees.loops,
+            }
+        },
+        get branching() {
+            return scopes.length > 1
+        },
+        gate(id, wgsl) {
+            const blocks = gateBlocks.get(id)
+            if (blocks) blocks.push(wgsl)
+            else gateBlocks.set(id, [wgsl])
+        },
+        share(text, hint) {
+            // Inside a block opened by hand a local would end at a brace the memo knows nothing of
+            if (scopes[scopes.length - 1].braces !== 0 || !valueIsSettled(text)) return text
+            if (census) {
+                census.add(withoutCallParens(text))
+                return text
+            }
+            if (!repeated) return text
+            const full = withoutCallParens(expansions.size > 0 ? text.replace(SHARED_LOCAL, (name) => expansions.get(name) ?? name) : text)
+            if (!repeated.has(full)) return text
+            return ctx.memo(`shared:${full}`, () => {
+                let name = `${sanitizeName(hint)}_s${sharedCounter++}`
+                // Every external is registered by the first writing: none may share the local's name
+                while (usedNames.has(name)) name = `${sanitizeName(hint)}_s${sharedCounter++}`
+                expansions.set(name, full)
+                ctx.statement(`let ${name} = ${text};`)
+                return name
+            })
+        },
+        freeze(name) {
+            scopes[scopes.length - 1].stable.add(name)
         },
     }
 
     // The uv varying local — declared once, referenced by ctx.uv (Y-flip applied here).
     const uvInit = flipY ? 'vec2f(in.uv.x, 1.0 - in.uv.y)' : 'in.uv'
-    statements.push(`var uv = ${uvInit};`)
+    const write = (): {composedText: string; returnExpr: string} => {
+        gateBlocks = new Map()
+        statements = []
+        memos = new Map()
+        localCounter = 0
+        sink = statements
+        scopes = [{memos, stable: new Set(), braces: 0}]
+        statements.push(`var uv = ${uvInit};`)
+        const composedText = root._emit(ctx)
+        return {composedText, returnExpr: tail(composedText, ctx)}
+    }
 
-    const composedText = root._emit(ctx)
-    const returnExpr = tail(composedText, ctx)
+    let {composedText, returnExpr} = write()
+    // The body as it stands: the tail has already placed the composed text, in a statement or in what it returns
+    const found = census.size > 0 ? repeatedCalls(withoutCallParens(`${statements.join('\n')}\n${returnExpr}`), census) : census
+    census = null
+    if (found.size > 0) {
+        repeated = found
+        ;({composedText, returnExpr} = write())
+    }
 
     // Group-0 anchor. The composition PINS uniforms to bind group 0, textures to 1, samplers to 2.
     // A pass that samples a texture/sampler but reads NO uniform (e.g. Blur's final pass composites
@@ -542,7 +913,42 @@ function serialiseFragment(
     }
 
     const body = `{\n  ${statements.join('\n  ')}\n  return ${returnExpr};\n}`
-    return {body, externals, uniformReads}
+    return {body, externals, uniformReads, gatedReads: gatedReadsOf(body, gateBlocks)}
+}
+
+const TEXTURE_READ = /\btex\.\$\.(\w+)/g
+
+/**
+ * The textures `body` samples only inside the blocks of ONE gate, by that gate's id. A texture
+ * also sampled outside every gated block, or behind two gates (one block nested in another's
+ * counts as both), is left out: something may read it while either gate is closed. A block that
+ * isn't in the body word for word (it was emitted, then dropped with an enclosing block that
+ * fell back to an unbranched `let`) gates nothing.
+ */
+function gatedReadsOf(body: string, gateBlocks: ReadonlyMap<string, string[]>): Record<string, string> | undefined {
+    if (gateBlocks.size === 0) return undefined
+    let outside = body
+    for (const blocks of gateBlocks.values()) for (const block of blocks) outside = outside.split(block).join('')
+    const open = new Set(uniqueMatches(outside, TEXTURE_READ))
+    const owner = new Map<string, string | null>()
+    for (const [id, blocks] of gateBlocks) {
+        for (const block of blocks) {
+            if (!body.includes(block)) continue
+            for (const key of uniqueMatches(block, TEXTURE_READ)) {
+                if (open.has(key)) continue
+                const seen = owner.get(key)
+                owner.set(key, seen === undefined || seen === id ? id : null)
+            }
+        }
+    }
+    const out: Record<string, string> = {}
+    let any = false
+    for (const [key, id] of owner) {
+        if (id === null) continue
+        out[key] = id
+        any = true
+    }
+    return any ? out : undefined
 }
 
 /** Mutable holder the Expr emit closures read at serialise time (layouts built post-walk). */
@@ -660,12 +1066,25 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     // sample/accessor emit RAW `tex.$.<key>` / `samp.$.<sampler>` text; the per-pass texture
     // + sampler layouts are built AFTER emit (from the keys the body actually uses), so each
     // pass binds ONLY what it reads — never its own RTT output (avoids the read/write hazard).
-    const makeKitTexture = (key: string): KitTexture => ({
+    // `singleMip`: the texture has one mip level (every RTT, a compute target made with one),
+    // so an explicit-LOD sample reads exactly what the implicit one does. Inside a branch
+    // (`ctx.branching`), where the implicit one is a validation error, `sample` emits that
+    // instead.
+    // A read is written once however often its value is used (`tex.sample(uv).rgb` beside
+    // `tex.sample(uv).a` is one read, not two): see EmitContext.share.
+    const tap = (emit: (ctx: EmitContext) => string): Expr =>
+        new Expr((ctx) => {
+            const text = emit(ctx)
+            return ctx.share ? ctx.share(text, 'tap') : text
+        })
+    const makeKitTexture = (key: string, singleMip = false): KitTexture => ({
         key,
         sample: (uv: Expr, sampler: SharedSamplerName = 'linearClamp') =>
-            new Expr((ctx) => `textureSample(tex.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
+            tap((ctx) => singleMip && ctx.branching
+                ? `textureSampleLevel(tex.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)}, 0.0)`
+                : `textureSample(tex.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
         sampleLevel: (uv: Expr, sampler: SharedSamplerName = 'linearClamp') =>
-            new Expr((ctx) => `textureSampleLevel(tex.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)}, 0.0)`),
+            tap((ctx) => `textureSampleLevel(tex.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)}, 0.0)`),
         accessor: () => new Expr(() => `tex.$.${key}`),
         dimensions: () => new Expr(() => `vec2f(textureDimensions(tex.$.${key}))`),
     })
@@ -678,11 +1097,11 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     const makeExternalKitTexture = (key: string): KitTexture => ({
         key,
         sample: (uv: Expr, sampler: SharedSamplerName = 'linearClamp') =>
-            new Expr((ctx) => `textureSampleBaseClampToEdge(ext.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
+            tap((ctx) => `textureSampleBaseClampToEdge(ext.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
         // texture_external has no textureSampleLevel; its only sampling builtin takes no
         // derivatives, so the uniform-flow-safe variant IS the plain sample.
         sampleLevel: (uv: Expr, sampler: SharedSamplerName = 'linearClamp') =>
-            new Expr((ctx) => `textureSampleBaseClampToEdge(ext.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
+            tap((ctx) => `textureSampleBaseClampToEdge(ext.$.${key}, samp.$.${sampler}, ${uv._emit(ctx)})`),
         accessor: () => new Expr(() => `ext.$.${key}`),
         dimensions: () => new Expr(() => `vec2f(textureDimensions(ext.$.${key}))`),
     })
@@ -698,7 +1117,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         const key = `rtt_${rttCounter++}`
         rttBoundaries.push({key, root: e, label})
         textures.push({key, kind: 'rtt'})
-        const tex = makeKitTexture(key)
+        const tex = makeKitTexture(key, true)
         rttByExpr.set(e, tex)
         return tex
     }
@@ -779,6 +1198,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 for (const [prop, overExpr] of Object.entries(overrides)) {
                     ctx.statement(`${local}.${prop} = ${overExpr._emit(ctx)};`)
                 }
+                ctx.freeze?.(local)
                 return local
             }),
         )
@@ -858,6 +1278,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         node: RegistryNode,
         processedMasks: Set<string>,
         distortedUV?: Expr,
+        guard = false,
     ): Expr => {
         const maskCfg = node.metadata.mask
         if (!maskCfg?.source) return result
@@ -874,11 +1295,40 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const maskTex = convertToTexture(maskExpr)
             maskExpr = maskTex.sample(distortedUV)
         }
-        return applyMaskFn(result, maskExpr, (maskCfg.type ?? 'alpha') as MaskType)
+        const type = (maskCfg.type ?? 'alpha') as MaskType
+        if (guard && (type === 'alpha' || type === 'alphaInverted')) {
+            // The mask's alpha alone decides where the layer shows (its alpha times that, or times
+            // one minus that): draw the layer only there. The luminance masks weigh three channels,
+            // and a second copy of that sum could round differently from the mask fn's own.
+            const mask = asLocal(maskExpr, 'mask')
+            const hidden = type === 'alpha' ? '0.0' : '1.0'
+            const shown = new Expr((ctx) => `${mask._emit(ctx)}.a != ${hidden}`)
+            return applyMaskFn(guardedExpr(result, shown, 'masked'), mask, type)
+        }
+        return applyMaskFn(result, maskExpr, type)
     }
 
     // ── bbox / transform helpers ────────────────────────────────────────────────────────
     const opacityExpr = (node: RegistryNode): Expr => uniAccessor(`${keyOf(node.id)}._opacity`)
+
+    // A layer that fades (its opacity has rested at exactly 0: a hover or entrance state waiting
+    // to play) is drawn inside a branch on its opacity while it is below 1, so at 0 it is not
+    // drawn at all. Whatever blends or mixes it in weighs it by that opacity: at zero nothing of
+    // it reaches the picture. The branch reads a uniform, the same for every pixel, so
+    // derivatives stay legal inside it. It is not free while the layer shows (see guardedExpr),
+    // which is why only a layer known to fade gets one. The gate lets the pass manager also
+    // stop what only that branch samples (a faded-out blur's passes).
+    const gates: Record<string, () => boolean> = {}
+    const fades = (node: RegistryNode): boolean => (node.metadata.opacity ?? 1) < 1 && options.fades?.(node.id) === true
+    const unlessFadedOut = (result: Expr, node: RegistryNode): Expr => {
+        if (!fades(node)) return result
+        const opacity = opacityExpr(node)
+        const id = node.id
+        gates[id] = options.opacityOf ? () => options.opacityOf!(id) !== 0 : () => (node.metadata.opacity ?? 1) !== 0
+        const shown = new Expr((ctx) => `${opacity._emit(ctx)} != 0.0`)
+        return guardedExpr(result, shown, 'faded', {minOps: FADE_GUARD_MIN_OPS, uniform: true, gate: node.id})
+    }
+
 
     // An identity full-frame box renders exactly like no box, so it must not activate the box
     // path — otherwise a `boundingBox={{origin:'center'}}` on a Group costs a whole RTT + resample
@@ -931,7 +1381,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     }
 
     // applyBoundingBoxTransformation — clip path (pure alpha mask) + resample path (Group).
-    const applyBoxTransform = (result: Expr, node: RegistryNode): Expr => {
+    // `guard`: nothing downstream reads this layer's colour where its alpha is zero (see
+    // `hiddenColourUnused`), so outside the box it need not be computed at all.
+    const applyBoxTransform = (result: Expr, node: RegistryNode, guard = false): Expr => {
         if (!hasBox(node)) return result
         // boxResamplesContent (Group) — treat the box as an image-like viewport over the
         // node's composited result. RTT the composite, sample it through the box→content UV map
@@ -946,6 +1398,11 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             ])
             const sampled = asLocal(call(unpremultiplyAlphaFn, 'unpremultiplyAlpha', [tex.sample(contentUV)]), 'boxed')
             return vec4(sampled.member('rgb'), sampled.member('a').mul(clipMaskExpr(node)))
+        }
+        if (guard) {
+            const clip = asLocal(clipMaskExpr(node), 'clip')
+            const boxed = guardedExpr(result, positive(clip), 'boxed')
+            return vec4(boxed.member('rgb'), boxed.member('a').mul(clip))
         }
         const mask = clipMaskExpr(node)
         // Hoisted: splitting the result into `.rgb` and `.a` reads it twice, and read inline the
@@ -981,14 +1438,17 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     }
 
     // applyNodeBboxOrTransform — nested-children path tail.
-    const applyNodeBboxOrTransform = (result: Expr, composedInput: Expr | undefined, node: RegistryNode): Expr => {
+    const applyNodeBboxOrTransform = (result: Expr, composedInput: Expr | undefined, node: RegistryNode, guard = false): Expr => {
         if (hasBox(node)) {
             if (composedInput !== undefined && usesBoxClipWindow(node)) {
                 // Outside the box the children show through. The filter already rendered them to
                 // its child RTT (it was handed `composedInput` itself), so read them back there.
-                return mixExpr(reuseRtt(composedInput), result, clipMaskExpr(node))
+                // The filter itself is only computed inside the window (when it is heavy enough
+                // to be worth the branch): outside, the mix weighs it by exactly zero.
+                const clip = asLocal(clipMaskExpr(node), 'clip')
+                return mixExpr(reuseRtt(composedInput), guardedExpr(result, positive(clip), 'windowed', {minOps: WINDOW_GUARD_MIN_OPS}), clip)
             }
-            return applyBoxTransform(result, node)
+            return applyBoxTransform(result, node, guard)
         }
         return applyNodeTransform(result, node)
     }
@@ -997,12 +1457,13 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     const applyChildFragmentBox = (
         fragmentResult: Expr,
         node: RegistryNode,
+        guard = false,
     ): {transformedFragment: Expr; clipMaskNode: Expr | undefined} => {
         if (usesBoxClipWindow(node)) {
             return {transformedFragment: fragmentResult, clipMaskNode: clipMaskExpr(node)}
         }
         const transformedFragment = hasBox(node)
-            ? applyBoxTransform(fragmentResult, node)
+            ? applyBoxTransform(fragmentResult, node, guard)
             : applyNodeTransform(fragmentResult, node)
         return {transformedFragment, clipMaskNode: undefined}
     }
@@ -1023,13 +1484,17 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             return childResult
         }
         const opacity = opacityExpr(node)
+        const shown = unlessFadedOut(childResult, node)
         const noBox = blendWithChildren(node)
             ? accumulated !== undefined
-                ? applyBlend(accumulated, childResult, 'normal', opacity)
-                : mixExpr(ZERO, childResult, opacity)
-            : mixExpr(accumulated ?? ZERO, childResult, opacity)
+                ? applyBlend(accumulated, shown, 'normal', opacity)
+                : mixExpr(ZERO, shown, opacity)
+            : mixExpr(accumulated ?? ZERO, shown, opacity)
         if (clipMaskNode === undefined) return noBox
-        return mixExpr(accumulated ?? ZERO, noBox, clipMaskNode)
+        // Only computed inside its window, when heavy enough to be worth the branch: outside,
+        // the mix weighs it by exactly zero
+        const clip = asLocal(clipMaskNode, 'clip')
+        return mixExpr(accumulated ?? ZERO, guardedExpr(noBox, positive(clip), 'windowed', {minOps: WINDOW_GUARD_MIN_OPS}), clip)
     }
 
     // ── compute init (initNodeCompute) ──────────────────────────────────────────────────
@@ -1049,7 +1514,15 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                     .map((t) => t.key)
                 const writesBuffers = Object.values(result.outputs ?? {}).some((o) => !!o && typeof (o as {sample?: unknown}).sample !== 'function')
                 // Carry bindInputs so passManager can (re)bind the pass's RTT inputs.
-                computeSteps.push({nodeId: node.id, label: node.definition.name, getComputeNodes: result.getComputeNodes, bindInputs: result.bindInputs, outputKeys, writesBuffers})
+                computeSteps.push({
+                    nodeId: node.id,
+                    label: node.definition.name,
+                    getComputeNodes: result.getComputeNodes,
+                    bindInputs: result.bindInputs,
+                    outputKeys,
+                    writesBuffers,
+                    ...(result.pure === true ? {pure: true} : {}),
+                })
                 return result.outputs
             }
         } catch (e) {
@@ -1134,9 +1607,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             // per-frame ExternalTextureBinding {key, getSource} on the IR; the pass manager re-imports
             // the source + rebuilds the group-3 bind group every frame (skipping the pass when
             // getSource returns null). Returns the KitTexture for the shader's sample/dimensions math.
-            registerExternalTexture: (getSource: () => unknown): KitTexture => {
+            registerExternalTexture: (getSource: () => unknown, getVersion?: () => number): KitTexture => {
                 const key = `video_${externalTexCounter++}`
-                externalTextures.push({key, getSource})
+                externalTextures.push(getVersion ? {key, getSource, getVersion} : {key, getSource})
                 return makeExternalKitTexture(key)
             },
             // Register a compute-written texture (storage+sampled) as a sampleable
@@ -1150,7 +1623,12 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 if (format === 'r32float' || format === 'rg32float' || format === 'rgba32float') {
                     unfilterableKeys.add(key)
                 }
-                return makeKitTexture(key)
+                // One mip level (every compute target so far), read off the texture itself: a
+                // sample of it inside a branch may then name level 0 (see makeKitTexture).
+                // Unknown counts as several, which leaves the sample as it was.
+                const made = texture as {props?: {mipLevelCount?: number}; mipLevelCount?: number} | null
+                const mips = made?.props ? (made.props.mipLevelCount ?? 1) : made?.mipLevelCount
+                return makeKitTexture(key, mips === 1)
             },
             // Create a shader-owned media texture via the renderer's TextureManager (injected).
             createMediaTexture: (opts) =>
@@ -1237,6 +1715,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
             onAfterRender: (cb) => onAfterRender.push(cb as (p: unknown) => void),
             onResize: (cb) => onResize.push(cb as (p: unknown) => void),
+            invalidate: () => options.invalidate?.(),
             canvas: options.canvas as HTMLCanvasElement,
             dimensions: options.dimensions ?? {width: 1, height: 1},
             gpu: options.gpu as {device: GPUDevice; root: import('typegpu').TgpuRoot},
@@ -1252,9 +1731,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     // ══════════════════════════════════════════════════════════════════════════════════
     // A layer that throws while it builds is named in the error, so the author learns which
     // layer failed and why (the innermost layer wins: its name is the useful one).
-    function composeNode(id: string, processedMasks: Set<string> = new Set()): Expr {
+    function composeNode(id: string, processedMasks: Set<string> = new Set(), guard = false): Expr {
         try {
-            return composeNodeInner(id, processedMasks)
+            return composeNodeInner(id, processedMasks, guard)
         } catch (e) {
             if (e instanceof LayerBuildError) throw e
             const node = registry.getNode(id)
@@ -1262,7 +1741,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         }
     }
 
-    function composeNodeInner(id: string, processedMasks: Set<string> = new Set()): Expr {
+    // `guard`: the caller discards this node's colour wherever its alpha is zero, so its box
+    // and its mask may skip the pixels they hide (see `hiddenColourUnused`).
+    function composeNodeInner(id: string, processedMasks: Set<string> = new Set(), guard = false): Expr {
         const node = registry.getNode(id)
         if (!node) return ZERO
         const children = registry.getChildren(id)
@@ -1288,8 +1769,8 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             })
             params.computeOutputs = initNodeCompute(node, params)
             const result = fragmentOf(node, params)
-            const transformed = hasBox(node) ? applyBoxTransform(result, node) : applyNodeTransform(result, node)
-            return applyMaskIfNeeded(transformed, node, processedMasks)
+            const transformed = hasBox(node) ? applyBoxTransform(result, node, guard) : applyNodeTransform(result, node)
+            return applyMaskIfNeeded(transformed, node, processedMasks, undefined, guard)
         }
 
         const sorted = [...children].sort((a, b) => a.metadata.renderOrder - b.metadata.renderOrder)
@@ -1300,19 +1781,52 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             const params = makeParams(node, analytic, {bboxMask: bboxMaskForNode(node)})
             params.computeOutputs = initNodeCompute(node, params)
             const result = fragmentOf(node, params)
-            const transformed = hasBox(node) ? applyBoxTransform(result, node) : applyNodeTransform(result, node)
-            return applyMaskIfNeeded(transformed, node, processedMasks)
+            const transformed = hasBox(node) ? applyBoxTransform(result, node, guard) : applyNodeTransform(result, node)
+            return applyMaskIfNeeded(transformed, node, processedMasks, undefined, guard)
         }
 
         // Sibling loop (root & non-root are identical here).
-        const composed = composeSiblings(node, sorted, processedMasks)
+        let composed = composeSiblings(node, sorted, processedMasks)
+        // A boxed filter shows its children through outside its window and reads them again
+        // inside it, in a branch: one local for both (see the same hoist in composeSiblings)
+        if (composed !== undefined && usesBoxClipWindow(node)) composed = asLocal(composed, 'beneath')
 
         composedNodeIds.add(id)
         const params = makeParams(node, composed, {bboxMask: bboxMaskForNode(node)})
         params.computeOutputs = initNodeCompute(node, params)
         const result = fragmentOf(node, params)
-        const transformed = applyNodeBboxOrTransform(result, composed, node)
-        return applyMaskIfNeeded(transformed, node, processedMasks)
+        const transformed = applyNodeBboxOrTransform(result, composed, node, guard)
+        return applyMaskIfNeeded(transformed, node, processedMasks, undefined, guard)
+    }
+
+    // Whether the colour under this child's fully transparent pixels is thrown away by whatever
+    // reads the child next. Only then may its box or mask leave those pixels undrawn (transparent
+    // black in place of a colour at alpha zero) without changing the picture.
+    const hiddenColourUnused = (parent: RegistryNode, sorted: RegistryNode[], i: number, hasBeneath: boolean): boolean => {
+        const child = sorted[i]
+        const leaf = registry.getChildren(child.id).length === 0
+        // A filter that replaces what is beneath it hands its result on as it is
+        if (leaf && child.definition.requiresChild && (child.metadata.blendMode ?? 'normal') === 'normal') return false
+        // Blended over the layers beneath, or over the first-child base: every blend mode weighs
+        // the layer's colour by its alpha
+        if (hasBeneath || parent.definition.requiresRTT || (child.metadata.opacity ?? 1.0) !== 1.0) return true
+        // The bottom layer, handed on as it is. Fine when the next thing drawn is plainly blended
+        // over it (the base's colour then counts by the base's alpha), or when nothing is and
+        // the frame's own tail premultiplies it.
+        for (let j = i + 1; j < sorted.length; j++) {
+            const next = sorted[j]
+            if (next.metadata.visible === false) continue
+            if (next.definition.requiresChild || next.definition.uvRemap) return false
+            return BASE_ALPHA_WEIGHTED_BLENDS.has(next.metadata.blendMode ?? 'normal')
+        }
+        return (
+            options.premultiplyAlpha === true &&
+            parent.id === registry.rootId &&
+            parent.definition.name === 'Root' &&
+            !hasBox(parent) &&
+            !needsTransformation(parent.metadata.transform) &&
+            !parent.metadata.mask?.source
+        )
     }
 
     // The incremental sibling accumulation (root/non-root loops, unified).
@@ -1341,6 +1855,23 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
 
             composedNodeIds.add(child.id)
             const childHasChildren = registry.getChildren(child.id).length > 0
+            // A boxed, masked or fading filter is drawn inside a branch (only where and when it
+            // shows) and reads the layers beneath it both in there and out here, to show them
+            // through or to blend over them. One local, so the two reads are one evaluation:
+            // inline, the copy inside the branch could never share the one outside it, and every
+            // layer beneath would be drawn twice wherever the filter shows. The same goes for a
+            // colour filter that is mixed back over what it filtered (partial opacity, a blend
+            // mode): it reads the layers beneath as its input and again as the base of the mix.
+            // (A filter that renders them to a texture reads the base back from there instead.)
+            const mixedBack = !child.definition.requiresRTT && (
+                (child.metadata.opacity ?? 1) < 1 || (child.metadata.blendMode ?? 'normal') !== 'normal' || blendWithChildren(child)
+            )
+            if (
+                composed !== undefined && !childHasChildren && requiresChild(child) &&
+                (hasBox(child) || !!child.metadata.mask?.source || fades(child) || mixedBack)
+            ) {
+                composed = asLocal(composed, 'beneath')
+            }
             let childResult: Expr
             let clipMaskNode: Expr | undefined
             // What this child composites over: the layers beneath it. When the child is a filter
@@ -1349,7 +1880,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             let beneath: Expr | undefined = composed
 
             if (childHasChildren) {
-                childResult = composeNode(child.id, processedMasks)
+                childResult = composeNode(child.id, processedMasks, hiddenColourUnused(parent, sorted, i, composed !== undefined))
             } else {
                 // RTT boundary for a filter that consumes the accumulated siblings.
                 let effectiveChild = composed
@@ -1369,9 +1900,10 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 })
                 params.computeOutputs = initNodeCompute(child, params)
                 const fragmentResult = fragmentOf(child, params)
-                const childBox = applyChildFragmentBox(fragmentResult, child)
+                const guard = hiddenColourUnused(parent, sorted, i, composed !== undefined)
+                const childBox = applyChildFragmentBox(fragmentResult, child, guard)
                 clipMaskNode = childBox.clipMaskNode
-                childResult = applyMaskIfNeeded(childBox.transformedFragment, child, processedMasks)
+                childResult = applyMaskIfNeeded(childBox.transformedFragment, child, processedMasks, undefined, guard)
                 const rendered = effectiveChild !== undefined ? rttByExpr.get(effectiveChild) : undefined
                 if (rendered && effectiveChild === composed) {
                     // Handed `composed` itself (no RTT wrapper) and rendered it: the texture IS it.
@@ -1393,10 +1925,10 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 const effectiveOpacity = child.metadata.opacity ?? 1.0
                 if (beneath === undefined) {
                     const needsRTT = parent.definition.requiresRTT || effectiveOpacity !== 1.0
-                    composed = needsRTT ? applyBlend(WHITE0, childResult, blendMode, opacityExpr(child)) : childResult
+                    composed = needsRTT ? applyBlend(WHITE0, unlessFadedOut(childResult, child), blendMode, opacityExpr(child)) : childResult
                     composedFromBlend = needsRTT
                 } else {
-                    composed = applyBlend(beneath, childResult, blendMode, opacityExpr(child))
+                    composed = applyBlend(beneath, unlessFadedOut(childResult, child), blendMode, opacityExpr(child))
                     composedFromBlend = true
                 }
             }
@@ -1412,15 +1944,17 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         if (!node.definition.boundingBoxDeclaration?.supportsResizeFit) return {}
         const key = keyOf(node.id)
         const bu = (f: string) => uniAccessor(`${key}._bbox_${f}`)
-        const uvContext = call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
+        // Hoisted: a generator reads its coordinate (and its size) many times over, and inline
+        // each read would run the whole box mapping again.
+        const uvContext = asLocal(call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
             uv, bu('centerX'), bu('centerY'), bu('halfWidth'), bu('halfHeight'), bu('rotation'), bu('aspectRatio'),
-        ])
-        const effViewport = vec4(
+        ]), 'boxUV')
+        const effViewport = asLocal(vec4(
             bu('halfWidth').mul(2).mul(sysCtx.viewportSize.member('x')),
             bu('halfHeight').mul(2).mul(sysCtx.viewportSize.member('y')),
             0,
             0,
-        ).member('xy')
+        ).member('xy'), 'boxSize')
         return {uvContext, effectiveViewportSize: effViewport}
     }
 
@@ -1822,8 +2356,12 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
 
     // ── serialise RTT passes (creation order == leaves→root) ────────────────────────────
     const rttPasses: RttPassSpec[] = rttBoundaries.map((b) => {
-        const {body, externals, uniformReads} = serialiseFragment(b.root, (composed) => composed, options.flipY ?? true, layouts.uniform)
-        return {textureKey: b.key, label: b.label, fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys, uniformReads)}
+        const {body, externals, uniformReads, gatedReads} = serialiseFragment(b.root, (composed) => composed, options.flipY ?? true, layouts.uniform)
+        return {
+            textureKey: b.key,
+            label: b.label,
+            fragment: buildFragmentEntry(body, externals, `rtt_${b.key}`, layouts.sampler, unfilterableKeys, uniformReads, gatedReads),
+        }
     })
 
     // ── serialise the final pass (tonemap + sRGB OETF tail) ─────────────────────────────
@@ -1834,7 +2372,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         options.flipY ?? true,
         layouts.uniform,
     )
-    const finalPass = buildFragmentEntry(finalSer.body, finalSer.externals, 'final', layouts.sampler, unfilterableKeys, finalSer.uniformReads)
+    const finalPass = buildFragmentEntry(
+        finalSer.body, finalSer.externals, 'final', layouts.sampler, unfilterableKeys, finalSer.uniformReads, finalSer.gatedReads,
+    )
 
     return {
         computeSteps,
@@ -1851,6 +2391,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         onResize,
         onCleanup,
         composedNodeIds,
+        gates,
         usesCustomWgsl,
         customWgslNodeIds: [...customWgslNodeIds],
         customWgslSources: [...customWgslSources.values()],
@@ -1879,6 +2420,7 @@ function buildFragmentEntry(
     samplerLayout: TgpuBindGroupLayout,
     unfilterableKeys: ReadonlySet<string> = new Set(),
     uniformReads?: string[],
+    gatedReads?: Record<string, string>,
 ): FragmentSpec {
     const reads = uniqueMatches(body, /\btex\.\$\.(\w+)/g)
     const externalReads = uniqueMatches(body, /\bext\.\$\.(\w+)/g)
@@ -1924,7 +2466,7 @@ function buildFragmentEntry(
         .fragmentFn({in: {uv: d.vec2f}, out: d.vec4f})(body)
         .$uses(externals)
         .$name(name) as unknown as TgpuFragmentFn
-    return {body, externals, entry, reads, externalReads, usesSamplers, textureLayout, externalLayout, uniformReads}
+    return {body, externals, entry, reads, externalReads, usesSamplers, textureLayout, externalLayout, uniformReads, ...(gatedReads ? {gatedReads} : {})}
 }
 
 function uniqueMatches(text: string, re: RegExp): string[] {
@@ -2059,7 +2601,8 @@ export function collectStructuralHashInputs(registry: RegistryView, options: Com
         // Mirrors the composer's `hasBox` (identity boxes emit nothing) so crossing the
         // identity boundary — dragging a full-frame box off full-frame — recompiles.
         const bboxActive = !!m.boundingBox && !!def.boundingBoxDeclaration && !isIdentityBoundingBox(m.boundingBox)
-        const opacityBucket = (m.opacity ?? 1) === 0 ? 'zero' : 'nonzero'
+        // A layer that fades is composed inside a branch on its opacity (see `unlessFadedOut`)
+        const opacityBucket = (m.opacity ?? 1) < 1 && options.fades?.(node.id) === true ? 'fades' : 'steady'
         const maskCfg = m.mask ? `${sourceName(m.mask.source)}:${m.mask.type}` : 'none'
         // compile-time-relevant prop values: props marked compileTime. (Array-length / colorStops
         // count triggers are compileTimeWhen, not compileTime, and are fingerprinted separately in

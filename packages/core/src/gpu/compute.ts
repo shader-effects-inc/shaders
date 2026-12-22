@@ -17,6 +17,8 @@ import tgpu, {
 import * as d from 'typegpu/data'
 import type {GpuPassTimer, PassTimestampWrites} from './gpuTimer'
 import type {AnyWgslData, WgslArray} from 'typegpu/data'
+import {frameBatchEncoder, frameBatchOpen} from './frameEncoder'
+import {resolveRawPipeline, tgpuSymbolValue, type RawPipelineParts} from './rawPipeline'
 
 // Silence "imported but only used for its side-effect of registering the plugin meta" —
 // tgpu is re-exported so downstream gpu/ modules can reach the same instance if needed.
@@ -38,6 +40,14 @@ export interface KitComputePipeline {
     dispatch(): void
     /** Dispatch an explicit thread count per dimension (1D/2D/3D). */
     dispatchThreads(...threads: number[]): void
+    /**
+     * Dispatch enough workgroups to cover `threads`, leaving the bounds guard as it is when it
+     * already passes them. For one kernel run at several sizes in a frame (a blur's pyramid
+     * levels): `dispatchThreads` rewrites the guard's size whenever it differs from the last
+     * dispatch, and that queue write ends the frame's shared encoder each time. Threads past
+     * `threads` may run, so the kernel checks its own bounds.
+     */
+    dispatchAtLeast(...threads: number[]): void
 }
 
 /**
@@ -63,10 +73,115 @@ export interface GuardedComputeOptions {
     bindGroup?: TgpuBindGroup
 }
 
+/** TypeGPU's record of a guarded pipeline (its `$soul`): what `dispatchThreads` works from. */
+interface GuardedSoul {
+    device: GPUDevice
+    /** The compute pipeline with its bind groups applied. */
+    pipeline: object
+    size: {uniform: {write(value: unknown): void}; lastValue: {x: number; y: number; z: number}}
+    workgroupSize: {x: number; y: number; z: number}
+}
+
+/** A guarded pipeline resolved for recording onto a frame's shared encoder. */
+interface RawDispatch {
+    soul: GuardedSoul
+    parts: RawPipelineParts<GPUComputePipeline>
+}
+
+/**
+ * Resolve a guarded pipeline for recording its dispatch raw, or null when it has to go through
+ * TypeGPU (a profiled dispatch carrying timestamp writes, a TypeGPU whose records moved).
+ */
+function resolveRawDispatch(guarded: object): RawDispatch | null {
+    const soul = tgpuSymbolValue<GuardedSoul>(guarded, ':$soul')
+    if (!soul?.device || !soul.pipeline || !soul.size?.uniform || !soul.size.lastValue || !soul.workgroupSize) return null
+    const internal = tgpuSymbolValue<{root?: TgpuRoot; priors?: {timestampWrites?: unknown; performanceCallback?: unknown}}>(soul.pipeline, ':$internal')
+    if (!internal?.root || internal.priors?.timestampWrites || internal.priors?.performanceCallback) return null
+    const parts = resolveRawPipeline<GPUComputePipeline>(internal.root, soul.pipeline)
+    return parts ? {soul, parts} : null
+}
+
 function wrapGuarded(
     guarded: TgpuGuardedComputePipeline<number[]>,
     size?: readonly number[],
 ): KitComputePipeline {
+    // Resolved on the first dispatch inside a frame batch: undefined = not yet, null = can't
+    let raw: RawDispatch | null | undefined
+    /**
+     * Record the dispatch onto the open frame's shared encoder (one submit per frame, see
+     * frameEncoder.ts) instead of submitting it alone. Does exactly what TypeGPU's
+     * `dispatchThreads` does: update the size uniform when the size changed, then dispatch
+     * `ceil(threads / workgroupSize)` groups. False when there is no open frame or the
+     * pipeline can't be recorded raw; the caller then dispatches through TypeGPU.
+     */
+    const recordBatched = (threads: readonly number[]): boolean => {
+        if (raw === null) return false
+        if (raw === undefined) {
+            // Not resolved outside a frame: that would compile the pipeline early
+            const device = tgpuSymbolValue<GuardedSoul>(guarded, ':$soul')?.device
+            if (!device || !frameBatchOpen(device)) return false
+            raw = resolveRawDispatch(guarded)
+            if (!raw) return false
+        }
+        const {soul, parts} = raw
+        if (!frameBatchOpen(soul.device)) return false
+        // TypeGPU rejects a zero size itself
+        if (threads.includes(0)) return false
+        const next = d.vec3u(threads[0] ?? 1, threads[1] ?? 1, threads[2] ?? 1)
+        const last = soul.size.lastValue
+        if (last.x !== next.x || last.y !== next.y || last.z !== next.z) {
+            soul.size.lastValue = next
+            // A queue write: what the frame recorded so far is submitted first, so an earlier
+            // dispatch of this pipeline still runs with the size it was given
+            soul.size.uniform.write(next)
+        }
+        // After the write above, which ends the encoder it was recorded into
+        const encoder = frameBatchEncoder(soul.device)
+        if (!encoder) return false
+        const wg = soul.workgroupSize
+        const pass = encoder.beginComputePass()
+        pass.setPipeline(parts.pipeline)
+        const groups = parts.groups
+        for (let i = 0; i < groups.length; i++) pass.setBindGroup(groups[i].index, groups[i].group)
+        pass.dispatchWorkgroups(Math.ceil(next.x / wg.x), Math.ceil(next.y / wg.y), Math.ceil(next.z / wg.z))
+        pass.end()
+        return true
+    }
+    /**
+     * `recordBatched` for `dispatchAtLeast`: the guard's size only ever grows here, so a kernel
+     * dispatched at several sizes writes it once (for the largest) instead of at every change.
+     */
+    const recordCovering = (threads: readonly number[]): boolean => {
+        if (raw === null) return false
+        if (raw === undefined) {
+            const device = tgpuSymbolValue<GuardedSoul>(guarded, ':$soul')?.device
+            if (!device || !frameBatchOpen(device)) return false
+            raw = resolveRawDispatch(guarded)
+            if (!raw) return false
+        }
+        const {soul, parts} = raw
+        if (!frameBatchOpen(soul.device)) return false
+        if (threads.includes(0)) return false
+        const x = threads[0] ?? 1
+        const y = threads[1] ?? 1
+        const z = threads[2] ?? 1
+        const last = soul.size.lastValue
+        if (last.x < x || last.y < y || last.z < z) {
+            const next = d.vec3u(Math.max(last.x, x), Math.max(last.y, y), Math.max(last.z, z))
+            soul.size.lastValue = next
+            soul.size.uniform.write(next)
+        }
+        const encoder = frameBatchEncoder(soul.device)
+        if (!encoder) return false
+        const wg = soul.workgroupSize
+        const pass = encoder.beginComputePass()
+        pass.setPipeline(parts.pipeline)
+        const groups = parts.groups
+        for (let i = 0; i < groups.length; i++) pass.setBindGroup(groups[i].index, groups[i].group)
+        pass.dispatchWorkgroups(Math.ceil(x / wg.x), Math.ceil(y / wg.y), Math.ceil(z / wg.z))
+        pass.end()
+        return true
+    }
     return {
         guarded,
         with(bindGroup: TgpuBindGroup) {
@@ -81,10 +196,14 @@ function wrapGuarded(
                     '[gpu] KitComputePipeline.dispatch(): no pre-bound size — pass opts.size to createGuardedCompute or call dispatchThreads(...) directly',
                 )
             }
-            guarded.dispatchThreads(...size)
+            if (!recordBatched(size)) guarded.dispatchThreads(...size)
         },
         dispatchThreads(...threads: number[]) {
-            guarded.dispatchThreads(...threads)
+            if (!recordBatched(threads)) guarded.dispatchThreads(...threads)
+        },
+        dispatchAtLeast(...threads: number[]) {
+            // Through TypeGPU the guard is set to exactly `threads`, which covers them too
+            if (!recordCovering(threads)) guarded.dispatchThreads(...threads)
         },
     }
 }
@@ -148,16 +267,16 @@ export interface ComputeDispatcher {
      * Run an ordered list of compute steps this frame. Pipelines are dispatched in array
      * order; function entries execute inline at their position.
      *
-     * **Ordering contract:** guarded pipelines submit their work to `device.queue`
-     * immediately on `dispatch()`, and thunk entries (uniform writes via `buffer.write` /
-     * `.patch`) also hit `device.queue` immediately. Because `device.queue` preserves
-     * submission order, every thunk boundary forms an implicit ordering barrier: writes in a
-     * thunk are guaranteed visible to pipelines dispatched *after* it, and reflect state as
-     * of pipelines dispatched *before* it. This ordering matters for loops like CursorTrail's
-     * decay → (write stamp uniform → dispatch stamp) × N. Batching several dispatches into one
-     * command encoder for throughput is a frame-loop concern (frame.ts may pass an encoder via
-     * the guarded pipeline's `.with(encoder)`); this dispatcher intentionally keeps the simple,
-     * order-preserving default.
+     * **Ordering contract:** a dispatch runs before everything issued after it, and thunk
+     * entries (uniform writes via `buffer.write` / `.patch`) hit `device.queue` immediately.
+     * Writes in a thunk are therefore visible to pipelines dispatched *after* it, and reflect
+     * state as of pipelines dispatched *before* it. This ordering matters for loops like
+     * CursorTrail's decay → (write stamp uniform → dispatch stamp) × N.
+     *
+     * Outside a frame a guarded pipeline submits its dispatch at once. Inside one (the pass
+     * manager's frame batch, see frameEncoder.ts) consecutive dispatches record into one
+     * encoder and share a submit; a queue write in between submits what was recorded first, so
+     * the contract above holds either way.
      */
     dispatch(steps: ComputeStep[], timer?: GpuPassTimer): void
 }
@@ -166,7 +285,7 @@ export interface ComputeDispatcher {
  * Create a dispatcher bound to a root. See {@link ComputeDispatcher.dispatch} for ordering.
  */
 export function createComputeDispatcher(root: TgpuRoot): ComputeDispatcher {
-    void root // reserved for future encoder-batched dispatch; kept for API symmetry
+    void root // batching lives in the pipelines themselves (wrapGuarded); kept for API symmetry
     return {
         dispatch(steps: ComputeStep[], timer?: GpuPassTimer) {
             for (const step of steps) {

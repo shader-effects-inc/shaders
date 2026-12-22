@@ -1,51 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Stone (a) RTT relief filter path > RTTs the child, distorts + samples, unpremultiplies, modulates by the stone height > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn floatBitsToUint2(v: vec2f) -> vec2u { return bitcast<vec2u>(v); }
-
-fn hash22(p: vec2f) -> vec2f {
-  let u = floatBitsToUint2((p * vec2f(141421360, 2718281728)));
-  let h = (u.x ^ u.y);
-  let prod = (vec2u(h, h) * vec2u(3141592653, 1618033988));
-  return (vec2f(f32(prod.x), f32(prod.y)) / 4294967296f);
-}
-
-fn perlin12d(p: vec2f) -> vec3f {
-  let i = floor(p);
-  let f = fract(p);
-  let u = (((f * f) * f) * ((f * ((f * 6f) - 15f)) + 10f));
-  let du = (((f * f) * ((f * (f - 2f)) + 1f)) * 30f);
-  let ga = ((hash22((i + vec2f())) * 2f) - 1f);
-  let gb = ((hash22((i + vec2f(1, 0))) * 2f) - 1f);
-  let gc = ((hash22((i + vec2f(0, 1))) * 2f) - 1f);
-  let gd = ((hash22((i + vec2f(1))) * 2f) - 1f);
-  let va = dot(ga, (f - vec2f()));
-  let vb = dot(gb, (f - vec2f(1, 0)));
-  let vc = dot(gc, (f - vec2f(0, 1)));
-  let vd = dot(gd, (f - vec2f(1)));
-  let k = (((va - vb) - vc) + vd);
-  let value = (((va + (u.x * (vb - va))) + (u.y * (vc - va))) + ((u.x * u.y) * k));
-  let deriv = ((((ga + ((gb - ga) * u.x)) + ((gc - ga) * u.y)) + ((((ga - gb) - gc) + gd) * (u.x * u.y))) + (du * (((vec2f(u.y, u.x) * k) + vec2f(vb, vc)) - va)));
-  return vec3f(value, deriv.x, deriv.y);
-}
-
-fn reliefDisplacedUV(uv: vec2f, pos: vec2f, distortion: f32) -> vec2f {
-  let grad = perlin12d(pos);
-  let disp = ((vec2f(grad.y, grad.z) * distortion) * 0.012f);
-  return (uv + disp);
-}
-
-fn reliefPos(uv: vec2f, aspect: f32, scale: f32, seed: f32) -> vec2f {
+"fn reliefPos(uv: vec2f, aspect: f32, scale: f32, seed: f32) -> vec2f {
   let aspectUV = vec2f((uv.x * aspect), uv.y);
   let freq = (scale * 4f);
   return ((aspectUV * freq) + seed);
@@ -93,6 +49,50 @@ struct combined {
 }
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn floatBitsToUint2(v: vec2f) -> vec2u { return bitcast<vec2u>(v); }
+
+fn hash22(p: vec2f) -> vec2f {
+  let u = floatBitsToUint2((p * vec2f(141421360, 2718281728)));
+  let h = (u.x ^ u.y);
+  let prod = (vec2u(h, h) * vec2u(3141592653, 1618033988));
+  return (vec2f(f32(prod.x), f32(prod.y)) / 4294967296f);
+}
+
+fn perlin12d(p: vec2f) -> vec3f {
+  let i = floor(p);
+  let f = fract(p);
+  let u = (((f * f) * f) * ((f * ((f * 6f) - 15f)) + 10f));
+  let du = (((f * f) * ((f * (f - 2f)) + 1f)) * 30f);
+  let ga = ((hash22((i + vec2f())) * 2f) - 1f);
+  let gb = ((hash22((i + vec2f(1, 0))) * 2f) - 1f);
+  let gc = ((hash22((i + vec2f(0, 1))) * 2f) - 1f);
+  let gd = ((hash22((i + vec2f(1))) * 2f) - 1f);
+  let va = dot(ga, (f - vec2f()));
+  let vb = dot(gb, (f - vec2f(1, 0)));
+  let vc = dot(gc, (f - vec2f(0, 1)));
+  let vd = dot(gd, (f - vec2f(1)));
+  let k = (((va - vb) - vc) + vd);
+  let value = (((va + (u.x * (vb - va))) + (u.y * (vc - va))) + ((u.x * u.y) * k));
+  let deriv = ((((ga + ((gb - ga) * u.x)) + ((gc - ga) * u.y)) + ((((ga - gb) - gc) + gd) * (u.x * u.y))) + (du * (((vec2f(u.y, u.x) * k) + vec2f(vb, vc)) - va)));
+  return vec3f(value, deriv.x, deriv.y);
+}
+
+fn reliefDisplacedUV(uv: vec2f, pos: vec2f, distortion: f32) -> vec2f {
+  let grad = perlin12d(pos);
+  let disp = ((vec2f(grad.y, grad.z) * distortion) * 0.012f);
+  return (uv + disp);
+}
 
 fn reliefBrightness(h: f32, contrast: f32, intensity: f32) -> f32 {
   let hAdj = (((h - 0.5f) * (contrast + 1f)) + 0.5f);
@@ -163,7 +163,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, reliefDisplacedUV(uv, reliefPos(uv, uniforms._sys.aspect, uniforms.n_stone.scale, uniforms.n_stone.seed), uniforms.n_stone.distortion)))).rgb * reliefBrightness(stone12(reliefPos(uv, uniforms._sys.aspect, uniforms.n_stone.scale, uniforms.n_stone.seed)), uniforms.n_stone.contrast, uniforms.n_stone.intensity)), (unpremultiplyAlpha(textureSample(rtt_0, linearClamp, reliefDisplacedUV(uv, reliefPos(uv, uniforms._sys.aspect, uniforms.n_stone.scale, uniforms.n_stone.seed), uniforms.n_stone.distortion)))).a);
+  let reliefPos_s0 = reliefPos(uv, uniforms._sys.aspect, uniforms.n_stone.scale, uniforms.n_stone.seed);
+  let unpremultiplyAlpha_s1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, reliefDisplacedUV(uv, reliefPos_s0, uniforms.n_stone.distortion)));
+  var composed_0 = vec4f((unpremultiplyAlpha_s1.rgb * reliefBrightness(stone12(reliefPos_s0), uniforms.n_stone.contrast, uniforms.n_stone.intensity)), unpremultiplyAlpha_s1.a);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

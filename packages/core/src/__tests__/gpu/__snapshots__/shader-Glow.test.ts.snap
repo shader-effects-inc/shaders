@@ -81,21 +81,18 @@ struct final_Input {
 }"
 `;
 
-exports[`Glow (c) pre-pass kernel resolves (D3 rules) > extract+fill kernel resolves with a sampled textureLoad + TWO storage textureStores > extractAndFill 1`] = `
+exports[`Glow (c) pre-pass kernel resolves (D3 rules) > extract kernel resolves with a sampled textureLoad + ONE storage textureStore > extractAndFill 1`] = `
 "@group(0) @binding(0) var childTexture: texture_2d<f32>;
 
 @group(0) @binding(1) var brightMap: texture_storage_2d<rgba16float, write>;
 
-@group(0) @binding(2) var blurMap: texture_storage_2d<rgba32float, write>;
-
 struct Params {
   threshold: f32,
-  size: f32,
   inputWidth: f32,
   inputHeight: f32,
 }
 
-@group(0) @binding(3) var<uniform> params: Params;
+@group(0) @binding(2) var<uniform> params: Params;
 
 fn bloomExtractSoftKnee(childTexture_1: texture_2d<f32>, cx: u32, cy: u32, inputSize: vec2f, computeSize: vec2f, threshold: f32) -> vec4f {
   let iw = inputSize.x;
@@ -125,7 +122,6 @@ fn glowExtractAndFill(cx: u32, cy: u32) {
   let p = (&params);
   let bright = bloomExtractSoftKnee(childTexture, cx, cy, vec2f((*p).inputWidth, (*p).inputHeight), vec2f(1024, 640), (*p).threshold);
   textureStore(brightMap, vec2u(cx, cy), bright);
-  textureStore(blurMap, vec2u(cx, cy), vec4f((*p).size, 0f, 0f, 1f));
 }"
 `;
 

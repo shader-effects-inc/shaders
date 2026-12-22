@@ -10,10 +10,14 @@
 // uniform, 2 linear-clamp sampler, then its own resources from 3. Bare names in the author's code
 // (`time`, `pointer`, a prop) are rewritten to their uniform fields; calls to inputs (`soft(p)`,
 // `field.slope(p)`) to generated sample helpers. Dispatch is an inline compute step that encodes
-// and submits its own pass, so queue order keeps it in sequence with TypeGPU-dispatched steps.
+// its own pass: onto the frame's shared encoder once it has proven itself (frameEncoder.ts keeps
+// it in sequence with every other step and queue write), in its own error scope and submit
+// while it is still being validated.
 import type {GpuFragmentParams} from '../../gpu/contract'
 import {trackInputPipeline, type ComputeStep} from '../../gpu/compute'
+import {deviceErrorEpoch, frameBatchEncoder, noteBatchRead} from '../../gpu/frameEncoder'
 import {rawTimestampWrites} from '../../gpu/gpuTimer'
+import {writeBufferDirect} from '../../gpu/queueWrites'
 import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
 import {transformPosition} from '../../utilities/transformations'
@@ -177,6 +181,16 @@ export function moduleContext(init: {
     const frameData = new Float32Array(FRAME_BYTES / 4)
     const propData = new Float32Array(bytes / 4)
     let writtenFrame = -1
+    let propsWritten = false
+    /** Store one prop component; true when the stored f32 changed. */
+    const setProp = (at: number, value: number): boolean => {
+        const before = propData[at]
+        propData[at] = value
+        const after = propData[at]
+        // By stored value: two NaNs are the same one, and +0 and -0 are not (a shader can read
+        // the sign of zero)
+        return !Object.is(before, after)
+    }
     const ctx: ModuleContext = {
         device, params, frame,
         componentName: init.componentName,
@@ -189,24 +203,46 @@ export function moduleContext(init: {
             const v = frame.values
             if (v.frame === writtenFrame) return
             writtenFrame = v.frame
-            frameData.set([v.time, v.dt, v.frame, v.aspect, v.viewport[0], v.viewport[1], v.pointer[0], v.pointer[1],
-                v.pointerVelocity[0], v.pointerVelocity[1], v.pointerDown, v.idle, v.pointerOver, v.pointerPresence])
-            device.queue.writeBuffer(frameBuffer, 0, frameData)
+            const f = frameData
+            f[0] = v.time
+            f[1] = v.dt
+            f[2] = v.frame
+            f[3] = v.aspect
+            f[4] = v.viewport[0]
+            f[5] = v.viewport[1]
+            f[6] = v.pointer[0]
+            f[7] = v.pointer[1]
+            f[8] = v.pointerVelocity[0]
+            f[9] = v.pointerVelocity[1]
+            f[10] = v.pointerDown
+            f[11] = v.idle
+            f[12] = v.pointerOver
+            f[13] = v.pointerPresence
+            // Both buffers are this component's own and written before its first dispatch of
+            // the frame, so nothing the frame has recorded so far reads them: the writes go
+            // straight to the queue without ending the frame's shared encoder
+            writeBufferDirect(device, frameBuffer, 0, f, 0, f.length, false)
+            let changed = !propsWritten
             for (const slot of slots) {
                 const raw = params.getCpuValue(slot.name)
                 const at = slot.offset / 4
                 if (typeof raw === 'number') {
-                    propData[at] = raw
+                    if (setProp(at, raw)) changed = true
                     continue
                 }
                 const view = raw as {x?: number; y?: number; z?: number; w?: number} | undefined
-                const comps = [view?.x ?? 0, view?.y ?? 0, view?.z ?? 0, view?.w ?? 0]
-                // Positions are stored with y flipped for the library's words; bodies read uv space.
-                if (slot.position) comps[1] = 1 - comps[1]
                 const n = slot.type === 'vec2f' ? 2 : slot.type === 'vec3f' ? 3 : slot.type === 'vec4f' ? 4 : 1
-                for (let i = 0; i < n; i++) propData[at + i] = comps[i]
+                for (let i = 0; i < n; i++) {
+                    let c = (i === 0 ? view?.x : i === 1 ? view?.y : i === 2 ? view?.z : view?.w) ?? 0
+                    // Positions are stored with y flipped for the library's words; bodies read uv space.
+                    if (i === 1 && slot.position) c = 1 - c
+                    if (setProp(at + i, c)) changed = true
+                }
             }
-            device.queue.writeBuffer(propsBuffer, 0, propData)
+            // Props rarely change from one frame to the next: no upload when none did
+            if (!changed) return
+            propsWritten = true
+            writeBufferDirect(device, propsBuffer, 0, propData, 0, propData.length, false)
         },
     }
     contexts.set(params, ctx)
@@ -444,6 +480,8 @@ function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleText
 
 /** How many sets of resources a module keeps a bind group for (see `ensureBindGroup`). */
 const KEPT_BIND_GROUPS = 8
+/** Dispatches of a new pipeline, bind group or size that run in their own error scope (see `step`). */
+const VALIDATED_DISPATCHES = 3
 
 /** Build a compute module for a component. Compile errors are reported once, with the author's line. */
 export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): ComputeModule {
@@ -465,12 +503,16 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
         {binding: 2, visibility: GPUShaderStage.COMPUTE, sampler: {type: 'filtering'}},
     ]
     const bindingFor: {binding: number; get: () => GPUBindingResource | null; identity: () => unknown}[] = []
+    // The input's own uniform blocks (its arguments): their owner writes them between dispatches
+    // and asks the frame's batch whether a recorded dispatch still reads one (ownedBufferWriter)
+    const ownUniforms: (() => GPUBuffer)[] = []
     for (const r of spec.resources) {
         const b = binding++
         if (r.kind === 'uniform') {
             resourceDecls.push(`@group(0) @binding(${b}) var<uniform> ${r.name}: ${r.type};`)
             layoutEntries.push({binding: b, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'uniform'}})
             bindingFor.push({binding: b, get: () => ({buffer: r.buffer()}), identity: r.buffer})
+            ownUniforms.push(r.buffer)
         } else if (r.kind === 'storage') {
             resourceDecls.push(`@group(0) @binding(${b}) var<storage, ${r.access}> ${r.name}: ${r.type};`)
             layoutEntries.push({binding: b, visibility: GPUShaderStage.COMPUTE, buffer: {type: r.access === 'read' ? 'read-only-storage' : 'storage'}})
@@ -561,19 +603,39 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     const maxGroups = device.limits?.maxComputeWorkgroupsPerDimension ?? 65535
     let oversized = false
     let bindGroup: GPUBindGroup | null = null
+    // Dispatches left to run in an error scope of their own. What can fail a dispatch is fixed by
+    // its pipeline, bind group and size, so after a few clean runs of a combination it records
+    // onto the frame's shared encoder with no scope (an error scope is a round trip to the GPU
+    // process per dispatch, and a submit of its own another). A new bind group, a new size, or
+    // any uncaptured error on the device starts the count again.
+    let scoped = VALIDATED_DISPATCHES
+    let sizeX = -1
+    let sizeY = -1
+    let errorEpoch = deviceErrorEpoch(device)
+    const passDescriptor: GPUComputePassDescriptor = {label: spec.label}
     // A ping-pong input comes back to the same few sets of resources (a fluid's pressure solve
     // swaps its pair on every iteration), so a bind group is kept per set, most recent first,
     // instead of being built again on each swap. A set that stops coming back (its textures
     // were replaced on a resize) falls off the end.
     const bindGroups: {identities: unknown[]; group: GPUBindGroup}[] = []
+    // Reused for the lookup, so a dispatch that finds its bind group allocates nothing
+    const identitiesNow: unknown[] = new Array(bindingFor.length)
     const ensureBindGroup = (): boolean => {
-        const now = bindingFor.map((b) => {
-            const id = b.identity()
-            return typeof id === 'function' ? (id as () => unknown)() : id
-        })
+        const count = bindingFor.length
+        for (let i = 0; i < count; i++) {
+            const id = bindingFor[i].identity()
+            identitiesNow[i] = typeof id === 'function' ? (id as () => unknown)() : id
+        }
         for (let at = 0; at < bindGroups.length; at++) {
             const kept = bindGroups[at]
-            if (!kept.identities.every((v, i) => v === now[i])) continue
+            let same = true
+            for (let i = 0; i < count; i++) {
+                if (kept.identities[i] !== identitiesNow[i]) {
+                    same = false
+                    break
+                }
+            }
+            if (!same) continue
             if (at > 0) {
                 bindGroups.splice(at, 1)
                 bindGroups.unshift(kept)
@@ -581,6 +643,9 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
             bindGroup = kept.group
             return true
         }
+        const now = identitiesNow.slice()
+        // A new set of resources: its dispatches are validated again (see step)
+        scoped = VALIDATED_DISPATCHES
         const entries: GPUBindGroupEntry[] = [
             {binding: 0, resource: {buffer: ctx.frameBuffer}},
             {binding: 1, resource: {buffer: ctx.propsBuffer}},
@@ -623,9 +688,35 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
                     oversized = true
                     return
                 }
+                if (gx !== sizeX || gy !== sizeY) {
+                    sizeX = gx
+                    sizeY = gy
+                    scoped = VALIDATED_DISPATCHES
+                }
+                const epoch = deviceErrorEpoch(device)
+                if (epoch !== errorEpoch) {
+                    errorEpoch = epoch
+                    scoped = VALIDATED_DISPATCHES
+                }
+                // Proven: record onto the frame's encoder (no frame open, or a profiled frame
+                // timing each pass: its own encoder below)
+                const shared = scoped === 0 && !timer ? frameBatchEncoder(device) : null
+                if (shared) {
+                    const pass = shared.beginComputePass(passDescriptor)
+                    pass.setPipeline(pipeline)
+                    pass.setBindGroup(0, bindGroup!)
+                    pass.dispatchWorkgroups(gx, gy, 1)
+                    pass.end()
+                    for (let i = 0; i < ownUniforms.length; i++) noteBatchRead(device, ownUniforms[i]())
+                    return
+                }
                 // Scoped, so a failing dispatch switches this pass off and tells the author instead
                 // of raising uncaptured errors every frame (which stop the whole renderer).
-                device.pushErrorScope('validation')
+                const validating = scoped > 0
+                if (validating) {
+                    scoped--
+                    device.pushErrorScope('validation')
+                }
                 const encoder = device.createCommandEncoder({label: spec.label})
                 const pass = encoder.beginComputePass({label: spec.label, timestampWrites: rawTimestampWrites(ctx.params.gpu.root, timer, spec.label)})
                 pass.setPipeline(pipeline)
@@ -633,6 +724,7 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
                 pass.dispatchWorkgroups(gx, gy, 1)
                 pass.end()
                 device.queue.submit([encoder.finish()])
+                if (!validating) return
                 void device.popErrorScope().then((e) => {
                     if (e && !broken) {
                         broken = true
