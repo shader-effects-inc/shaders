@@ -59,13 +59,13 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-fn genBody(uv: vec2f) -> vec4f {
-  return vec4f(uv.x, uv.y, 0.5f, 1f);
-}
-
 @group(1) @binding(0) var compute_0: texture_2d<f32>;
 
 @group(2) @binding(0) var linearClamp: sampler;
+
+fn genBody(uv: vec2f) -> vec4f {
+  return vec4f(uv.x, uv.y, 0.5f, 1f);
+}
 
 fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   let alpha = color.w;
@@ -93,8 +93,9 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   _ = uniforms._sys.time;
   var uv = in.uv;
-  let childColor_0 = genBody((vec4f((textureSample(compute_0, linearClamp, uv)).r, (textureSample(compute_0, linearClamp, uv)).g, 0.0, 0.0)).xy);
-  let uvMaskSample_1 = textureSample(compute_0, linearClamp, uv);
+  let tap_s0 = textureSample(compute_0, linearClamp, uv);
+  let childColor_0 = genBody((vec4f(tap_s0.r, tap_s0.g, 0.0, 0.0)).xy);
+  let uvMaskSample_1 = tap_s0;
   var composed_2 = unpremultiplyAlpha(vec4f(clamp((childColor_0.xyz * (textureSample(compute_1, linearClamp, uv)).rgb), vec3f(0.0, 0.0, 0.0), vec3f(1.0, 1.0, 1.0)), (childColor_0.w * uvMaskSample_1.b)));
   return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"

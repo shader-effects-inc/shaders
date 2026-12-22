@@ -493,6 +493,7 @@ describe('createGaussianBlurCompute — a failed radius write is retried', () =>
             createBuffer: vi.fn(usable),
             createUniform: vi.fn(usable),
             createBindGroup: vi.fn(() => ({})),
+            createSampler: vi.fn(() => ({})),
             createGuardedComputePipeline: vi.fn(() => pipeline),
         }
         const blur = createGaussianBlurCompute(root as never, null, 1920, 1080, () => {})

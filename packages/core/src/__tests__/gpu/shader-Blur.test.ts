@@ -51,6 +51,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -182,7 +183,7 @@ describe('Blur (a) compute → RTT input → fragment composite', () => {
         expect(rttWgsl).toMatchSnapshot('rtt-pass')
     })
 
-    it('bindInputs resolves the child RTT key and binds the H-pass input', () => {
+    it('bindInputs resolves the child RTT key; the blur binds it when its step next runs', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'blur', def: Blur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
@@ -192,18 +193,28 @@ describe('Blur (a) compute → RTT input → fragment composite', () => {
         const spec = ir.computeSteps[0]
 
         let requestedKey: string | null = null
-        const bindGroupCallsBefore = (root as unknown as {createBindGroup: {mock: {calls: unknown[]}}}).createBindGroup.mock.calls.length
+        const createBindGroup = (root as unknown as {createBindGroup: {mock: {calls: unknown[][]}}}).createBindGroup
+        const childRtt = {}
         spec.bindInputs?.((key) => {
             requestedKey = key
-            return {texture: {}}
+            return {texture: childRtt}
         })
-        const bindGroupCallsAfter = (root as unknown as {createBindGroup: {mock: {calls: unknown[]}}}).createBindGroup.mock.calls.length
-        // It asks for the child RTT boundary key and (re)builds the H bind group.
+        // It asks for the child RTT boundary key…
         expect(requestedKey).toBe('rtt_0')
-        expect(bindGroupCallsAfter).toBeGreaterThan(bindGroupCallsBefore)
+        // …and the blur's step binds that texture as what it reads the first time it runs (which
+        // levels a blur needs, and so which bind groups, depends on the radius at that moment).
+        const before = createBindGroup.mock.calls.length
+        for (const step of spec.getComputeNodes({}) ?? []) if (typeof step === 'function') step()
+        const made = createBindGroup.mock.calls.slice(before)
+        expect(made.length).toBeGreaterThan(0)
+        expect(made.some(([, resources]) => (resources as {src?: unknown}).src === childRtt)).toBe(true)
+        // Bound once: running again makes none
+        const after = createBindGroup.mock.calls.length
+        for (const step of spec.getComputeNodes({}) ?? []) if (typeof step === 'function') step()
+        expect(createBindGroup.mock.calls.length).toBe(after)
     })
 
-    it('getComputeNodes returns the two Gaussian passes each frame', () => {
+    it('getComputeNodes returns the radius write and the blur\'s one step (it dispatches what the radius needs)', () => {
         const {registry, root} = buildRegistry([
             {id: 'root', def: RootContainer, parentId: null},
             {id: 'blur', def: Blur as GpuShaderDefinition, parentId: 'root', metadata: {renderOrder: 0}},
@@ -212,6 +223,7 @@ describe('Blur (a) compute → RTT input → fragment composite', () => {
         const ir = composeNodeTree(registry, composeOpts(root))
         const steps = ir.computeSteps[0].getComputeNodes({})
         expect(steps?.length).toBe(2)
+        expect(steps?.every((step) => typeof step === 'function')).toBe(true)
     })
 })
 
@@ -293,10 +305,10 @@ describe('Blur (e) map-driven intensity → variable blur (compute-map interplay
         expect(ir.textures.some((t) => t.kind === 'compute')).toBe(true)
     })
 
-    it('getComputeNodes returns FOUR steps (params write + fill-map + H + V) — the variable path', () => {
+    it('getComputeNodes returns THREE steps (params write + fill-map + the blur) — the variable path', () => {
         const {ir} = mapDrivenIr()
         const steps = ir.computeSteps[0].getComputeNodes({})
-        expect(steps?.length).toBe(4) // params write + static intensity would be 2 (H + V only)
+        expect(steps?.length).toBe(3) // static intensity would be 2 (radius write + the blur)
     })
 
     it('bindInputs binds BOTH the child RTT input and the map-source RTT', () => {

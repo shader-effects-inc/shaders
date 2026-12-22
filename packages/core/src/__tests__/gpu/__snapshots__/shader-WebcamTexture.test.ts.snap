@@ -1,25 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`WebcamTexture (a) external-texture sampling + mirror > declares texture_external, samples clamp-to-edge, mirrors, decodes sRGB > final-pass-cover 1`] = `
-"fn srgbToLinear(color: vec3f) -> vec3f {
-  let hi = pow(((color + vec3f(0.054999999701976776)) / vec3f(1.0549999475479126)), vec3f(2.4000000953674316));
-  let lo = (color / vec3f(12.920000076293945));
-  let isLow = (color <= vec3f(0.040449999272823334));
-  return select(hi, lo, isLow);
-}
-
-fn mediaAlphaCut(color: vec4f, uv: vec2f) -> vec4f {
-  let linear = srgbToLinear(vec3f(color.x, color.y, color.z));
-  let outOfBounds = ((((uv.x < 0f) || (uv.x > 1f)) || (uv.y < 0f)) || (uv.y > 1f));
-  let alpha = select(color.w, 0f, outOfBounds);
-  return vec4f(linear.x, linear.y, linear.z, alpha);
-}
-
-@group(1) @binding(0) var video_0: texture_external;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn applyMirror(uv: vec2f, mirror: f32) -> vec2f {
+"fn applyMirror(uv: vec2f, mirror: f32) -> vec2f {
   let mirroredX = select(uv.x, (1f - uv.x), (mirror > 0f));
   return vec2f(mirroredX, uv.y);
 }
@@ -36,6 +18,8 @@ fn scaleCover(dims: vec2f, vp: vec2f) -> vec2f {
   let coverScale = max((viewportAspect / aspect), 1f);
   return vec2f(((aspect / viewportAspect) * coverScale), coverScale);
 }
+
+@group(1) @binding(0) var video_0: texture_external;
 
 struct padded {
   _opacity: f32,
@@ -68,6 +52,22 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn srgbToLinear(color: vec3f) -> vec3f {
+  let hi = pow(((color + vec3f(0.054999999701976776)) / vec3f(1.0549999475479126)), vec3f(2.4000000953674316));
+  let lo = (color / vec3f(12.920000076293945));
+  let isLow = (color <= vec3f(0.040449999272823334));
+  return select(hi, lo, isLow);
+}
+
+fn mediaAlphaCut(color: vec4f, uv: vec2f) -> vec4f {
+  let linear = srgbToLinear(vec3f(color.x, color.y, color.z));
+  let outOfBounds = ((((uv.x < 0f) || (uv.x > 1f)) || (uv.y < 0f)) || (uv.y > 1f));
+  let alpha = select(color.w, 0f, outOfBounds);
+  return vec4f(linear.x, linear.y, linear.z, alpha);
+}
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -85,7 +85,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = mediaAlphaCut(textureSampleBaseClampToEdge(video_0, linearClamp, applyMirror(mediaSampleUV(uv, scaleCover(vec2f(textureDimensions(video_0)), uniforms._sys.viewportSize)), uniforms.n_cam.mirror)), applyMirror(mediaSampleUV(uv, scaleCover(vec2f(textureDimensions(video_0)), uniforms._sys.viewportSize)), uniforms.n_cam.mirror));
+  let applyMirror_s0 = applyMirror(mediaSampleUV(uv, scaleCover(vec2f(textureDimensions(video_0)), uniforms._sys.viewportSize)), uniforms.n_cam.mirror);
+  var composed_0 = mediaAlphaCut(textureSampleBaseClampToEdge(video_0, linearClamp, applyMirror_s0), applyMirror_s0);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

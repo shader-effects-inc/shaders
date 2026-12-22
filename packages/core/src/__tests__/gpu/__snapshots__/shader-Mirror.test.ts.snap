@@ -1,11 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Mirror (a) analytic UV fold over a generator > folds Mirror.uvRemap into the generator sample coordinate (inline, no RTT) > final-pass-uvremap 1`] = `
-"fn edgeClampUV(uv: vec2f) -> vec2f {
-  return clamp(uv, vec2f(), vec2f(1));
-}
-
-fn mirrorReflect(center: vec2f, angle: f32, uv: vec2f, aspect: f32) -> vec3f {
+"fn mirrorReflect(center: vec2f, angle: f32, uv: vec2f, aspect: f32) -> vec3f {
   let aspectCorrectedUV = vec2f((uv.x * aspect), uv.y);
   let centerPos = vec2f((center.x * aspect), (1f - center.y));
   let delta = (aspectCorrectedUV - centerPos);
@@ -61,6 +57,10 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn edgeClampUV(uv: vec2f) -> vec2f {
+  return clamp(uv, vec2f(), vec2f(1));
+}
+
 fn genBody(seed: f32, uv: vec2f) -> vec4f {
   return vec4f(uv.x, uv.y, seed, 1f);
 }
@@ -82,14 +82,71 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let foldUV_0 = edgeClampUV(mix(uv, (mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect)).xy, (mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect)).z));
+  let mirrorReflect_s0 = mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect);
+  let foldUV_0 = edgeClampUV(mix(uv, mirrorReflect_s0.xy, mirrorReflect_s0.z));
   var composed_1 = genBody(uniforms.n_gen.seed, foldUV_0);
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;
 
 exports[`Mirror (b) RTT filter path (fragment) > converts the child to a texture, mixes original + reflected samples, unpremultiplies > final-pass-fragment 1`] = `
-"fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
+"fn mirrorReflect(center: vec2f, angle: f32, uv: vec2f, aspect: f32) -> vec3f {
+  let aspectCorrectedUV = vec2f((uv.x * aspect), uv.y);
+  let centerPos = vec2f((center.x * aspect), (1f - center.y));
+  let delta = (aspectCorrectedUV - centerPos);
+  let angleRad = (angle * 0.017453292519943295f);
+  let lineDirection = vec2f(cos(angleRad), sin(angleRad));
+  let lineNormal = vec2f((lineDirection.y * -1f), lineDirection.x);
+  let signedDistance = dot(delta, lineNormal);
+  let reflectedDelta = (delta - (lineNormal * (signedDistance * 2f)));
+  let mirroredUV = (centerPos + reflectedDelta);
+  let finalMirroredUV = vec2f((mirroredUV.x / aspect), mirroredUV.y);
+  let shouldMirror = step(0f, signedDistance);
+  return vec3f(finalMirroredUV.x, finalMirroredUV.y, shouldMirror);
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct padded_1 {
+  center: vec2f,
+  angle: f32,
+  edges: f32,
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+}
+
+struct padded_2 {
+  seed: f32,
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+}
+
+struct struct_1 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_mr: padded_1,
+  n_gen: padded_2,
+  _sys: struct_1,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
   let baseWeight = (base.w * (1f - overlayAlpha));
   let finalAlpha = (overlayAlpha + baseWeight);
   let rgb = ((blended * overlayAlpha) + (base.xyz * baseWeight));
@@ -117,62 +174,6 @@ fn edgeMirrorUV(uv: vec2f) -> vec2f {
   return vec2f(select(mirrorX, (2f - mirrorX), (mirrorX >= 1f)), select(mirrorY, (2f - mirrorY), (mirrorY >= 1f)));
 }
 
-fn mirrorReflect(center: vec2f, angle: f32, uv: vec2f, aspect: f32) -> vec3f {
-  let aspectCorrectedUV = vec2f((uv.x * aspect), uv.y);
-  let centerPos = vec2f((center.x * aspect), (1f - center.y));
-  let delta = (aspectCorrectedUV - centerPos);
-  let angleRad = (angle * 0.017453292519943295f);
-  let lineDirection = vec2f(cos(angleRad), sin(angleRad));
-  let lineNormal = vec2f((lineDirection.y * -1f), lineDirection.x);
-  let signedDistance = dot(delta, lineNormal);
-  let reflectedDelta = (delta - (lineNormal * (signedDistance * 2f)));
-  let mirroredUV = (centerPos + reflectedDelta);
-  let finalMirroredUV = vec2f((mirroredUV.x / aspect), mirroredUV.y);
-  let shouldMirror = step(0f, signedDistance);
-  return vec3f(finalMirroredUV.x, finalMirroredUV.y, shouldMirror);
-}
-
-struct padded {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct padded_1 {
-  center: vec2f,
-  angle: f32,
-  edges: f32,
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-}
-
-struct padded_2 {
-  seed: f32,
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-}
-
-struct struct_1 {
-  time: f32,
-  viewportSize: vec2f,
-  logicalViewportSize: vec2f,
-  aspect: f32,
-  pointer: vec2f,
-  pointerActive: f32,
-}
-
-struct combined {
-  n_root: padded,
-  n_mr: padded_1,
-  n_gen: padded_2,
-  _sys: struct_1,
-}
-
-@group(0) @binding(0) var<uniform> uniforms: combined;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -190,7 +191,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(textureSample(rtt_0, linearClamp, edgeMirrorUV(mix(uv, (mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect)).xy, (mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect)).z)))), uniforms.n_mr._opacity);
+  let mirrorReflect_s0 = mirrorReflect(uniforms.n_mr.center, uniforms.n_mr.angle, uv, uniforms._sys.aspect);
+  var composed_0 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(textureSample(rtt_0, linearClamp, edgeMirrorUV(mix(uv, mirrorReflect_s0.xy, mirrorReflect_s0.z)))), uniforms.n_mr._opacity);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

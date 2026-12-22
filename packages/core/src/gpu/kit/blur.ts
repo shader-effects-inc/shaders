@@ -40,6 +40,7 @@ import tgpu, {type TgpuRoot, type TgpuTexture, type TgpuTextureView, type TgpuBi
 import * as d from 'typegpu/data'
 import * as std from 'typegpu/std'
 import {createGuardedCompute, type ComputeStep, type KitComputePipeline} from '../compute'
+import type {GpuPassTimer} from '../gpuTimer'
 import {call, ZERO} from '../composer'
 import type {Expr, GpuComputeNode, GpuFragmentParams, GpuMapInfo, GpuMapWindow, KitTexture} from '../contract'
 import {unpremultiplyAlpha} from './blend'
@@ -64,14 +65,8 @@ const MAX_TAP_SPAN = 8
 export const DEFAULT_COMPUTE_WIDTH = 1024
 export const DEFAULT_COMPUTE_HEIGHT = 640
 
-const PASSTHROUGH_THRESHOLD = 0.5
-
-/** Storage format of the intermediate (H-pass output) — read only via textureLoad. 16-bit float:
- *  the sources being blurred are rgba16float RTTs already, so a 32-bit intermediate held no extra
- *  information and doubled the read/write bandwidth of the heaviest pass (the V pass reads it
- *  49× per pixel). fp16 still holds HDR bloom values far above 1.0. */
-const INTERMEDIATE_FORMAT = 'rgba16float' as const
-/** Storage format of the final output — also `sampled` so the fragment can bilinear-sample it.
+/** Storage format of the blurs' levels and final output — `sampled` too, so the levels can be
+ *  read filtered and the fragment can bilinear-sample the output.
  *  rgba32float is NOT filterable without float32-filterable; rgba16float is filterable by
  *  default and still holds HDR values well above 1.0. */
 const OUTPUT_FORMAT = 'rgba16float' as const
@@ -143,25 +138,29 @@ export function buildFixedBlurPassPlan(halfKernel: number, sigma: number): {weig
 
 export interface GaussianBlurComputeResult {
     /**
-     * Ordered compute steps: [horizontal pass, vertical pass]. Dispatch via the compute
-     * dispatcher. The horizontal pass reads the input texture; when the input is bound late
-     * (via `setInputTexture` — see blur-run note below) this array's H entry is swapped in place,
-     * so a caller that holds this array reference always dispatches the currently-bound H pass.
+     * The blur's compute steps, for the compute dispatcher. One step that dispatches whatever
+     * the current radius needs (see `planFixedBlur`), so a caller that holds or copies this
+     * array always runs the current plan on the currently bound input (`setInputTexture`).
      */
     computeSteps: ComputeStep[]
     /** rgba16float, storage + sampled. The buffer consumers bilinear-sample at canvas resolution. */
     outputTexture: TgpuTexture
     updateRadius: (pixelRadius: number) => void
+    /**
+     * Set the blur's size as a variance (input pixels², the same on both axes) rather than a
+     * radius: for a caller whose own radius means another size than this blur's does.
+     */
+    updateVariance: (variance: number) => void
     /** Fixed compute resolution — exposed so callers know the buffer's pixel size. */
     computeWidth: number
     computeHeight: number
     /** Update input-canvas dimensions on resize. Doesn't trigger any rebuild. */
     setInputDimensions: (width: number, height: number) => void
     /**
-     * blur-run: (re)bind the source texture the H pass reads. Needed when the input is an RTT
+     * blur-run: (re)bind the source texture the blur reads. Needed when the input is an RTT
      * boundary the composition renders — the pass manager allocates that texture AFTER
      * composition, so the consumer defers the input and binds it here once it exists (and rebinds
-     * on recompose). Rebuilds only the H bind group; the V pass is input-independent.
+     * on recompose). Rebuilds only the bind groups that read it.
      */
     setInputTexture: (input: BlurInputTexture) => void
 }
@@ -178,167 +177,583 @@ export interface VariableBlurComputeResult {
     computeWidth: number
     computeHeight: number
     setInputDimensions: (width: number, height: number) => void
-    /** blur-run: (re)bind the source texture the H pass reads (see GaussianBlurComputeResult). */
+    /** blur-run: (re)bind the source texture the blur reads (see GaussianBlurComputeResult). */
     setInputTexture: (input: BlurInputTexture) => void
     /**
-     * Per-frame detail dials: `jitter` (0–1) dithers the tap comb; `dispersion` (signed) is the
-     * per-channel radius spread, read only by a graph built with `chromatic: true`. Patches the
-     * uniforms only when a value changes.
+     * Per-frame detail dials: `jitter` (0–1) offsets each pixel's blur by a fine noise;
+     * `dispersion` (signed) is the per-channel radius spread, read only by a graph built with
+     * `chromatic: true`. Both reach the GPU with the next dispatch.
      */
     setDetail: (jitter: number, dispersion: number) => void
 }
 
-// ── H-pass uniform params (fixed blur): active half-kernel + tap stride (input pixels) + input
-// canvas dims. ───────────────────────────────────────────────────────────────────────────────
-function fixedHParams() {
-    return d.struct({activeHalf: d.i32, inputWidth: d.f32, inputHeight: d.f32, stride: d.f32})
+// ── Fixed blur ────────────────────────────────────────────────────────────────────────────────
+// A Gaussian's cost per pixel grows with its width, so the wide ones are not run where they are
+// wide. The input is first averaged down onto the compute grid (every input texel counted once,
+// so a thin line can't fall between taps), then halved until the blur is only a few texels wide
+// at that level. The Gaussian runs there, two texels per read, and a smooth (cubic B-spline)
+// upsample brings it back to the compute grid. Each of those steps blurs a little itself; the
+// Gaussian is given exactly what is left of the spread the radius asks for, so the result is the
+// same size as one wide pass. Cost: about a dozen reads per output pixel at any radius, where a
+// direct pass reads every texel within reach.
+//
+// Past the image's edge the blur sees the edge pixels repeated, as a direct pass over the input
+// does. A coarse level can't get that from clamped reads of its own edge texel, which is an
+// average of everything near the edge, so every level carries LEVEL_PAD texels of the repeated
+// edge around the image, made by the same kernels as the rest of it (see LEVEL_PAD).
+
+/**
+ * The least spread (variance, in a level's own pixels²) the blur may be left with on the level
+ * it runs at. Below it the level is too coarse: what the halving folded down from finer detail
+ * would show, and the upsample could no longer follow the curve.
+ */
+const LEVEL_MIN_VARIANCE = 2.25
+/** A level whose shorter edge would drop below this is not built. */
+const MIN_LEVEL_EDGE = 4
+/** Levels past this are never needed: level 8 of the default grid would be 4×2.5 pixels. */
+const MAX_LEVELS = 9
+/**
+ * Texels of the repeated edge kept around the image on every level. Two is what makes clamped
+ * reads exact: a halved texel takes in one and a half source texels past its own two, so the
+ * first texel outside the image still has some of the image in it, and the second is the first
+ * that is the repeated edge alone. Everything further out equals it, which is what a clamped
+ * read returns. The upsample reads two texels past the image at most.
+ */
+const LEVEL_PAD = 2
+/**
+ * The most texels a side the Gaussian reads on its level. The level is picked for the axis the
+ * blur is narrower on (in level pixels), which needs nine at most; the other axis needs as many
+ * times that as the canvas is longer that way than the compute grid is. 64 covers a canvas seven
+ * times off the grid's shape; past that the long axis' blur turns boxier, at the right size.
+ */
+const LEVEL_MAX_HALF = 64
+/** Reads either side of the centre the Gaussian's tap table holds: two texels a read. */
+const LEVEL_PAIRS = LEVEL_MAX_HALF / 2
+/** Variance (output pixels²) of averaging the input over one output pixel. */
+const AREA_VARIANCE = 1 / 12
+/**
+ * Variance (source pixels²) one halving step adds along an axis: its two bilinear reads, ¾ of a
+ * texel either side of centre, weight four texels 1-3-3-1.
+ */
+const HALVE_VARIANCE = 0.75
+/** Variance (level pixels²) of the cubic B-spline the upsample reconstructs with. */
+const BSPLINE_VARIANCE = 1 / 3
+
+/**
+ * The spread (variance, in the pass's own sample units²) of one direct pass at `sigma`: the 3σ
+ * comb of {@link buildFixedBlurPassPlan}, each tap standing for a run of texels once the comb
+ * spreads out. This is the size a radius has always given, and the size the blur is held to.
+ */
+export function fixedBlurPassVariance(halfKernel: number, sigma: number): number {
+    const {weights, activeHalf, stride} = buildFixedBlurPassPlan(halfKernel, sigma)
+    let variance = 0
+    for (let i = -activeHalf; i <= activeHalf; i++) variance += weights[i + halfKernel] * i * i
+    variance *= stride * stride
+    if (stride > 1) {
+        const run = Math.min(stride, MAX_TAP_SPAN)
+        variance += (run * run) / 12
+    }
+    return variance
 }
-// ── V-pass uniform params (fixed blur): active half-kernel + tap stride (compute rows). ──────
-function fixedVParams() {
-    return d.struct({activeHalf: d.i32, stride: d.f32})
+
+/**
+ * The sizes of the levels a fixed blur can run at: the compute grid, then halves of it. A texel
+ * of level k is exactly 2^k compute pixels a side; an odd size rounds up, its last texel
+ * hanging over the image's edge (onto the repeated edge).
+ */
+export function fixedBlurLevels(computeWidth: number, computeHeight: number): {width: number; height: number}[] {
+    const levels = [{width: computeWidth, height: computeHeight}]
+    while (levels.length < MAX_LEVELS) {
+        const last = levels[levels.length - 1]
+        const width = Math.ceil(last.width / 2)
+        const height = Math.ceil(last.height / 2)
+        if (Math.min(width, height) < MIN_LEVEL_EDGE) break
+        levels.push({width, height})
+    }
+    return levels
+}
+
+/** One axis of the Gaussian a fixed blur runs at its level. */
+export interface FixedBlurAxis {
+    /** Weight of the centre texel. */
+    centre: number
+    /**
+     * The texels either side of the centre, two per read: how far from the centre the read sits
+     * (texels; between its two texels by their weights, so bilinear filtering splits it between
+     * them exactly) and the weight of the read. The same read is made on both sides.
+     */
+    pairs: {offset: number; weight: number}[]
+}
+
+/**
+ * A Gaussian over whole texels whose variance is exactly `variance`: truncated at 3σ like every
+ * pass of the blur, with σ solved for so the truncated, renormalized taps still spread by what
+ * was asked (a plain 3σ cut comes out about 3% narrow). No more than `maxHalf` texels a side.
+ */
+export function gaussianAxisTaps(variance: number, maxHalf: number = LEVEL_MAX_HALF): FixedBlurAxis {
+    if (!(variance > 1e-5)) return {centre: 1, pairs: []}
+    const half = Math.max(1, Math.min(maxHalf, Math.ceil(3 * Math.sqrt(variance))))
+    const spread = (sigma: number): number => {
+        let sum = 1
+        let moment = 0
+        for (let k = 1; k <= half; k++) {
+            const w = Math.exp(-(k * k) / (2 * sigma * sigma))
+            sum += 2 * w
+            moment += 2 * w * k * k
+        }
+        return moment / sum
+    }
+    // The spread grows with sigma, towards the flat kernel's. Past that the taps can do no more.
+    let lo = 0.05
+    let hi = 4 * half + 1
+    if (spread(hi) > variance) {
+        for (let i = 0; i < 48; i++) {
+            const mid = (lo + hi) / 2
+            if (spread(mid) < variance) lo = mid
+            else hi = mid
+        }
+    }
+    const sigma = hi
+    const raw = (k: number): number => (k > half ? 0 : Math.exp(-(k * k) / (2 * sigma * sigma)))
+    let sum = 1
+    for (let k = 1; k <= half; k++) sum += 2 * raw(k)
+    const pairs: {offset: number; weight: number}[] = []
+    for (let k = 1; k <= half; k += 2) {
+        const a = raw(k) / sum
+        const b = raw(k + 1) / sum
+        const weight = a + b
+        if (weight > 0) pairs.push({offset: (k * a + (k + 1) * b) / weight, weight})
+    }
+    return {centre: 1 / sum, pairs}
+}
+
+/** What a fixed blur runs for one radius: the level, and the Gaussian along each axis there. */
+export interface FixedBlurPlan {
+    /** Index into {@link fixedBlurLevels}: 0 is the compute grid itself. */
+    level: number
+    x: FixedBlurAxis
+    y: FixedBlurAxis
+    /**
+     * How much of the input each compute pixel averages, in input texels a side: all it covers
+     * (the scale) once the blur is at least that wide, less for a narrower one, so a small
+     * radius is never blurred by more than it asks for.
+     */
+    area: {x: number; y: number}
+}
+
+/**
+ * The side (input texels) of the box a compute pixel averages for a blur of `target` variance
+ * (compute pixels²): the box whose own variance is the target, between one texel and the whole
+ * pixel. An input no finer than the grid has nothing to average.
+ */
+function areaFootprint(target: number, scale: number): number {
+    if (scale <= 1) return scale
+    return Math.min(scale, Math.max(1, Math.sqrt(target / AREA_VARIANCE) * scale))
+}
+
+/**
+ * Plan a fixed blur of `pixelRadius` input pixels (sigma = radius / 2, as it has always been).
+ * Picks the coarsest level that still leaves the blur {@link LEVEL_MIN_VARIANCE} wide on both
+ * axes, then gives the Gaussian there what the other steps (the area average, each halving, the
+ * upsample) have not already spread.
+ */
+export function planFixedBlur(config: {
+    halfKernel: number
+    inputWidth: number
+    inputHeight: number
+    computeWidth: number
+    computeHeight: number
+    /** How many levels there are (see {@link fixedBlurLevels}). */
+    levelCount: number
+    pixelRadius: number
+    /** The blur's size given directly, as a variance in input pixels² on both axes. Overrides the radius. */
+    variance?: number
+}): FixedBlurPlan {
+    const {halfKernel, inputWidth, inputHeight, computeWidth, computeHeight} = config
+    const sigma = Math.max(config.pixelRadius * 0.5, 0.001)
+    const scaleX = inputWidth / computeWidth
+    const scaleY = inputHeight / computeHeight
+    // In compute pixels². The direct blur planned its H pass in input pixels and its V pass in
+    // compute rows, and that is how each axis' size is defined.
+    const targetX = (config.variance ?? fixedBlurPassVariance(halfKernel, sigma)) / (scaleX * scaleX)
+    const targetY = config.variance !== undefined
+        ? config.variance / (scaleY * scaleY)
+        : fixedBlurPassVariance(halfKernel, Math.max(sigma / scaleY, 0.001))
+
+    let level = 0
+    for (let l = config.levelCount - 1; l >= 1; l--) {
+        if (Math.min(targetX, targetY) / (4 ** l) >= LEVEL_MIN_VARIANCE) {
+            level = l
+            break
+        }
+    }
+
+    const area = {x: areaFootprint(targetX, scaleX), y: areaFootprint(targetY, scaleY)}
+    const axis = (target: number, input: number, compute: number, foot: number): FixedBlurAxis => {
+        // An input already on the compute grid along this axis is read as it is
+        const share = foot / (input / compute)
+        let variance = target - (input === compute ? 0 : AREA_VARIANCE * share * share)
+        for (let k = 0; k < level; k++) variance -= HALVE_VARIANCE * (4 ** k)
+        variance /= 4 ** level
+        if (level > 0) variance -= BSPLINE_VARIANCE
+        return gaussianAxisTaps(Math.max(variance, 0))
+    }
+    return {
+        level,
+        x: axis(targetX, inputWidth, computeWidth, area.x),
+        y: axis(targetY, inputHeight, computeHeight, area.y),
+        area,
+    }
+}
+
+// ── Params. `src` and `dst` are a texture's (width, height, padding): the size is the whole
+// texture's, padding included, and the padding is how many texels of it lie before the image
+// on each axis (LEVEL_PAD for a level, 0 for the input and the output). `scale` is source
+// texels per output texel on x and y; the area average also takes the side of the box it
+// averages (source texels) in z and w. ───────────────────────────────────────────────────────
+function resampleParams() {
+    return d.struct({src: d.vec4f, dst: d.vec4f, scale: d.vec4f})
+}
+function gaussParams() {
+    return d.struct({src: d.vec4f, dst: d.vec4f, step: d.vec2f, centre: d.f32, pairs: d.i32})
 }
 
 /**
  * GPU-free construction of the fixed-blur node graph: bind-group layouts + kernel fns. No
  * device is touched, so the kernels can be `tgpu.resolve`d for WGSL snapshots. `createGaussian
  * BlurCompute` calls this and then allocates the resources + pipelines.
+ *
+ * Four kernels, each one size-agnostic (sizes are uniforms), so one pipeline serves every level:
+ * `area` (input → compute grid), `halve` (a level → the next), `gauss` (one axis of the blur, at
+ * the planned level) and `upsample` (that level → the compute grid). Each checks its own bounds:
+ * they are dispatched at whatever size the level has (`dispatchAtLeast`).
  */
-export function buildFixedBlurGraph(halfKernel: number, computeWidth: number, computeHeight: number) {
-    const KERNEL_SIZE = halfKernel * 2 + 1
-    const HALF_KERNEL = halfKernel
-    const HParams = fixedHParams()
-    const VParams = fixedVParams()
+export function buildFixedBlurGraph() {
+    const ResampleParams = resampleParams()
+    const GaussParams = gaussParams()
+    const TapArray = d.arrayOf(d.vec4f, LEVEL_PAIRS)
 
-    const hLayout = tgpu.bindGroupLayout({
-        input: {texture: d.texture2d(d.f32)},
-        intermediate: {storageTexture: d.textureStorage2d(INTERMEDIATE_FORMAT, 'write-only')},
-        weights: {storage: d.arrayOf(d.f32, KERNEL_SIZE), access: 'readonly'},
-        params: {uniform: HParams},
+    const resampleLayout = tgpu.bindGroupLayout({
+        src: {texture: d.texture2d(d.f32)},
+        samp: {sampler: 'filtering'},
+        dst: {storageTexture: d.textureStorage2d(OUTPUT_FORMAT, 'write-only')},
+        params: {uniform: ResampleParams},
     })
-    const vLayout = tgpu.bindGroupLayout({
-        src: {storageTexture: d.textureStorage2d(INTERMEDIATE_FORMAT, 'read-only')},
-        output: {storageTexture: d.textureStorage2d(OUTPUT_FORMAT, 'write-only')},
-        weights: {storage: d.arrayOf(d.f32, KERNEL_SIZE), access: 'readonly'},
-        params: {uniform: VParams},
+    const gaussLayout = tgpu.bindGroupLayout({
+        src: {texture: d.texture2d(d.f32)},
+        samp: {sampler: 'filtering'},
+        dst: {storageTexture: d.textureStorage2d(OUTPUT_FORMAT, 'write-only')},
+        params: {uniform: GaussParams},
+        taps: {uniform: TapArray},
     })
 
-    // ── Horizontal pass ──────────────────────────────────────────────────────────────────
-    // Maps this compute pixel's center into input coordinate space (uniform-backed input dims,
-    // so resize pulls through without recompile), then walks the active half-kernel along X in
-    // input pixels, writing the intermediate at the compute coord. Taps sit `stride` input pixels
-    // apart (see buildFixedBlurPassPlan): stride 1 is one load per tap; a spread-out kernel
-    // (stride > 1, fractional) area-weights the texels each tap's run overlaps, so the comb has
-    // no holes and never snaps to an uneven integer pattern. One weighting for every stride, so a
-    // thin line's contrast moves smoothly as an animated radius grows. The branch is uniform.
-    const kernelH = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    // One bilinear read standing for a pair of source texels under the span [lo, hi): where it
+    // sits (texel-edge units) and the length of the span the pair covers. Read there, the two
+    // texels split the weight by how much of each the span covers.
+    const areaTap = tgpu.fn([d.f32, d.f32, d.i32], d.vec2f)((lo, hi, j) => {
         'use gpu'
-        const p = hLayout.$.params
-        const inputCx = (d.f32(cx) + 0.5) * p.inputWidth / computeWidth - 0.5
-        const inputCy = (d.f32(cy) + 0.5) * p.inputHeight / computeHeight - 0.5
-        const inputWm1 = d.i32(p.inputWidth - 1)
-        const inputHm1 = d.i32(p.inputHeight - 1)
-        const inputCxI = d.i32(std.round(inputCx))
-        const inputCyI = std.clamp(d.i32(std.round(inputCy)), 0, inputHm1)
-        const ah = p.activeHalf
-        const count = ah * 2 + 1
-        const stride = p.stride
-        let sum = d.vec4f(0, 0, 0, 0)
-        if (stride <= 1.0) {
-            for (let i = 0; i < count; i++) {
-                const off = i - ah
-                const sampleX = std.clamp(inputCxI + off, 0, inputWm1)
-                const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sampleX), d.u32(inputCyI)), 0)
-                sum = sum.add(texel.mul(hLayout.$.weights[off + HALF_KERNEL]))
-            }
-        } else {
-            // Area-weighted taps: each tap stands for the `stride`-wide run of input centred on
-            // it and takes every texel that run overlaps by the overlap, so the runs tile the row
-            // with no gaps. A two-texel lerp would not: at stride 2 every tap lands on a texel
-            // centre, the texels between get no weight, and a 1 px line drops out of every other
-            // output pixel. Past MAX_TAP_SPAN the run stops growing (bounded cost per tap).
-            const centerX = d.f32(inputCxI)
-            const width = std.min(stride, MAX_TAP_SPAN)
-            const halfSpan = width * 0.5
-            const invWidth = 1.0 / width
-            const texels = d.i32(std.ceil(width)) + 1
-            for (let i = 0; i < count; i++) {
-                const off = i - ah
-                const x = centerX + d.f32(off) * stride
-                const lo = x - halfSpan
-                const hi = x + halfSpan
-                const first = d.i32(std.floor(lo + 0.5))
-                let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < texels; j++) {
-                    const k = first + j
-                    const kf = d.f32(k)
-                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
-                    const sx = std.clamp(k, 0, inputWm1)
-                    run = run.add(std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sx), d.u32(inputCyI)), 0).mul(cover))
-                }
-                sum = sum.add(run.mul(hLayout.$.weights[off + HALF_KERNEL] * invWidth))
-            }
-        }
-        std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
-    }).$name('gaussianBlurH')
+        const k = std.floor(lo) + d.f32(j) * 2.0
+        const a = std.max(std.min(hi, k + 1.0) - std.max(lo, k), d.f32(0))
+        const b = std.max(std.min(hi, k + 2.0) - std.max(lo, k + 1.0), d.f32(0))
+        const w = a + b
+        return d.vec2f(k + 0.5 + b / std.max(w, 0.000001), w)
+    }).$name('blurAreaTap')
 
-    // ── Vertical pass ────────────────────────────────────────────────────────────────────
-    // Reads the intermediate at compute coord; taps sit `stride` compute rows apart. The V plan is
-    // built from sigma / scaleY (see updateWeights), so its reach in CANVAS pixels — activeHalf ×
-    // stride × scaleY — equals the H pass's, and the blur stays round on any canvas aspect.
-    // Same stride-1 / area-weighted split as the H pass. computeHeight-1 is a compile-time clamp bound.
-    const kernelV = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    // ── Area average ─────────────────────────────────────────────────────────────────────────
+    // Each output texel is the mean of the source under a box around its centre, every texel
+    // weighted by its overlap. The box is the texel's whole share of the source (`scale` texels
+    // a side) unless the blur is narrower than that (see FixedBlurPlan.area). Any ratio: a box s
+    // texels wide takes ceil((ceil(s) + 1) / 2) reads per axis. A texel of the padding covers
+    // source past the edge, which the clamped reads return as the edge repeated.
+    const kernelArea = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
-        const av = vLayout.$.params.activeHalf
-        const stride = vLayout.$.params.stride
-        const count = av * 2 + 1
-        const cyi = d.i32(cy)
-        let sum = d.vec4f(0, 0, 0, 0)
-        if (stride <= 1.0) {
-            for (let i = 0; i < count; i++) {
-                const off = i - av
-                const sampleY = std.clamp(cyi + off, 0, computeHeight - 1)
-                const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sampleY)))
-                sum = sum.add(texel.mul(vLayout.$.weights[off + HALF_KERNEL]))
-            }
-        } else {
-            // Area-weighted taps, as in the H pass.
-            const centerY = d.f32(cyi)
-            const width = std.min(stride, MAX_TAP_SPAN)
-            const halfSpan = width * 0.5
-            const invWidth = 1.0 / width
-            const texels = d.i32(std.ceil(width)) + 1
-            for (let i = 0; i < count; i++) {
-                const off = i - av
-                const y = centerY + d.f32(off) * stride
-                const lo = y - halfSpan
-                const hi = y + halfSpan
-                const first = d.i32(std.floor(lo + 0.5))
-                let run = d.vec4f(0, 0, 0, 0)
-                for (let j = 0; j < texels; j++) {
-                    const k = first + j
-                    const kf = d.f32(k)
-                    const cover = std.max(std.min(hi, kf + 0.5) - std.max(lo, kf - 0.5), d.f32(0))
-                    const sy = std.clamp(k, 0, computeHeight - 1)
-                    run = run.add(std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sy))).mul(cover))
+        const p = resampleLayout.$.params
+        if (d.f32(cx) < p.dst.x && d.f32(cy) < p.dst.y) {
+            const x0 = (d.f32(cx) - p.dst.z + 0.5) * p.scale.x - p.scale.z * 0.5
+            const y0 = (d.f32(cy) - p.dst.z + 0.5) * p.scale.y - p.scale.w * 0.5
+            const x1 = x0 + p.scale.z
+            const y1 = y0 + p.scale.w
+            const nx = d.i32(std.ceil((std.ceil(x1) - std.floor(x0)) * 0.5))
+            const ny = d.i32(std.ceil((std.ceil(y1) - std.floor(y0)) * 0.5))
+            let sum = d.vec4f(0, 0, 0, 0)
+            for (let jy = 0; jy < ny; jy++) {
+                const ty = areaTap(y0, y1, jy)
+                for (let jx = 0; jx < nx; jx++) {
+                    const tx = areaTap(x0, x1, jx)
+                    const uv = d.vec2f((tx.x + p.src.z) / p.src.x, (ty.x + p.src.z) / p.src.y)
+                    sum = sum.add(std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, uv, d.f32(0)).mul(tx.y * ty.y))
                 }
-                sum = sum.add(run.mul(vLayout.$.weights[off + HALF_KERNEL] * invWidth))
             }
+            std.textureStore(resampleLayout.$.dst, d.vec2u(cx, cy), sum.mul(1.0 / (p.scale.z * p.scale.w)))
         }
-        std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)
-    }).$name('gaussianBlurV')
+    }).$name('gaussianBlurArea')
 
-    return {hLayout, vLayout, kernelH, kernelV, HParams, VParams, KERNEL_SIZE}
+    // ── Halve ────────────────────────────────────────────────────────────────────────────────
+    // Each texel takes in the two source texels it covers and one more either side: four
+    // bilinear reads ¾ of a texel out from its centre weight a 4×4 block 1-3-3-1 along each
+    // axis. A plain 2×2 average would do the size, but it lets a third of the detail just under
+    // its own limit through as a false coarser pattern; this lets through a thirtieth.
+    const kernelHalve = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+        'use gpu'
+        const p = resampleLayout.$.params
+        if (d.f32(cx) < p.dst.x && d.f32(cy) < p.dst.y) {
+            // The middle of this texel's two source texels, in the source texture's texel edges
+            const u = (d.f32(cx) - p.dst.z) * 2.0 + 1.0 + p.src.z
+            const v = (d.f32(cy) - p.dst.z) * 2.0 + 1.0 + p.src.z
+            const u0 = (u - 0.75) / p.src.x
+            const u1 = (u + 0.75) / p.src.x
+            const v0 = (v - 0.75) / p.src.y
+            const v1 = (v + 0.75) / p.src.y
+            const a = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u0, v0), d.f32(0))
+            const b = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u1, v0), d.f32(0))
+            const c = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u0, v1), d.f32(0))
+            const e = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u1, v1), d.f32(0))
+            std.textureStore(resampleLayout.$.dst, d.vec2u(cx, cy), a.add(b).add(c).add(e).mul(0.25))
+        }
+    }).$name('gaussianBlurHalve')
+
+    // ── Gaussian, one axis ───────────────────────────────────────────────────────────────────
+    // The centre texel, then `pairs` reads either side, each between two texels (see
+    // FixedBlurAxis). H and V are this kernel with a different `step`.
+    const kernelGauss = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+        'use gpu'
+        const p = gaussLayout.$.params
+        if (d.f32(cx) < p.dst.x && d.f32(cy) < p.dst.y) {
+            const uv = d.vec2f(
+                (d.f32(cx) - p.dst.z + 0.5 + p.src.z) / p.src.x,
+                (d.f32(cy) - p.dst.z + 0.5 + p.src.z) / p.src.y,
+            )
+            let sum = std.textureSampleLevel(gaussLayout.$.src, gaussLayout.$.samp, uv, d.f32(0)).mul(p.centre)
+            for (let i = 0; i < p.pairs; i++) {
+                const tap = gaussLayout.$.taps[i]
+                const off = p.step.mul(tap.x)
+                const a = std.textureSampleLevel(gaussLayout.$.src, gaussLayout.$.samp, uv.add(off), d.f32(0))
+                const b = std.textureSampleLevel(gaussLayout.$.src, gaussLayout.$.samp, uv.sub(off), d.f32(0))
+                sum = sum.add(a.add(b).mul(tap.y))
+            }
+            std.textureStore(gaussLayout.$.dst, d.vec2u(cx, cy), sum)
+        }
+    }).$name('gaussianBlurAxis')
+
+    // ── Upsample ─────────────────────────────────────────────────────────────────────────────
+    // Cubic B-spline reconstruction of the level, in four bilinear reads (the sixteen texels'
+    // weights factor into two pairs per axis). Smooth where a bilinear enlargement would show
+    // the level's grid as facets on a bright spot. `scale` is source texels per output texel.
+    const kernelUpsample = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+        'use gpu'
+        const p = resampleLayout.$.params
+        if (d.f32(cx) < p.dst.x && d.f32(cy) < p.dst.y) {
+            // This texel's centre in the source image's texel-centre units
+            const px = (d.f32(cx) - p.dst.z + 0.5) * p.scale.x - 0.5
+            const py = (d.f32(cy) - p.dst.z + 0.5) * p.scale.y - 0.5
+            const bx = std.floor(px)
+            const by = std.floor(py)
+            const fx = px - bx
+            const fy = py - by
+            const ix = 1.0 - fx
+            const iy = 1.0 - fy
+            const wx0 = ix * ix * ix / 6.0
+            const wx1 = (3.0 * fx * fx * fx - 6.0 * fx * fx + 4.0) / 6.0
+            const wx3 = fx * fx * fx / 6.0
+            const wx2 = 1.0 - wx0 - wx1 - wx3
+            const wy0 = iy * iy * iy / 6.0
+            const wy1 = (3.0 * fy * fy * fy - 6.0 * fy * fy + 4.0) / 6.0
+            const wy3 = fy * fy * fy / 6.0
+            const wy2 = 1.0 - wy0 - wy1 - wy3
+            const gx0 = wx0 + wx1
+            const gx1 = wx2 + wx3
+            const gy0 = wy0 + wy1
+            const gy1 = wy2 + wy3
+            const u0 = (bx - 0.5 + wx1 / gx0 + p.src.z) / p.src.x
+            const u1 = (bx + 1.5 + wx3 / gx1 + p.src.z) / p.src.x
+            const v0 = (by - 0.5 + wy1 / gy0 + p.src.z) / p.src.y
+            const v1 = (by + 1.5 + wy3 / gy1 + p.src.z) / p.src.y
+            const a = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u0, v0), d.f32(0)).mul(gx0 * gy0)
+            const b = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u1, v0), d.f32(0)).mul(gx1 * gy0)
+            const c = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u0, v1), d.f32(0)).mul(gx0 * gy1)
+            const e = std.textureSampleLevel(resampleLayout.$.src, resampleLayout.$.samp, d.vec2f(u1, v1), d.f32(0)).mul(gx1 * gy1)
+            std.textureStore(resampleLayout.$.dst, d.vec2u(cx, cy), a.add(b).add(c).add(e))
+        }
+    }).$name('gaussianBlurUpsample')
+
+    return {resampleLayout, gaussLayout, kernelArea, kernelHalve, kernelGauss, kernelUpsample, ResampleParams, GaussParams, TapArray}
+}
+
+/** Dispatch one of a blur's kernels over `size` threads, as a timed pass when the frame is profiled. */
+function dispatchLevel(step: KitComputePipeline | undefined, size: {width: number; height: number}, timer?: GpuPassTimer): void {
+    if (!step) return
+    const writes = timer?.next('compute')
+    ;(writes ? step.withTimestampWrites(writes) : step).dispatchAtLeast(size.width, size.height)
+}
+
+type FixedBlurGraph = ReturnType<typeof buildFixedBlurGraph>
+type BlurSampler = ReturnType<TgpuRoot['createSampler']>
+/** A level as the kernels that read it see it: the texture, and its `src` rect (see the params). */
+interface BlurPyramidLevel {
+    texture: unknown
+    rect: d.v4f
 }
 
 /**
- * 2-pass separable Gaussian blur backed by compute shaders, fixed-resolution output. The
- * fragment shader samples the result at canvas-resolution screenUV (bilinear handles up/downscale).
+ * The input averaged onto the compute grid (level 0) and its halvings, each with LEVEL_PAD
+ * texels of the repeated edge around it. Shared by the fixed blur, which runs its Gaussian on
+ * one level, and the per-pixel blur, which reads whichever level each pixel's radius asks for.
+ * Textures are made when a level is first prepared, and never reallocated on resize.
+ */
+function createBlurPyramid(root: TgpuRoot, graph: FixedBlurGraph, sampler: BlurSampler, config: {
+    computeWidth: number
+    computeHeight: number
+    inputWidth: number
+    inputHeight: number
+}) {
+    const {computeWidth, computeHeight} = config
+    const {resampleLayout} = graph
+    const levels = fixedBlurLevels(computeWidth, computeHeight)
+    type Size = {width: number; height: number}
+    const padded = (size: Size): Size => ({width: size.width + 2 * LEVEL_PAD, height: size.height + 2 * LEVEL_PAD})
+    /** A level's texture as the kernels' `src`/`dst`: whole size, and the padding before the image. */
+    const levelRect = (k: number) => d.vec4f(levels[k].width + 2 * LEVEL_PAD, levels[k].height + 2 * LEVEL_PAD, LEVEL_PAD, 0)
+    /** The same for a texture that is the compute grid exactly: the output, an input read in place. */
+    const gridRect = d.vec4f(computeWidth, computeHeight, 0, 0)
+
+    const textures: {destroy(): void}[] = []
+    const levelTexture = (k: number) => {
+        const size = padded(levels[k])
+        const texture = root.createTexture({size: [size.width, size.height], format: OUTPUT_FORMAT}).$usage('storage', 'sampled')
+        textures.push(texture)
+        return texture
+    }
+    type LevelTexture = ReturnType<typeof levelTexture>
+    const held: (LevelTexture | undefined)[] = []
+
+    const areaParams = root.createUniform(graph.ResampleParams)
+    const areaPipeline = createGuardedCompute(root, (cx: number, cy: number) => {
+        'use gpu'
+        graph.kernelArea(cx, cy)
+    })
+    const halvePipeline = createGuardedCompute(root, (cx: number, cy: number) => {
+        'use gpu'
+        graph.kernelHalve(cx, cy)
+    })
+
+    // The input may be an RTT boundary allocated AFTER composition (blur-run late input, see
+    // setInputTexture). An input already the size of the compute grid is read in place as level
+    // 0, with no average onto the grid first.
+    let input: BlurInputTexture | null = null
+    let inputWidth = config.inputWidth
+    let inputHeight = config.inputHeight
+    const isDirect = () => inputWidth === computeWidth && inputHeight === computeHeight
+
+    // Bound when a level is first needed and again when what it reads changes (`source`)
+    interface Bound {step: KitComputePipeline; source?: unknown}
+    let areaStep: Bound | undefined
+    const halveSteps: (Bound | undefined)[] = []
+    const halveParams: ReturnType<typeof makeResampleParams>[] = []
+    function makeResampleParams() {
+        return root.createUniform(graph.ResampleParams)
+    }
+
+    /** Level 0 as the steps that read it see it: the input itself, or its average on the grid. */
+    function levelZero(): BlurPyramidLevel | null {
+        if (input == null) return null
+        if (isDirect()) return {texture: input, rect: gridRect}
+        held[0] ??= levelTexture(0)
+        if (areaStep?.source !== input) {
+            areaStep = {
+                source: input,
+                step: areaPipeline.with(root.createBindGroup(resampleLayout, {
+                    src: input as never, samp: sampler, dst: held[0], params: areaParams.buffer,
+                })),
+            }
+        }
+        return {texture: held[0], rect: levelRect(0)}
+    }
+
+    /** Bind what building levels 0 to `level` dispatches. Null while there is no input to read. */
+    function prepare(level: number): BlurPyramidLevel | null {
+        const zero = levelZero()
+        if (!zero) return null
+        for (let k = 1; k <= level; k++) {
+            const src = k === 1 ? zero.texture : held[k - 1]
+            if (halveSteps[k]?.source === src) continue
+            held[k] ??= levelTexture(k)
+            const params = (halveParams[k] ??= makeResampleParams())
+            params.write({src: k === 1 ? zero.rect : levelRect(k - 1), dst: levelRect(k), scale: d.vec4f(2, 2, 0, 0)})
+            halveSteps[k] = {
+                source: src,
+                step: halvePipeline.with(root.createBindGroup(resampleLayout, {
+                    src: src as never, samp: sampler, dst: held[k]!, params: params.buffer,
+                })),
+            }
+        }
+        return zero
+    }
+
+    // The box each compute pixel averages (input texels a side): its whole share of the input
+    // unless a blur narrower than that asks for less (see FixedBlurPlan.area)
+    let footprint: {x: number; y: number} | null = null
+    const writeAreaParams = () => {
+        const scaleX = inputWidth / computeWidth
+        const scaleY = inputHeight / computeHeight
+        areaParams.write({
+            src: d.vec4f(inputWidth, inputHeight, 0, 0),
+            dst: levelRect(0),
+            scale: d.vec4f(scaleX, scaleY, footprint?.x ?? scaleX, footprint?.y ?? scaleY),
+        })
+    }
+    writeAreaParams()
+
+    return {
+        levels,
+        padded,
+        levelRect,
+        gridRect,
+        levelTexture,
+        isDirect,
+        prepare,
+        /** Level `k`'s texture, once `prepare` has reached it (k ≥ 1, or 0 for an averaged input). */
+        level: (k: number) => held[k]!,
+        /** Dispatch the average onto the grid and the halvings down to `level` (after `prepare`). */
+        build(level: number, timer?: GpuPassTimer): void {
+            if (!isDirect()) dispatchLevel(areaStep?.step, padded(levels[0]), timer)
+            for (let k = 1; k <= level; k++) dispatchLevel(halveSteps[k]?.step, padded(levels[k]), timer)
+        },
+        inputSize: (): Size => ({width: inputWidth, height: inputHeight}),
+        /** The texture being blurred, as it was given. */
+        input: (): BlurInputTexture | null => input,
+        setInput(next: BlurInputTexture): void {
+            input = next
+        },
+        /** Average a smaller box than each pixel's whole share (see FixedBlurPlan.area). */
+        setFootprint(x: number, y: number): void {
+            if (footprint && footprint.x === x && footprint.y === y) return
+            footprint = {x, y}
+            writeAreaParams()
+        },
+        /** False when the size is the one it already has. */
+        setInputDimensions(width: number, height: number): boolean {
+            if (width === inputWidth && height === inputHeight) return false
+            inputWidth = width
+            inputHeight = height
+            writeAreaParams()
+            return true
+        },
+        destroy(): void {
+            for (const texture of textures) texture.destroy()
+        },
+    }
+}
+
+/**
+ * Separable Gaussian blur backed by compute shaders, fixed-resolution output. The fragment
+ * shader samples the result at canvas-resolution screenUV (bilinear handles up/downscale).
  *
  * @param root - the TypeGPU root (device).
  * @param inputTexture - source texture view to blur (typically a `convertToTexture` RTT).
  * @param inputWidth/inputHeight - source dimensions (canvas size).
  * @param onCleanup - cleanup callback registration.
- * @param halfKernel - half-kernel width (default 24 → 49 taps per pass).
+ * @param halfKernel - what a radius' size is measured against: the blur is as wide as a direct
+ *   pass of this many taps a side would make it (see `fixedBlurPassVariance`). Default 24.
  * @param computeWidth/computeHeight - fixed internal compute resolution (never reallocated).
  */
 export function createGaussianBlurCompute(
@@ -351,83 +766,136 @@ export function createGaussianBlurCompute(
     computeWidth: number = DEFAULT_COMPUTE_WIDTH,
     computeHeight: number = DEFAULT_COMPUTE_HEIGHT,
 ): GaussianBlurComputeResult {
-    const HALF_KERNEL = halfKernel
-    const graph = buildFixedBlurGraph(halfKernel, computeWidth, computeHeight)
-    const {hLayout, vLayout, kernelH, kernelV, KERNEL_SIZE} = graph
-
-    // Storage textures at fixed compute resolution. Never reallocated on resize.
-    const intermediateTex = root.createTexture({size: [computeWidth, computeHeight], format: INTERMEDIATE_FORMAT}).$usage('storage')
+    const graph = buildFixedBlurGraph()
+    const {resampleLayout, gaussLayout} = graph
+    const sampler = root.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+    })
+    // `pyramid.level(k)` is level k of the averaged input and, after the blur ran there, the
+    // blurred level; `scratch[k]` is the level between the blur's two passes.
+    const pyramid = createBlurPyramid(root, graph, sampler, {computeWidth, computeHeight, inputWidth, inputHeight})
+    const {levels, padded, levelRect, gridRect, isDirect} = pyramid
+    const scratch: (ReturnType<typeof pyramid.levelTexture> | undefined)[] = []
     const outputTex = root.createTexture({size: [computeWidth, computeHeight], format: OUTPUT_FORMAT}).$usage('storage', 'sampled')
 
-    // Two weight arrays — H at input-pixel tap spacing, V at compute-row spacing (sigma scaled
-    // by 1/scaleY), each × its plan's stride. Readonly storage (see header note on the
-    // uniform-array WGSL restriction).
-    const weightsHBuf = root.createBuffer(d.arrayOf(d.f32, KERNEL_SIZE)).$usage('storage')
-    const weightsVBuf = root.createBuffer(d.arrayOf(d.f32, KERNEL_SIZE)).$usage('storage')
-    const paramsH = root.createUniform(graph.HParams)
-    const paramsV = root.createUniform(graph.VParams)
-
     onCleanup(() => {
-        intermediateTex.destroy()
+        pyramid.destroy()
         outputTex.destroy()
     })
 
-    const vBindGroup = root.createBindGroup(vLayout, {
-        src: intermediateTex,
-        output: outputTex,
-        weights: weightsVBuf,
-        params: paramsV.buffer,
+    const paramsH = root.createUniform(graph.GaussParams)
+    const paramsV = root.createUniform(graph.GaussParams)
+    const tapsH = root.createUniform(graph.TapArray)
+    const tapsV = root.createUniform(graph.TapArray)
+
+    const gaussPipeline = createGuardedCompute(root, (cx: number, cy: number) => {
+        'use gpu'
+        graph.kernelGauss(cx, cy)
+    })
+    const upsamplePipeline = createGuardedCompute(root, (cx: number, cy: number) => {
+        'use gpu'
+        graph.kernelUpsample(cx, cy)
     })
 
-    // The V pass is input-independent → bound now. The H pass reads the source texture, which may
-    // be an RTT boundary allocated AFTER composition (blur-run late input, see setInputTexture):
-    // build its guarded pipeline once, then swap in a bound handle when the input is (re)bound.
-    const hPipeline = createGuardedCompute(root, (cx: number, cy: number) => {
-        'use gpu'
-        kernelH(cx, cy)
-    }, {size: [computeWidth, computeHeight]})
-    const vPass = createGuardedCompute(root, (cx: number, cy: number) => {
-        'use gpu'
-        kernelV(cx, cy)
-    }, {size: [computeWidth, computeHeight], bindGroup: vBindGroup})
+    // What a radius runs, bound when a radius first needs it and again when the input it reads
+    // changes. `source` records what a step that reads level 0 was bound to.
+    interface Bound {step: KitComputePipeline; source?: unknown}
+    const gaussHSteps: (Bound | undefined)[] = []
+    const gaussVSteps: (Bound | undefined)[] = []
+    const upsampleSteps: (Bound | undefined)[] = []
 
-    const computeSteps: ComputeStep[] = [hPipeline, vPass]
-    function setInputTexture(input: BlurInputTexture): void {
-        const hBindGroup = root.createBindGroup(hLayout, {
-            input: input as never,
-            intermediate: intermediateTex,
-            weights: weightsHBuf,
-            params: paramsH.buffer,
-        })
-        computeSteps[0] = hPipeline.with(hBindGroup)
+    /** Bind everything the blur at `level` dispatches. False while there is no input to read. */
+    function prepare(level: number): boolean {
+        const zero = pyramid.prepare(level)
+        if (!zero) return false
+        const src = level === 0 ? zero.texture : pyramid.level(level)
+        if (gaussHSteps[level]?.source !== src) {
+            scratch[level] ??= pyramid.levelTexture(level)
+            gaussHSteps[level] = {
+                source: src,
+                step: gaussPipeline.with(root.createBindGroup(gaussLayout, {
+                    src: src as never, samp: sampler, dst: scratch[level]!, params: paramsH.buffer, taps: tapsH.buffer,
+                })),
+            }
+        }
+        // The second pass writes the output itself at level 0; a coarser level is blurred in
+        // place and upsampled.
+        gaussVSteps[level] ??= {
+            step: gaussPipeline.with(root.createBindGroup(gaussLayout, {
+                src: scratch[level]!, samp: sampler, dst: level === 0 ? outputTex : pyramid.level(level), params: paramsV.buffer, taps: tapsV.buffer,
+            })),
+        }
+        if (level > 0 && !upsampleSteps[level]) {
+            const params = root.createUniform(graph.ResampleParams)
+            const scale = 1 / (2 ** level)
+            params.write({src: levelRect(level), dst: gridRect, scale: d.vec4f(scale, scale, 0, 0)})
+            upsampleSteps[level] = {
+                step: upsamplePipeline.with(root.createBindGroup(resampleLayout, {
+                    src: pyramid.level(level), samp: sampler, dst: outputTex, params: params.buffer,
+                })),
+            }
+        }
+        return true
     }
-    if (inputTexture != null) setInputTexture(inputTexture)
 
-    // scaleY converts blur radius (input pixels) → compute-Y pixels for the V pass.
-    let scaleY = inputHeight / computeHeight
-    let curInputWidth = inputWidth
-    let curInputHeight = inputHeight
+    let plan: FixedBlurPlan | null = null
+    // One step, so a caller holding (or copying) this array always runs the current plan: which
+    // levels are dispatched depends on the radius, and the radius can be set as late as the step
+    // before this one.
+    const computeSteps: ComputeStep[] = [(timer) => {
+        if (!plan || !prepare(plan.level)) return
+        const at = plan.level
+        pyramid.build(at, timer)
+        dispatchLevel(gaussHSteps[at]?.step, padded(levels[at]), timer)
+        dispatchLevel(gaussVSteps[at]?.step, at === 0 ? levels[0] : padded(levels[at]), timer)
+        if (at > 0) dispatchLevel(upsampleSteps[at]?.step, levels[0], timer)
+    }]
+
     let lastRadius = -1
+    /** The blur's size when it was given as a variance (`updateVariance`); a radius clears it. */
+    let variance: number | null = null
+    const packTaps = (axis: FixedBlurAxis) => {
+        const taps = []
+        for (let i = 0; i < LEVEL_PAIRS; i++) {
+            const pair = axis.pairs[i]
+            taps.push(d.vec4f(pair?.offset ?? 0, pair?.weight ?? 0, 0, 0))
+        }
+        return taps
+    }
 
-    // Per-frame weight update. Caller passes pixelRadius in INPUT (canvas) pixels; sigma = r/2 in
-    // canvas pixels. The H pass plans in input pixels, the V pass in compute rows (sigma /
-    // scaleY); both reach 3σ CANVAS pixels — stride spreads the fixed tap budget when 3σ exceeds
-    // it, instead of truncating one axis at halfKernel input pixels and the other at halfKernel
-    // compute rows (which stretched big blurs vertically on any canvas taller than computeHeight).
+    // Per-frame plan. Caller passes pixelRadius in INPUT (canvas) pixels; sigma = r/2 in canvas
+    // pixels on both axes, whatever the canvas' aspect against the compute grid's.
     function updateWeights() {
-        const pixelRadius = lastRadius < 0 ? 4 : lastRadius
-        const sigmaH = Math.max(pixelRadius * 0.5, 0.001)
-        const sigmaV = Math.max(sigmaH / scaleY, 0.001)
-        const h = buildFixedBlurPassPlan(HALF_KERNEL, sigmaH)
-        const v = buildFixedBlurPassPlan(HALF_KERNEL, sigmaV)
-        weightsHBuf.write(h.weights)
-        weightsVBuf.write(v.weights)
-        paramsH.write({activeHalf: h.activeHalf, inputWidth: curInputWidth, inputHeight: curInputHeight, stride: h.stride})
-        paramsV.write({activeHalf: v.activeHalf, stride: v.stride})
+        const input = pyramid.inputSize()
+        const next = planFixedBlur({
+            halfKernel,
+            inputWidth: input.width,
+            inputHeight: input.height,
+            computeWidth,
+            computeHeight,
+            levelCount: levels.length,
+            pixelRadius: lastRadius < 0 ? 4 : lastRadius,
+            variance: variance ?? undefined,
+        })
+        const at = next.level
+        const rect = levelRect(at)
+        pyramid.setFootprint(next.area.x, next.area.y)
+        // Level 0's first pass reads the input in place when it is already on the compute grid;
+        // its second writes the output.
+        const srcH = at === 0 && isDirect() ? gridRect : rect
+        tapsH.write(packTaps(next.x))
+        tapsV.write(packTaps(next.y))
+        paramsH.write({src: srcH, dst: rect, step: d.vec2f(1 / srcH.x, 0), centre: next.x.centre, pairs: next.x.pairs.length})
+        paramsV.write({src: rect, dst: at === 0 ? gridRect : rect, step: d.vec2f(0, 1 / rect.y), centre: next.y.centre, pairs: next.y.pairs.length})
+        plan = next
     }
 
     function updateRadius(pixelRadius: number) {
-        if (Math.abs(pixelRadius - lastRadius) < 0.01) return
+        if (variance === null && Math.abs(pixelRadius - lastRadius) < 0.01) return
+        variance = null
         lastRadius = pixelRadius
         try {
             updateWeights()
@@ -438,206 +906,286 @@ export function createGaussianBlurCompute(
         }
     }
 
+    function updateVariance(next: number) {
+        if (variance !== null && Math.abs(next - variance) <= 1e-4 * Math.max(1, next)) return
+        variance = next
+        try {
+            updateWeights()
+        } catch (e) {
+            // Not applied: the next call writes again (no variance a caller passes is negative)
+            variance = -1
+            throw e
+        }
+    }
+
     updateRadius(4)
+    if (inputTexture != null) pyramid.setInput(inputTexture)
 
     return {
         computeSteps,
         outputTexture: outputTex,
         updateRadius,
+        updateVariance,
         computeWidth,
         computeHeight,
-        setInputTexture,
+        setInputTexture: (next: BlurInputTexture) => pyramid.setInput(next),
         setInputDimensions: (newW: number, newH: number) => {
-            curInputWidth = newW
-            curInputHeight = newH
-            paramsH.patch({inputWidth: newW, inputHeight: newH})
-            const newScaleY = newH / computeHeight
-            if (Math.abs(newScaleY - scaleY) > 0.001) {
-                scaleY = newScaleY
-                // Recompute V weights to keep the blur symmetric as scaleY changes.
-                updateWeights()
-            }
+            // The same radius is a different share of the compute grid now
+            if (pyramid.setInputDimensions(newW, newH)) updateWeights()
         },
     }
 }
 
-// ── Variable-blur params. H needs input dims; V needs scaleY (both uniform-backed). Both carry
-// the detail dials: `jitter` (0–1, per-pixel tap-comb phase) and `dispersion` (signed, the
-// per-channel radius spread the chromatic variant reads). ────
-function variableHParams() {
-    return d.struct({inputWidth: d.f32, inputHeight: d.f32, jitter: d.f32, dispersion: d.f32})
+// ── Per-pixel blur ────────────────────────────────────────────────────────────────────────────
+// Each pixel has its own radius (the caller's radius map), so its Gaussian can't be shared
+// with its neighbours: it is gathered in one pass, straight from the level of the pyramid on
+// which that pixel's blur is about a texel wide. A handful of reads there (two texels each)
+// stand for the hundreds of input texels a wide radius covers, and since the level already
+// holds every one of them averaged in, nothing falls between taps. The Gaussian is given what
+// the pyramid has not already spread, as in the fixed blur.
+
+/** Levels the per-pixel blur can read: the compute grid and six halvings of it. */
+const VARIABLE_LEVELS = 7
+/**
+ * The least spread (variance, level pixels²) a pixel's Gaussian is left with on a coarser
+ * level. Narrower than this and its taps, a texel apart, would let the level's grid show.
+ */
+const VARIABLE_MIN_VARIANCE = 0.36
+/** How narrow the Gaussian gets on the grid itself: under this it is the pixel's own texel. */
+const VARIABLE_VARIANCE_FLOOR = 0.09
+/** The most reads per axis, two texels each (a canvas far off the grid's shape). */
+const VARIABLE_MAX_READS = 16
+/** A level is picked so `(rest + ¼) / 4^level` stays at or above this (see the gather). */
+const VARIABLE_LEVEL_FIT = VARIABLE_MIN_VARIANCE + 0.25
+
+/**
+ * Variance per radius² of the per-pixel blur: its taps were a `halfKernel`-a-side comb spread
+ * over the radius, weighted as a Gaussian three sigmas wide, and that is the size a radius
+ * still gives. (About 0.108: sigma is a third of the radius, less the cut at three sigmas.)
+ */
+export function variableBlurSpread(halfKernel: number): number {
+    const weights = buildFixedWeights(halfKernel)
+    let moment = 0
+    for (let i = -halfKernel; i <= halfKernel; i++) moment += weights[i + halfKernel] * i * i
+    return moment / (halfKernel * halfKernel)
 }
-function variableVParams() {
-    return d.struct({scaleY: d.f32, jitter: d.f32, dispersion: d.f32})
+
+/** The level a pixel of `radius` reads (see the gather): the CPU's copy, for tests and tools. */
+export function variableBlurLevel(radius: number, config: {
+    halfKernel: number
+    inputWidth: number
+    inputHeight: number
+    computeWidth: number
+    computeHeight: number
+}): number {
+    const direct = config.inputWidth === config.computeWidth && config.inputHeight === config.computeHeight
+    const variance = radius * radius * variableBlurSpread(config.halfKernel)
+    const scaleX = config.inputWidth / config.computeWidth
+    const scaleY = config.inputHeight / config.computeHeight
+    const base = direct ? 0 : AREA_VARIANCE
+    const rest = Math.max(Math.min(variance / (scaleX * scaleX), variance / (scaleY * scaleY)) - base, 0)
+    const top = Math.min(fixedBlurLevels(config.computeWidth, config.computeHeight).length, VARIABLE_LEVELS) - 1
+    return Math.min(Math.max(Math.floor(0.5 * Math.log2((rest + 0.25) / VARIABLE_LEVEL_FIT)), 0), top)
+}
+
+function variableParams() {
+    return d.struct({
+        /** Input (canvas) pixels per compute pixel, along each axis. */
+        scale: d.vec2f,
+        /** Variance per radius² (see `variableBlurSpread`). */
+        spread: d.f32,
+        /** Variance (compute pixels²) the average onto the grid already has: 0 for an input read in place. */
+        base: d.f32,
+        /** The coarsest level there is to read. */
+        maxLevel: d.f32,
+        /** Signed per-channel radius spread, read by the chromatic kernel. */
+        dispersion: d.f32,
+        /** The jitter dial, 0–1 (see the kernel). */
+        jitter: d.f32,
+        /** One tap spacing of the comb a radius is measured against, as a share of the radius: 1 / halfKernel. */
+        tap: d.f32,
+        /** One compute pixel as a share of the grid: 1 / its size. */
+        texel: d.vec2f,
+    })
 }
 
 export interface VariableBlurGraphOptions {
     /**
      * Blur red, green and blue by different radii (`radius × (1 ± dispersion)`) for a defocus
-     * colour fringe. A build-time variant — three loads per tap instead of one — so callers only
+     * colour fringe. A build-time variant — three gathers instead of one — so callers only
      * enable it while the dispersion is non-zero.
      */
     chromatic?: boolean
 }
 
 /**
- * GPU-free construction of the variable-blur node graph. The tap comb is dithered by
- * interleaved gradient noise (Jimenez 2014) scaled by the runtime `jitter` uniform — at 0 the
- * offsets are exactly the undithered comb. `options.chromatic` selects the three-radius kernel
- * bodies (comptime), so enabling it changes the emitted WGSL.
+ * GPU-free construction of the per-pixel blur's node graph: one kernel that reads the radius
+ * map and gathers each pixel's Gaussian from the pyramid's levels. `options.chromatic` selects
+ * the three-radius kernel body (comptime), so enabling it changes the emitted WGSL.
  */
-export function buildVariableBlurGraph(
-    halfKernel: number,
-    computeWidth: number,
-    computeHeight: number,
-    options: VariableBlurGraphOptions = {},
-) {
-    const KERNEL_SIZE = halfKernel * 2 + 1
-    const HALF_KERNEL = halfKernel
-    const invHalf = 1.0 / HALF_KERNEL
+export function buildVariableBlurGraph(options: VariableBlurGraphOptions = {}) {
     const chromatic = options.chromatic === true
-    const HParams = variableHParams()
-    const VParams = variableVParams()
+    const Params = variableParams()
+    const Rects = d.arrayOf(d.vec4f, VARIABLE_LEVELS)
 
-    const hLayout = tgpu.bindGroupLayout({
+    const layout = tgpu.bindGroupLayout({
         blurMap: {storageTexture: d.textureStorage2d(BLUR_MAP_FORMAT, 'read-only')},
-        input: {texture: d.texture2d(d.f32)},
-        intermediate: {storageTexture: d.textureStorage2d(INTERMEDIATE_FORMAT, 'write-only')},
-        weights: {storage: d.arrayOf(d.f32, KERNEL_SIZE), access: 'readonly'},
-        params: {uniform: HParams},
-    })
-    const vLayout = tgpu.bindGroupLayout({
-        blurMap: {storageTexture: d.textureStorage2d(BLUR_MAP_FORMAT, 'read-only')},
-        src: {storageTexture: d.textureStorage2d(INTERMEDIATE_FORMAT, 'read-only')},
+        src: {texture: d.texture2d(d.f32)},
+        level0: {texture: d.texture2d(d.f32)},
+        level1: {texture: d.texture2d(d.f32)},
+        level2: {texture: d.texture2d(d.f32)},
+        level3: {texture: d.texture2d(d.f32)},
+        level4: {texture: d.texture2d(d.f32)},
+        level5: {texture: d.texture2d(d.f32)},
+        level6: {texture: d.texture2d(d.f32)},
+        samp: {sampler: 'filtering'},
         output: {storageTexture: d.textureStorage2d(OUTPUT_FORMAT, 'write-only')},
-        weights: {storage: d.arrayOf(d.f32, KERNEL_SIZE), access: 'readonly'},
-        params: {uniform: VParams},
+        rects: {uniform: Rects},
+        params: {uniform: Params},
     })
 
-    // ── Horizontal pass ──────────────────────────────────────────────────────────────────
-    // Per-pixel blur radius from the map; tap offsets in input pixels = (i + jitter)/halfKernel ×
-    // radius. Below the passthrough threshold the pixel is a sharp single-tap copy.
-    const kernelHPlain = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    // One pixel's Gaussian on one level. `f` is the pixel's centre in the level's texel-centre
+    // units, `variance` the Gaussian's along each axis in the level's texels². It is a Gaussian
+    // over whole texels, centred on the pixel's own position, cut where a texel would be three
+    // sigmas out: n reads of two texels each cover the n texels either side. A texel's weight is
+    // the one before it times a ratio that itself shrinks by a fixed ratio per texel (the
+    // exponent is quadratic), so the loop needs no exp of its own.
+    const gatherLevel = tgpu.fn([d.texture2d(d.f32), d.vec4f, d.vec2f, d.vec2f], d.vec4f)((level, rect, f, variance) => {
         'use gpu'
-        const p = hLayout.$.params
-        const blurRadius = std.textureLoad(hLayout.$.blurMap, d.vec2u(cx, cy)).r
-        const inputCx = (d.f32(cx) + 0.5) * p.inputWidth / computeWidth - 0.5
-        const inputCy = (d.f32(cy) + 0.5) * p.inputHeight / computeHeight - 0.5
-        const inputWm1 = d.i32(p.inputWidth - 1)
-        const inputHm1 = d.i32(p.inputHeight - 1)
-        const inputCyI = std.clamp(d.i32(std.round(inputCy)), 0, inputHm1)
-        if (blurRadius < PASSTHROUGH_THRESHOLD) {
-            const cxClamp = std.clamp(d.i32(std.round(inputCx)), 0, inputWm1)
-            const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(cxClamp), d.u32(inputCyI)), 0)
-            std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), texel)
-        } else {
-            // Per-pixel comb shift in [-0.5, 0.5) tap spacings × jitter (interleaved gradient
-            // noise, Jimenez 2014) — decorrelates the fixed tap comb's moiré into fine noise.
-            const jitterH = (std.fract(52.9829189 * std.fract(d.f32(cx) * 0.06711056 + d.f32(cy) * 0.00583715)) - 0.5) * p.jitter
-            let sum = d.vec4f(0, 0, 0, 0)
-            for (let i = -HALF_KERNEL; i <= HALF_KERNEL; i++) {
-                const offset = (d.f32(i) + jitterH) * invHalf * blurRadius
-                const sampleX = std.clamp(d.i32(std.round(inputCx + offset)), 0, inputWm1)
-                const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(sampleX), d.u32(inputCyI)), 0)
-                sum = sum.add(texel.mul(hLayout.$.weights[i + HALF_KERNEL]))
+        const ix = std.floor(f.x)
+        const iy = std.floor(f.y)
+        const nx = d.i32(std.clamp(std.ceil(3.0 * std.sqrt(variance.x)), d.f32(1), d.f32(VARIABLE_MAX_READS)))
+        const ny = d.i32(std.clamp(std.ceil(3.0 * std.sqrt(variance.y)), d.f32(1), d.f32(VARIABLE_MAX_READS)))
+        const kx = 0.5 / variance.x
+        const ky = 0.5 / variance.y
+        // The first texel read on each axis: how far it is from the pixel, and its weight
+        const x0 = 1.0 - d.f32(nx) - (f.x - ix)
+        const y0 = 1.0 - d.f32(ny) - (f.y - iy)
+        const wx0 = std.exp(-kx * x0 * x0)
+        const wy0 = std.exp(-ky * y0 * y0)
+        const rx0 = std.exp(-kx * (2.0 * x0 + 1.0))
+        const ry0 = std.exp(-ky * (2.0 * y0 + 1.0))
+        const qx = std.exp(-2.0 * kx)
+        const qy = std.exp(-2.0 * ky)
+        // Texel edges of the first texel read, in the level's texture
+        const left = ix + 1.0 - d.f32(nx) + 0.5 + rect.z
+        const top = iy + 1.0 - d.f32(ny) + 0.5 + rect.z
+        let sum = d.vec4f(0, 0, 0, 0)
+        let total = d.f32(0)
+        let wy = wy0
+        let ry = ry0
+        for (let jy = 0; jy < ny; jy++) {
+            const wya = wy
+            const wyb = wya * ry
+            ry = ry * qy
+            wy = wyb * ry
+            ry = ry * qy
+            const rowWeight = wya + wyb
+            const v = (top + d.f32(jy) * 2.0 + wyb / std.max(rowWeight, 1e-30)) / rect.y
+            let wx = wx0
+            let rx = rx0
+            for (let jx = 0; jx < nx; jx++) {
+                const wxa = wx
+                const wxb = wxa * rx
+                rx = rx * qx
+                wx = wxb * rx
+                rx = rx * qx
+                const columnWeight = wxa + wxb
+                const u = (left + d.f32(jx) * 2.0 + wxb / std.max(columnWeight, 1e-30)) / rect.x
+                const w = columnWeight * rowWeight
+                sum = sum.add(std.textureSampleLevel(level, layout.$.samp, d.vec2f(u, v), d.f32(0)).mul(w))
+                total = total + w
             }
-            std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
         }
-    }).$name('variableBlurH')
+        return sum.mul(1.0 / std.max(total, 1e-30))
+    }).$name('variableBlurLevel')
 
-    // Chromatic variant: red taps spread by (1 + dispersion), blue by (1 − dispersion), green by
-    // the plain radius — three loads per tap, recombined per channel. Alpha takes the widest of the
-    // three taps' coverage, so a channel that spreads past green never outgrows the alpha it is
-    // unpremultiplied by (no blown-out fringe over a transparent child).
-    const kernelHChromatic = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    // One pixel's blur. `at` is the pixel's centre in compute pixels, `radius` its blur in
+    // input pixels. The level is the coarsest that leaves the Gaussian VARIABLE_MIN_VARIANCE
+    // wide on the axis it is narrower on. A blur narrower than the average onto the grid already
+    // is can't come from the levels at all: it is the input itself at the pixel's centre, mixed
+    // with the grid's average by how much of that average's spread was asked for.
+    const gather = tgpu.fn([d.vec2f, d.f32], d.vec4f)((at, radius) => {
         'use gpu'
-        const p = hLayout.$.params
-        const blurRadius = std.textureLoad(hLayout.$.blurMap, d.vec2u(cx, cy)).r
-        const inputCx = (d.f32(cx) + 0.5) * p.inputWidth / computeWidth - 0.5
-        const inputCy = (d.f32(cy) + 0.5) * p.inputHeight / computeHeight - 0.5
-        const inputWm1 = d.i32(p.inputWidth - 1)
-        const inputHm1 = d.i32(p.inputHeight - 1)
-        const inputCyI = std.clamp(d.i32(std.round(inputCy)), 0, inputHm1)
-        if (blurRadius < PASSTHROUGH_THRESHOLD) {
-            const cxClamp = std.clamp(d.i32(std.round(inputCx)), 0, inputWm1)
-            const texel = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(cxClamp), d.u32(inputCyI)), 0)
-            std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), texel)
+        const p = layout.$.params
+        const variance = radius * radius * p.spread
+        const askX = variance / (p.scale.x * p.scale.x)
+        const askY = variance / (p.scale.y * p.scale.y)
+        // What the average onto the grid has not already spread, in compute pixels² per axis
+        const restX = std.max(askX - p.base, d.f32(0))
+        const restY = std.max(askY - p.base, d.f32(0))
+        // k halvings add (4^k - 1) / 4, so on level k the Gaussian has (rest + ¼) / 4^k - ¼ left
+        const fit = (std.min(restX, restY) + 0.25) / VARIABLE_LEVEL_FIT
+        const level = std.clamp(std.floor(0.5 * std.log2(fit)), d.f32(0), p.maxLevel)
+        const size = std.exp2(level)
+        const left = d.vec2f(
+            std.max((restX + 0.25) / (size * size) - 0.25, VARIABLE_VARIANCE_FLOOR),
+            std.max((restY + 0.25) / (size * size) - 0.25, VARIABLE_VARIANCE_FLOOR),
+        )
+        const index = d.i32(level)
+        const rect = layout.$.rects[index]
+        const f = d.vec2f(at.x / size - 0.5, at.y / size - 0.5)
+        let color = d.vec4f(0, 0, 0, 0)
+        if (index === 0) {
+            color = gatherLevel(layout.$.level0, rect, f, left)
+        } else if (index === 1) {
+            color = gatherLevel(layout.$.level1, rect, f, left)
+        } else if (index === 2) {
+            color = gatherLevel(layout.$.level2, rect, f, left)
+        } else if (index === 3) {
+            color = gatherLevel(layout.$.level3, rect, f, left)
+        } else if (index === 4) {
+            color = gatherLevel(layout.$.level4, rect, f, left)
+        } else if (index === 5) {
+            color = gatherLevel(layout.$.level5, rect, f, left)
         } else {
-            const jitterH = (std.fract(52.9829189 * std.fract(d.f32(cx) * 0.06711056 + d.f32(cy) * 0.00583715)) - 0.5) * p.jitter
-            const radiusR = blurRadius * (1.0 + p.dispersion)
-            const radiusB = blurRadius * (1.0 - p.dispersion)
-            let sum = d.vec4f(0, 0, 0, 0)
-            for (let i = -HALF_KERNEL; i <= HALF_KERNEL; i++) {
-                const t = (d.f32(i) + jitterH) * invHalf
-                const xG = std.clamp(d.i32(std.round(inputCx + t * blurRadius)), 0, inputWm1)
-                const xR = std.clamp(d.i32(std.round(inputCx + t * radiusR)), 0, inputWm1)
-                const xB = std.clamp(d.i32(std.round(inputCx + t * radiusB)), 0, inputWm1)
-                const texG = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xG), d.u32(inputCyI)), 0)
-                const texR = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xR), d.u32(inputCyI)), 0)
-                const texB = std.textureLoad(hLayout.$.input, d.vec2u(d.u32(xB), d.u32(inputCyI)), 0)
-                const texel = d.vec4f(texR.x, texG.y, texB.z, std.max(std.max(texR.w, texG.w), texB.w))
-                sum = sum.add(texel.mul(hLayout.$.weights[i + HALF_KERNEL]))
-            }
-            std.textureStore(hLayout.$.intermediate, d.vec2u(cx, cy), sum)
+            color = gatherLevel(layout.$.level6, rect, f, left)
         }
-    }).$name('variableBlurHChromatic')
+        const own = std.max(askX, askY)
+        if (own < p.base) {
+            const sharp = std.textureSampleLevel(layout.$.src, layout.$.samp, d.vec2f(at.x * p.texel.x, at.y * p.texel.y), d.f32(0))
+            const share = own / p.base
+            color = sharp.mul(1.0 - share).add(color.mul(share))
+        }
+        return color
+    }).$name('variableBlurGather')
 
-    // ── Vertical pass ────────────────────────────────────────────────────────────────────
-    // Tap offsets in compute-Y pixels (= radiusInput / scaleY). Different noise phase than H so
-    // the two combs don't correlate.
-    const kernelVPlain = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    // The jitter dial: each pixel's Gaussian is centred up to half a tap spacing off the pixel,
+    // by interleaved gradient noise (Jimenez 2014). It once hid the banding of a comb of taps;
+    // there is no comb now, and what is left of it is its look, a fine grain where the blur is
+    // wide. At 0 the centre is the pixel's own.
+    const jittered = tgpu.fn([d.u32, d.u32, d.f32], d.vec2f)((cx, cy, radius) => {
         'use gpu'
-        const blurRadius = std.textureLoad(vLayout.$.blurMap, d.vec2u(cx, cy)).r
-        if (blurRadius < PASSTHROUGH_THRESHOLD) {
-            const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, cy))
-            std.textureStore(vLayout.$.output, d.vec2u(cx, cy), texel)
-        } else {
-            const yi = d.i32(cy)
-            const radiusComputeY = blurRadius / vLayout.$.params.scaleY
-            const jitterV = (std.fract(52.9829189 * std.fract(d.f32(cx) * 0.00583715 + d.f32(cy) * 0.06711056)) - 0.5) * vLayout.$.params.jitter
-            let sum = d.vec4f(0, 0, 0, 0)
-            for (let i = -HALF_KERNEL; i <= HALF_KERNEL; i++) {
-                const offset = (d.f32(i) + jitterV) * invHalf * radiusComputeY
-                const sampleY = std.clamp(yi + d.i32(std.round(offset)), 0, computeHeight - 1)
-                const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(sampleY)))
-                sum = sum.add(texel.mul(vLayout.$.weights[i + HALF_KERNEL]))
-            }
-            std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)
-        }
-    }).$name('variableBlurV')
+        const p = layout.$.params
+        const nx = std.fract(52.9829189 * std.fract(d.f32(cx) * 0.06711056 + d.f32(cy) * 0.00583715)) - 0.5
+        const ny = std.fract(52.9829189 * std.fract(d.f32(cx) * 0.00583715 + d.f32(cy) * 0.06711056)) - 0.5
+        const reach = radius * p.jitter * p.tap
+        return d.vec2f(d.f32(cx) + 0.5 + nx * reach / p.scale.x, d.f32(cy) + 0.5 + ny * reach / p.scale.y)
+    }).$name('variableBlurCentre')
 
-    const kernelVChromatic = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+    const kernelPlain = tgpu.fn([d.u32, d.u32])((cx, cy) => {
         'use gpu'
-        const blurRadius = std.textureLoad(vLayout.$.blurMap, d.vec2u(cx, cy)).r
-        if (blurRadius < PASSTHROUGH_THRESHOLD) {
-            const texel = std.textureLoad(vLayout.$.src, d.vec2u(cx, cy))
-            std.textureStore(vLayout.$.output, d.vec2u(cx, cy), texel)
-        } else {
-            const yi = d.i32(cy)
-            const p = vLayout.$.params
-            const radiusComputeY = blurRadius / p.scaleY
-            const radiusR = radiusComputeY * (1.0 + p.dispersion)
-            const radiusB = radiusComputeY * (1.0 - p.dispersion)
-            const jitterV = (std.fract(52.9829189 * std.fract(d.f32(cx) * 0.00583715 + d.f32(cy) * 0.06711056)) - 0.5) * p.jitter
-            let sum = d.vec4f(0, 0, 0, 0)
-            for (let i = -HALF_KERNEL; i <= HALF_KERNEL; i++) {
-                const t = (d.f32(i) + jitterV) * invHalf
-                const yG = std.clamp(yi + d.i32(std.round(t * radiusComputeY)), 0, computeHeight - 1)
-                const yR = std.clamp(yi + d.i32(std.round(t * radiusR)), 0, computeHeight - 1)
-                const yB = std.clamp(yi + d.i32(std.round(t * radiusB)), 0, computeHeight - 1)
-                const texG = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yG)))
-                const texR = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yR)))
-                const texB = std.textureLoad(vLayout.$.src, d.vec2u(cx, d.u32(yB)))
-                const texel = d.vec4f(texR.x, texG.y, texB.z, std.max(std.max(texR.w, texG.w), texB.w))
-                sum = sum.add(texel.mul(vLayout.$.weights[i + HALF_KERNEL]))
-            }
-            std.textureStore(vLayout.$.output, d.vec2u(cx, cy), sum)
-        }
-    }).$name('variableBlurVChromatic')
+        const radius = std.textureLoad(layout.$.blurMap, d.vec2u(cx, cy)).x
+        std.textureStore(layout.$.output, d.vec2u(cx, cy), gather(jittered(cx, cy, radius), radius))
+    }).$name('variableBlur')
 
-    const kernelH = chromatic ? kernelHChromatic : kernelHPlain
-    const kernelV = chromatic ? kernelVChromatic : kernelVPlain
-    return {hLayout, vLayout, kernelH, kernelV, HParams, VParams, KERNEL_SIZE}
+    // Chromatic variant: red spread by (1 + dispersion), blue by (1 − dispersion), green by the
+    // plain radius: three gathers, recombined per channel. Alpha takes the widest of the three,
+    // so a channel that spreads past green never outgrows the alpha it is unpremultiplied by
+    // (no blown-out fringe over a transparent child).
+    const kernelChromatic = tgpu.fn([d.u32, d.u32])((cx, cy) => {
+        'use gpu'
+        const p = layout.$.params
+        const radius = std.textureLoad(layout.$.blurMap, d.vec2u(cx, cy)).x
+        const at = jittered(cx, cy, radius)
+        const green = gather(at, radius)
+        const red = gather(at, radius * (1.0 + p.dispersion))
+        const blue = gather(at, radius * (1.0 - p.dispersion))
+        const alpha = std.max(std.max(red.w, green.w), blue.w)
+        std.textureStore(layout.$.output, d.vec2u(cx, cy), d.vec4f(red.x, green.y, blue.z, alpha))
+    }).$name('variableBlurChromatic')
+
+    return {layout, kernel: chromatic ? kernelChromatic : kernelPlain, Params, Rects}
 }
 
 /**
@@ -646,8 +1194,9 @@ export function buildVariableBlurGraph(
  * pixel. The CALLER fills the map in their own compute pass by binding `blurMapTexture` to a
  * write-only storage-texture entry (the `blurMapWriteNode` replacement).
  *
+ * @param halfKernel - what a radius' size is measured against (see `variableBlurSpread`).
  * @param options.chromatic - the three-radius (per-channel) kernel variant; baked into the WGSL.
- * @param options.jitter - initial tap-comb jitter (0–1, runtime; `setDetail` changes it per frame).
+ * @param options.jitter - initial jitter dial (0–1, runtime; `setDetail` changes it per frame).
  */
 export function createVariableGaussianBlurCompute(
     root: TgpuRoot,
@@ -660,61 +1209,91 @@ export function createVariableGaussianBlurCompute(
     computeHeight: number = DEFAULT_COMPUTE_HEIGHT,
     options?: {chromatic?: boolean; jitter?: number},
 ): VariableBlurComputeResult {
-    const HALF_KERNEL = halfKernel
-    const graph = buildVariableBlurGraph(halfKernel, computeWidth, computeHeight, {chromatic: options?.chromatic})
-    const {hLayout, vLayout, kernelH, kernelV, KERNEL_SIZE} = graph
+    const fixed = buildFixedBlurGraph()
+    const graph = buildVariableBlurGraph({chromatic: options?.chromatic})
+    const sampler = root.createSampler({
+        magFilter: 'linear',
+        minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+    })
+    const pyramid = createBlurPyramid(root, fixed, sampler, {computeWidth, computeHeight, inputWidth, inputHeight})
+    // Every level is built every time: a pixel's radius is only known on the GPU, and the
+    // coarse ones are a few thousand texels between them
+    const top = Math.min(pyramid.levels.length, VARIABLE_LEVELS) - 1
 
-    // All storage textures at fixed compute resolution.
     const blurMapTex = root.createTexture({size: [computeWidth, computeHeight], format: BLUR_MAP_FORMAT}).$usage('storage')
-    const intermediateTex = root.createTexture({size: [computeWidth, computeHeight], format: INTERMEDIATE_FORMAT}).$usage('storage')
     const outputTex = root.createTexture({size: [computeWidth, computeHeight], format: OUTPUT_FORMAT}).$usage('storage', 'sampled')
-
-    // Bell-curve weights (shape only — tap spread is scaled by per-pixel radius). Written once.
-    const weightsBuf = root.createBuffer(d.arrayOf(d.f32, KERNEL_SIZE)).$usage('storage')
-    weightsBuf.write(buildFixedWeights(HALF_KERNEL))
-
-    const paramsH = root.createUniform(graph.HParams)
-    const paramsV = root.createUniform(graph.VParams)
-    const detail = {jitter: options?.jitter ?? 0, dispersion: 0}
-    paramsH.write({inputWidth, inputHeight, ...detail})
-    paramsV.write({scaleY: inputHeight / computeHeight, ...detail})
-
     onCleanup(() => {
+        pyramid.destroy()
         blurMapTex.destroy()
-        intermediateTex.destroy()
         outputTex.destroy()
     })
 
-    const vBindGroup = root.createBindGroup(vLayout, {
-        blurMap: blurMapTex,
-        src: intermediateTex,
-        output: outputTex,
-        weights: weightsBuf,
-        params: paramsV.buffer,
-    })
-
-    // H pass reads the source texture (blur-run late input, see setInputTexture); V pass does not.
-    const hPipeline: KitComputePipeline = createGuardedCompute(root, (cx: number, cy: number) => {
-        'use gpu'
-        kernelH(cx, cy)
-    }, {size: [computeWidth, computeHeight]})
-    const vPass: KitComputePipeline = createGuardedCompute(root, (cx: number, cy: number) => {
-        'use gpu'
-        kernelV(cx, cy)
-    }, {size: [computeWidth, computeHeight], bindGroup: vBindGroup})
-
-    const computeSteps: ComputeStep[] = [hPipeline, vPass]
-    function setInputTexture(input: BlurInputTexture): void {
-        const hBindGroup = root.createBindGroup(hLayout, {
-            blurMap: blurMapTex,
-            input: input as never,
-            intermediate: intermediateTex,
-            weights: weightsBuf,
-            params: paramsH.buffer,
+    const params = root.createUniform(graph.Params)
+    const rects = root.createUniform(graph.Rects)
+    const spread = variableBlurSpread(halfKernel)
+    const detail = {jitter: options?.jitter ?? 0, dispersion: 0}
+    // Written by the step, not when a value is set: a queue write made while the frame's steps
+    // are being collected counts as new content for every pass
+    let paramsStale = true
+    const writeParams = () => {
+        const input = pyramid.inputSize()
+        params.write({
+            scale: d.vec2f(input.width / computeWidth, input.height / computeHeight),
+            spread,
+            base: pyramid.isDirect() ? 0 : AREA_VARIANCE,
+            maxLevel: top,
+            dispersion: detail.dispersion,
+            jitter: detail.jitter,
+            tap: 1 / halfKernel,
+            texel: d.vec2f(1 / computeWidth, 1 / computeHeight),
         })
-        computeSteps[0] = hPipeline.with(hBindGroup)
+        paramsStale = false
     }
-    if (inputTexture != null) setInputTexture(inputTexture)
+
+    const pipeline: KitComputePipeline = createGuardedCompute(root, (cx: number, cy: number) => {
+        'use gpu'
+        graph.kernel(cx, cy)
+    }, {size: [computeWidth, computeHeight]})
+
+    // Bound when first run, and again when the input is another texture
+    let bound: {step: KitComputePipeline; source: unknown} | undefined
+    const computeSteps: ComputeStep[] = [(timer) => {
+        const zero = pyramid.prepare(top)
+        const source = pyramid.input()
+        if (!zero || source == null) return
+        if (!bound || bound.source !== source) {
+            // Slots past the coarsest level repeat it; the kernel never reads past `maxLevel`
+            const slot = (k: number) => (Math.min(k, top) === 0 ? zero : {texture: pyramid.level(Math.min(k, top)), rect: pyramid.levelRect(Math.min(k, top))})
+            const slots = Array.from({length: VARIABLE_LEVELS}, (_, k) => slot(k))
+            rects.write(slots.map((s) => s.rect))
+            bound = {
+                source,
+                step: pipeline.with(root.createBindGroup(graph.layout, {
+                    blurMap: blurMapTex,
+                    src: source as never,
+                    level0: slots[0].texture as never,
+                    level1: slots[1].texture as never,
+                    level2: slots[2].texture as never,
+                    level3: slots[3].texture as never,
+                    level4: slots[4].texture as never,
+                    level5: slots[5].texture as never,
+                    level6: slots[6].texture as never,
+                    samp: sampler,
+                    output: outputTex,
+                    rects: rects.buffer,
+                    params: params.buffer,
+                })),
+            }
+        }
+        if (paramsStale) writeParams()
+        pyramid.build(top, timer)
+        const step = bound.step
+        const writes = timer?.next('compute')
+        ;(writes ? step.withTimestampWrites(writes) : step).dispatch()
+    }]
+    if (inputTexture != null) pyramid.setInput(inputTexture)
 
     return {
         computeSteps,
@@ -722,17 +1301,15 @@ export function createVariableGaussianBlurCompute(
         blurMapTexture: blurMapTex,
         computeWidth,
         computeHeight,
-        setInputTexture,
+        setInputTexture: (next: BlurInputTexture) => pyramid.setInput(next),
         setInputDimensions: (newW: number, newH: number) => {
-            paramsH.patch({inputWidth: newW, inputHeight: newH})
-            paramsV.patch({scaleY: newH / computeHeight})
+            if (pyramid.setInputDimensions(newW, newH)) paramsStale = true
         },
         setDetail: (jitter: number, dispersion: number) => {
             if (jitter === detail.jitter && dispersion === detail.dispersion) return
             detail.jitter = jitter
             detail.dispersion = dispersion
-            paramsH.patch({jitter, dispersion})
-            paramsV.patch({jitter, dispersion})
+            paramsStale = true
         },
     }
 }
@@ -967,17 +1544,17 @@ const BRIGHT_FORMAT = 'rgba16float' as const
 
 /**
  * The bloom pre-pass graph with a UNIFORM blur radius: bright-extract the canvas-res child RTT into
- * `brightMap` and write `params.size` into every texel of `blurMap`.
+ * `brightMap`. It writes no radius map: with one radius for the frame the bloom runs the fixed
+ * blur, which takes its size on the CPU.
  *
  * `kernelName` is the emitted WGSL fn name — pass the consumer's existing name so its snapshot
  * doesn't move.
  */
 export function buildBloomExtractGraph(computeWidth: number, computeHeight: number, kernelName: string) {
-    const Params = d.struct({threshold: d.f32, size: d.f32, ...MAP_SOURCE_DIM_FIELDS})
+    const Params = d.struct({threshold: d.f32, ...MAP_SOURCE_DIM_FIELDS})
     const layout = tgpu.bindGroupLayout({
         childTexture: {texture: d.texture2d(d.f32)},
         brightMap: {storageTexture: d.textureStorage2d(BRIGHT_FORMAT, 'write-only')},
-        blurMap: {storageTexture: d.textureStorage2d(BLUR_MAP_FORMAT, 'write-only')},
         params: {uniform: Params},
     })
 
@@ -989,7 +1566,6 @@ export function buildBloomExtractGraph(computeWidth: number, computeHeight: numb
             d.vec2f(p.inputWidth, p.inputHeight), d.vec2f(computeWidth, computeHeight), p.threshold,
         )
         std.textureStore(layout.$.brightMap, d.vec2u(cx, cy), bright)
-        std.textureStore(layout.$.blurMap, d.vec2u(cx, cy), d.vec4f(p.size, 0.0, 0.0, 1.0))
     }).$name(kernelName)
 
     return {layout, kernel, Params}
@@ -1113,6 +1689,8 @@ export function withFixedBlurCompute(params: GpuFragmentParams, config: FixedBlu
     })
 
     return {
+        // A blur of what it reads and nothing else: not collected while its layer is faded out
+        pure: true,
         outputs: {childTexture, [outputKey]: blurredTexture},
         bindInputs: (resolve) => {
             const src = resolve(childTexture.key)
@@ -1122,8 +1700,10 @@ export function withFixedBlurCompute(params: GpuFragmentParams, config: FixedBlu
         getComputeNodes: () => {
             const radius = config.radius()
             if (reuse.same([childTexture], radius)) return []
-            gaussian.updateRadius(radius)
-            return gaussian.computeSteps
+            // The radius is written as a step of the dispatch: it's this blur's own buffers, not
+            // new content for the frame's passes (the renderer counts other queue writes as
+            // content, and would redraw a still child for every step of an animated radius)
+            return [() => gaussian.updateRadius(radius), ...gaussian.computeSteps]
         },
     }
 }
@@ -1190,16 +1770,23 @@ export function withVariableBlurCompute(params: GpuFragmentParams, config: Varia
         }, {...fillStepOpts, bindGroup: root.createBindGroup(fill.layout as never, {blurMap, params: fillParams.buffer} as never)})
 
     const reuse = computeReuse()
+    // The radius map is made from the fill's values (and the map source), not from the child: a
+    // still map under a moving child is filled once
+    const mapReuse = computeReuse()
     onResize(({width, height}) => {
         canvas = canvasPixels({width, height})
         variable.setInputDimensions(canvas.width, canvas.height)
         reuse.reset()
+        mapReuse.reset()
     })
 
     return {
+        // A blur of what it reads and nothing else: not collected while its layer is faded out
+        pure: true,
         outputs: {childTexture, [outputKey]: blurredTexture},
         bindInputs: (resolve) => {
             reuse.reset()
+            mapReuse.reset()
             const src = resolve(childTexture.key)
             if (src) variable.setInputTexture(src.texture as never)
             if (!source) return
@@ -1217,9 +1804,10 @@ export function withVariableBlurCompute(params: GpuFragmentParams, config: Varia
             // Same child, map source and values as the last dispatch: the result is already there
             if (reuse.same([childTexture, source?.sourceTexture], [values, dials])) return []
             if (dials) variable.setDetail(dials.jitter, dials.dispersion)
+            if (mapReuse.same([source?.sourceTexture], values)) return variable.computeSteps
             // The params write is a step of the dispatch: it's this compute's own buffer, not new
             // content for the frame's passes (the renderer counts other queue writes as content).
-            // Then fill the radius map; the variable H/V passes read it per pixel.
+            // Then fill the radius map; the blur reads it per pixel.
             return [() => fillParams.write(values as never), fillStep, ...variable.computeSteps]
         },
     }
@@ -1247,10 +1835,10 @@ export interface BloomComputeConfig {
 /**
  * A bloom: bright-extract the child at aspect-aware compute resolution, then blur the extract.
  *
- * The blur's input dimensions ARE its compute dimensions here (scaleY 1), so the H pass maps 1:1 and
- * the blur never needs `setInputDimensions` — only the extract kernel's canvas dims change on
- * resize. Tap jitter is on: the bloom radius is large and a fixed tap comb beats against periodic
- * content as halo moiré.
+ * The blur's input dimensions ARE its compute dimensions here, so it reads the extract in place
+ * and never needs `setInputDimensions` — only the extract kernel's canvas dims change on resize.
+ * A bloom with one radius for the frame runs the fixed blur; one whose radius comes from a map
+ * runs the per-pixel blur.
  */
 export function withBloomCompute(params: GpuFragmentParams, config: BloomComputeConfig): BlurComputeNode | null {
     const {childNode, gpu, convertToTexture, registerComputeTexture, onCleanup, onResize, dimensions} = params
@@ -1268,10 +1856,20 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
     const brightBuffer = root.createTexture({size: [res.width, res.height], format: BRIGHT_FORMAT}).$usage('storage', 'sampled')
     onCleanup(() => brightBuffer.destroy())
 
-    const variable = createVariableGaussianBlurCompute(
-        root, brightBuffer, res.width, res.height, onCleanup, undefined, res.width, res.height, {jitter: 1},
-    )
-    const blurredTexture = registerComputeTexture(variable.outputTexture)
+    const graph = mapInfo && config.buildExtractMap
+        ? config.buildExtractMap(res.width, res.height, mapInfo.channel as BlurMapChannel)
+        : config.buildExtract(res.width, res.height)
+    // An extract that writes a radius map gives every pixel its own radius. One that doesn't has
+    // one radius for the frame, which the fixed blur does in a fraction of the reads.
+    const perPixel = 'blurMap' in graph.layout.entries
+    const variable = perPixel
+        ? createVariableGaussianBlurCompute(root, brightBuffer, res.width, res.height, onCleanup, undefined, res.width, res.height)
+        : null
+    const uniform = variable ? null : createGaussianBlurCompute(root, brightBuffer, res.width, res.height, onCleanup, undefined, res.width, res.height)
+    const blur = (variable ?? uniform)!
+    const blurredTexture = registerComputeTexture(blur.outputTexture)
+    // A bloom radius has always meant the per-pixel blur's size: the fixed blur is held to it
+    const spread = variableBlurSpread(DEFAULT_HALF_KERNEL)
 
     // Only the extract's child-RTT coord scaling changes on resize; the compute buffers are fixed.
     const reuse = computeReuse()
@@ -1280,9 +1878,6 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
         reuse.reset()
     })
 
-    const graph = mapInfo && config.buildExtractMap
-        ? config.buildExtractMap(res.width, res.height, mapInfo.channel as BlurMapChannel)
-        : config.buildExtract(res.width, res.height)
     // Opaque params struct (the two variants differ) — see the note in `withVariableBlurCompute`.
     const prepassParams = root.createUniform(graph.Params as never)
     let prepassStep = createGuardedCompute(root, (cx: number, cy: number) => {
@@ -1291,6 +1886,8 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
     }, {size: [res.width, res.height]})
 
     return {
+        // A blur of what it reads and nothing else: not collected while its layer is faded out
+        pure: true,
         outputs: {childTexture, [outputKey]: blurredTexture},
         // The child RTT (and the size-map source) are allocated after composition.
         bindInputs: (resolve) => {
@@ -1302,21 +1899,31 @@ export function withBloomCompute(params: GpuFragmentParams, config: BloomCompute
             const entries: Record<string, unknown> = {
                 childTexture: src.texture,
                 brightMap: brightBuffer,
-                // kit types blurMapTexture as a plain TgpuTexture (no StorageFlag in its type).
-                blurMap: variable.blurMapTexture,
                 params: prepassParams.buffer,
             }
+            // kit types blurMapTexture as a plain TgpuTexture (no StorageFlag in its type).
+            if (variable) entries.blurMap = variable.blurMapTexture
             if (mapSrc) entries.source = mapSrc.texture
             prepassStep = prepassStep.with(root.createBindGroup(graph.layout as never, entries as never))
         },
         getComputeNodes: () => {
             const threshold = config.threshold()
+            const radius = mapInfo ? 0 : config.radius()
             const values: Record<string, number> = mapInfo
                 ? {threshold, inputWidth: canvas.width, inputHeight: canvas.height, ...remapWindowValues(mapInfo.window())}
-                : {threshold, size: config.radius(), inputWidth: canvas.width, inputHeight: canvas.height}
-            if (reuse.same([childTexture, mapInfo?.sourceTexture], values)) return []
-            // Written as a step of the dispatch (see withVariableBlurCompute)
-            return [() => prepassParams.write(values as never), prepassStep, ...variable.computeSteps]
+                : {threshold, inputWidth: canvas.width, inputHeight: canvas.height}
+            // An extract that still fills a radius map from one radius takes it as `size`
+            if (variable && !mapInfo) values.size = radius
+            if (reuse.same([childTexture, mapInfo?.sourceTexture], [values, radius])) return []
+            // Written as steps of the dispatch (see withVariableBlurCompute)
+            return [
+                () => {
+                    prepassParams.write(values as never)
+                    uniform?.updateVariance(radius * radius * spread)
+                },
+                prepassStep,
+                ...blur.computeSteps,
+            ]
         },
     }
 }

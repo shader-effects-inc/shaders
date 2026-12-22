@@ -1,31 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Strands (a) animated multi-stop generator > final pass runs the strand loop over gradientStopsInSpace, reads BOTH clocks, no RTT > final-pass 1`] = `
-"fn toneLift(rgb: vec3f) -> vec3f {
-  return pow(max(rgb, vec3f()), vec3f(0.8500000238418579));
-}
-
-fn sRGBToP3(srgb: vec3f) -> vec3f {
-  let r = (((srgb.x * 0.8224621f) + (srgb.y * 0.177538f)) + (srgb.z * 0f));
-  let g = (((srgb.x * 0.0331941f) + (srgb.y * 0.9668058f)) + (srgb.z * 0f));
-  let b = (((srgb.x * 0.0170826f) + (srgb.y * 0.0723974f)) + (srgb.z * 0.9105199f));
-  return vec3f(r, g, b);
-}
-
-fn oklabToRgb(lab: vec3f) -> vec3f {
-  let L = lab.x;
-  let a = lab.y;
-  let b = lab.z;
-  let l_ = ((L + (a * 0.3963377774f)) + (b * 0.2158037573f));
-  let m_ = ((L - (a * 0.1055613458f)) - (b * 0.0638541728f));
-  let s_ = ((L - (a * 0.0894841775f)) - (b * 1.291485548f));
-  let l = pow(l_, 3f);
-  let m = pow(m_, 3f);
-  let s = pow(s_, 3f);
-  return vec3f((((l * 4.0767416621f) - (m * 3.3077115913f)) + (s * 0.2309699292f)), (((l * -1.2684380046f) + (m * 2.6097574011f)) - (s * 0.3413193965f)), (((l * -0.0041960863f) - (m * 0.7034186147f)) + (s * 1.707614701f)));
-}
-
-fn ribbonPathFrame(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, pinFlag: f32) -> vec4f {
+"fn ribbonPathFrame(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, pinFlag: f32) -> vec4f {
   let aspectRatio = (viewport.x / max(viewport.y, 1e-6f));
   let startPos = vec2f((start.x * aspectRatio), (1f - start.y));
   let endPos = vec2f((end.x * aspectRatio), (1f - end.y));
@@ -180,6 +156,30 @@ fn ribbonsField(uv: vec2f, viewport: vec2f, start: vec2f, end: vec2f, packed1: v
   return vec4f(workingColor, alpha);
 }
 
+fn toneLift(rgb: vec3f) -> vec3f {
+  return pow(max(rgb, vec3f()), vec3f(0.8500000238418579));
+}
+
+fn sRGBToP3(srgb: vec3f) -> vec3f {
+  let r = (((srgb.x * 0.8224621f) + (srgb.y * 0.177538f)) + (srgb.z * 0f));
+  let g = (((srgb.x * 0.0331941f) + (srgb.y * 0.9668058f)) + (srgb.z * 0f));
+  let b = (((srgb.x * 0.0170826f) + (srgb.y * 0.0723974f)) + (srgb.z * 0.9105199f));
+  return vec3f(r, g, b);
+}
+
+fn oklabToRgb(lab: vec3f) -> vec3f {
+  let L = lab.x;
+  let a = lab.y;
+  let b = lab.z;
+  let l_ = ((L + (a * 0.3963377774f)) + (b * 0.2158037573f));
+  let m_ = ((L - (a * 0.1055613458f)) - (b * 0.0638541728f));
+  let s_ = ((L - (a * 0.0894841775f)) - (b * 1.291485548f));
+  let l = pow(l_, 3f);
+  let m = pow(m_, 3f);
+  let s = pow(s_, 3f);
+  return vec3f((((l * 4.0767416621f) - (m * 3.3077115913f)) + (s * 0.2309699292f)), (((l * -1.2684380046f) + (m * 2.6097574011f)) - (s * 0.3413193965f)), (((l * -0.0041960863f) - (m * 0.7034186147f)) + (s * 1.707614701f)));
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -197,7 +197,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(toneLift(sRGBToP3(oklabToRgb((ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount))).rgb))), (ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount))).a);
+  let ribbonsField_s0 = ribbonsField(uv, uniforms._sys.viewportSize, uniforms.n_sd.start, uniforms.n_sd.end, vec4f(uniforms.n_sd.amplitude, uniforms.n_sd.frequency, uniforms.n_sd.lineCount, uniforms.n_sd.lineWidth), vec4f(uniforms.n_sd.softness, uniforms.n_sd.spread, uniforms.n_sd.colorScale, uniforms.n_sd.colorVariance), vec4f(uniforms.n_sd.pinEdges, uniforms.n_sd._animTime, uniforms.n_sd._animTime_color, uniforms.n_sd.stopCount));
+  var composed_0 = vec4f(toneLift(sRGBToP3(oklabToRgb(ribbonsField_s0.rgb))), ribbonsField_s0.a);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

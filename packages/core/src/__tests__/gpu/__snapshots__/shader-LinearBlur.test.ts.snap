@@ -80,30 +80,41 @@ fn linearMotionBlurAdaptive(tex: texture_2d<f32>, samp: sampler, uv: vec2f, anch
   let stride = 31.0 / f32(count - 1);
   // The detail field's jitter is in tap units of the 32-tap comb: rescale it to this comb.
   let jitter = field.w * stride;
+  let reach = linearBlurTapCoord(vec2f(0.0), anchor.x, amount, viewport, 1.0);
   var colorSum = vec4f(0.0);
   var weightSum = vec4f(0.0);
   if (lens.x == 0.0 && streak.x == 0.0) {
     // No spectral tint and no highlight boost (the defaults): one scalar weight per tap.
+    let gaussStep = 2.0 / f32(count - 1);
+    var gauss = 0.4578333617716143;
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * 0.7812499999999999);
+    let gaussRatioStep = exp(gaussStep * gaussStep * -1.5624999999999998);
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = linearStreakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
-      let t = along / 31.0 * 2.0 - 1.0;
-      let gauss = exp(t * t * -0.7812499999999999);
+      let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);
       colorSum += textureSampleLevel(tex, samp, coord, 0.0) * gauss;
       weightSum += vec4f(gauss);
+      gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;
     }
   } else {
     let gain = streak.x * 12.0;
+    let gaussStep = 2.0 / f32(count - 1);
+    var gauss = 0.4578333617716143;
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * 0.7812499999999999);
+    let gaussRatioStep = exp(gaussStep * gaussStep * -1.5624999999999998);
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = linearStreakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);
       let tap = textureSampleLevel(tex, samp, coord, 0.0);
       let f = along / 31.0;
-      let t = f * 2.0 - 1.0;
-      let gauss = exp(t * t * -0.7812499999999999);
       let weight = motionBlurDetailTapWeight(tap, gauss, motionBlurSpectrumTint(f * 0.75), motionBlurSpectrumTint((1.0 - f) * 0.75), field, gain);
       colorSum += tap * weight;
       weightSum += weight;
+      gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;
     }
   }
   return motionBlurDetailResolve(colorSum, weightSum);
@@ -262,30 +273,41 @@ fn linearMotionBlurAdaptive(tex: texture_2d<f32>, samp: sampler, uv: vec2f, anch
   let stride = 31.0 / f32(count - 1);
   // The detail field's jitter is in tap units of the 32-tap comb: rescale it to this comb.
   let jitter = field.w * stride;
+  let reach = linearBlurTapCoord(vec2f(0.0), anchor.x, amount, viewport, 1.0);
   var colorSum = vec4f(0.0);
   var weightSum = vec4f(0.0);
   if (lens.x == 0.0 && streak.x == 0.0) {
     // No spectral tint and no highlight boost (the defaults): one scalar weight per tap.
+    let gaussStep = 2.0 / f32(count - 1);
+    var gauss = 0.4578333617716143;
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * 0.7812499999999999);
+    let gaussRatioStep = exp(gaussStep * gaussStep * -1.5624999999999998);
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = linearStreakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
-      let t = along / 31.0 * 2.0 - 1.0;
-      let gauss = exp(t * t * -0.7812499999999999);
+      let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);
       colorSum += textureSampleLevel(tex, samp, coord, 0.0) * gauss;
       weightSum += vec4f(gauss);
+      gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;
     }
   } else {
     let gain = streak.x * 12.0;
+    let gaussStep = 2.0 / f32(count - 1);
+    var gauss = 0.4578333617716143;
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * 0.7812499999999999);
+    let gaussRatioStep = exp(gaussStep * gaussStep * -1.5624999999999998);
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = linearStreakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);
       let tap = textureSampleLevel(tex, samp, coord, 0.0);
       let f = along / 31.0;
-      let t = f * 2.0 - 1.0;
-      let gauss = exp(t * t * -0.7812499999999999);
       let weight = motionBlurDetailTapWeight(tap, gauss, motionBlurSpectrumTint(f * 0.75), motionBlurSpectrumTint((1.0 - f) * 0.75), field, gain);
       colorSum += tap * weight;
       weightSum += weight;
+      gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;
     }
   }
   return motionBlurDetailResolve(colorSum, weightSum);

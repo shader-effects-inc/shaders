@@ -1,17 +1,13 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Duotone (a) inline color-filter path (NO RTT) > mixes two colors by luminance inline — no RTT, no unpremultiply > final-pass 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
-  return (((a * wA) + (b * wB)) / sw);
+"fn genBody(uv: vec2f) -> vec4f {
+  return vec4f(uv.x, uv.y, 0.5f, 1f);
 }
 
-fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
-  let weightA = (colorA.w * (1f - t));
-  let weightB = (colorB.w * t);
-  let totalWeight = (weightA + weightB);
-  let safeWeight = max(totalWeight, 1e-3f);
-  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
-  return vec4f(rgb, totalWeight);
+fn duotoneT(color: vec4f, blend: f32) -> f32 {
+  let luminance = dot(color.xyz, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
+  return smoothstep((blend - 0.5f), (blend + 0.5f), luminance);
 }
 
 struct padded {
@@ -54,13 +50,17 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-fn duotoneT(color: vec4f, blend: f32) -> f32 {
-  let luminance = dot(color.xyz, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
-  return smoothstep((blend - 0.5f), (blend + 0.5f), luminance);
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+  return (((a * wA) + (b * wB)) / sw);
 }
 
-fn genBody(uv: vec2f) -> vec4f {
-  return vec4f(uv.x, uv.y, 0.5f, 1f);
+fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
+  let weightA = (colorA.w * (1f - t));
+  let weightB = (colorB.w * t);
+  let totalWeight = (weightA + weightB);
+  let safeWeight = max(totalWeight, 1e-3f);
+  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
+  return vec4f(rgb, totalWeight);
 }
 
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -80,7 +80,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f((mixColors(uniforms.n_duo.colorA, uniforms.n_duo.colorB, duotoneT(genBody(uv), uniforms.n_duo.blend))).rgb, (genBody(uv)).a);
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let child_1 = genBody(uv);
+  let filtered_0 = duotoneT(child_1, uniforms.n_duo.blend);
+  var composed_2 = vec4f((mixColors(uniforms.n_duo.colorA, uniforms.n_duo.colorB, filtered_0)).rgb, child_1.a);
+  return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;

@@ -1198,7 +1198,81 @@ function streakTapFor(kind: MotionBlurPathKind): StreakTapFn {
 type StringFn = (impl: string) => {$uses: (deps: Record<string, unknown>) => {$name: (n: string) => unknown}}
 const wgslFn = (args: unknown[], ret: unknown) => (tgpu.fn as unknown as (a: unknown[], r: unknown) => StringFn)(args, ret)
 
+/**
+ * One path's taps inside the adaptive gather, as WGSL. A tap's coordinate is the trajectory fn's
+ * (`linearBlurTapCoord`, `angularBlurTapCoord`, `zoomBlurSpiralTapCoord`), with everything that
+ * is the same for every tap of a pixel worked out once instead of once per tap: a linear streak's
+ * vector, an orbit's arm and angle step, a zoom's arm and radius.
+ */
+interface StreakTapCode {
+    /** Once per pixel, after `amount` */
+    pixel: string
+    /** Before a loop (`stride`, `jitter` and `count` are known): the state its taps step */
+    loop: string
+    /** Inside a loop (`along` is the tap's index on the 32-tap comb): declares `coord`, steps the state */
+    tap: string
+}
+
+const STREAK_TAPS: Record<MotionBlurPathKind, StreakTapCode> = {
+    // Every tap is a point on one vector: the trajectory fn at the origin with tapT 1 returns it
+    linear: {
+        pixel: `let reach = linearBlurTapCoord(vec2f(0.0), anchor.x, amount, viewport, 1.0);`,
+        loop: '',
+        tap: `let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);`,
+    },
+    // Without bias the taps are evenly spaced in angle, so each is the last one turned by a fixed
+    // step: two multiplies in place of a sine and a cosine. Bias bends the spacing, so then each
+    // tap's angle is taken directly, as the trajectory fn does.
+    orbit: {
+        pixel: `let centre = vec2f(anchor.x, 1.0 - anchor.y);
+  let arm = vec2f((uv.x - centre.x) * aspect, uv.y - centre.y);
+  let angleStep = (amount * 0.005) / 31.0;`,
+        loop: `var turn = vec2f(cos((jitter - 15.5) * angleStep), sin((jitter - 15.5) * angleStep));
+    let turnStep = vec2f(cos(stride * angleStep), sin(stride * angleStep));`,
+        tap: `var cs = turn;
+      if (lens.w != 0.0) {
+        let angle = (along + lens.w * abs(along - 15.5) + jitter - 15.5) * angleStep;
+        cs = vec2f(cos(angle), sin(angle));
+      }
+      let coord = vec2f((arm.x * cs.x - arm.y * cs.y) / aspect + centre.x, arm.x * cs.y + arm.y * cs.x + centre.y);
+      turn = vec2f(turn.x * turnStep.x - turn.y * turnStep.y, turn.y * turnStep.x + turn.x * turnStep.y);`,
+    },
+    // The corkscrew is the only part with a sine and a cosine: without a spiral the arm is not turned
+    zoom: {
+        pixel: `let centre = vec2f(anchor.x, 1.0 - anchor.y);
+  let arm = vec2f((uv.x - centre.x) * aspect, uv.y - centre.y);
+  let radius = amount * 0.01;`,
+        loop: '',
+        tap: `let reach = (along - lens.w * 15.5 + jitter) / 31.0;
+      let scale = 1.0 + radius * reach;
+      var turned = arm;
+      if (streak.z != 0.0) {
+        let angle = streak.z * radius * reach * ${formatFloat(MOTION_BLUR_SPIRAL_TWIST)};
+        let ca = cos(angle);
+        let sa = sin(angle);
+        turned = vec2f(arm.x * ca - arm.y * sa, arm.x * sa + arm.y * ca);
+      }
+      let coord = vec2f(turned.x / scale / aspect + centre.x, turned.y / scale + centre.y);`,
+    },
+}
+
+/**
+ * The Gaussian weight of each tap, stepped: the taps are evenly spaced over t ∈ [-1, 1], so each
+ * weight is the last one times a ratio that itself changes by a fixed factor. Three `exp` a pixel
+ * in place of one a tap.
+ */
+const STREAK_GAUSS_START = `let gaussStep = 2.0 / f32(count - 1);
+    var gauss = ${formatFloat(Math.exp(-STREAK_GAUSS_K))};
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * ${formatFloat(STREAK_GAUSS_K)});
+    let gaussRatioStep = exp(gaussStep * gaussStep * ${formatFloat(-2 * STREAK_GAUSS_K)});`
+const STREAK_GAUSS_NEXT = `gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;`
+
 function buildAdaptiveGather(kind: MotionBlurPathKind) {
+    const taps = STREAK_TAPS[kind]
+    // What each loop starts from: the stepped Gaussian, then the path's own stepped state
+    const loopStart = [STREAK_GAUSS_START, taps.loop].filter(Boolean).join('\n    ')
     return wgslFn(
         [d.texture2d(d.f32), d.sampler(), d.vec2f, d.vec2f, d.vec2f, d.f32, d.vec2f, d.vec4f, d.vec4f],
         d.vec4f,
@@ -1216,36 +1290,39 @@ function buildAdaptiveGather(kind: MotionBlurPathKind) {
   let stride = 31.0 / f32(count - 1);
   // The detail field's jitter is in tap units of the 32-tap comb: rescale it to this comb.
   let jitter = field.w * stride;
+  ${taps.pixel}
   var colorSum = vec4f(0.0);
   var weightSum = vec4f(0.0);
   if (lens.x == 0.0 && streak.x == 0.0) {
     // No spectral tint and no highlight boost (the defaults): one scalar weight per tap.
+    ${loopStart}
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
-      let t = along / 31.0 * 2.0 - 1.0;
-      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
+      ${taps.tap}
       colorSum += textureSampleLevel(tex, samp, coord, 0.0) * gauss;
       weightSum += vec4f(gauss);
+      ${STREAK_GAUSS_NEXT}
     }
   } else {
     let gain = streak.x * ${formatFloat(MOTION_BLUR_HIGHLIGHT_GAIN)};
+    ${loopStart}
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      ${taps.tap}
       let tap = textureSampleLevel(tex, samp, coord, 0.0);
       let f = along / 31.0;
-      let t = f * 2.0 - 1.0;
-      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
       let weight = motionBlurDetailTapWeight(tap, gauss, motionBlurSpectrumTint(f * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), motionBlurSpectrumTint((1.0 - f) * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), field, gain);
       colorSum += tap * weight;
       weightSum += weight;
+      ${STREAK_GAUSS_NEXT}
     }
   }
   return motionBlurDetailResolve(colorSum, weightSum);
 }`).$uses({
         motionBlurDetailField,
+        // Measures the streak (its first and last tap), exactly as the taps used to be placed
         streakTap: streakTapFor(kind),
+        ...(kind === 'linear' ? {linearBlurTapCoord} : {}),
         motionBlurDetailTapWeight,
         motionBlurSpectrumTint,
         motionBlurDetailResolve,

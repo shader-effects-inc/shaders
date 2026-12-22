@@ -76,6 +76,36 @@ export interface EmitContext {
      * declares `var p = …; p.field = …;` and subsequent references reuse `p`.
      */
     memo(key: string, factory: () => string): string
+    /**
+     * Emit into a block of its own: the statements `emit` appends are handed back instead of
+     * joining the fragment body, and the locals it declares stay private to the block (an
+     * expression first hoisted in there is hoisted again by whoever reads it outside). For a
+     * body only some pixels run (see `guardedExpr`). `derivatives` is true when that body, or
+     * a function it calls, needs screen-space derivatives: WGSL rejects those in a branch.
+     * `ops` (its operators and calls, those of the functions it calls included) and `loops`
+     * size the work it would save. Optional: a hand-built context without it never branches.
+     */
+    scoped?(emit: () => string): {value: string; statements: string[]; derivatives: boolean; ops: number; loops: boolean}
+    /** True while emitting inside a `scoped` block. */
+    readonly branching?: boolean
+    /**
+     * Note that `wgsl`, a block's contents exactly as they go into the body, only runs while
+     * gate `id` is open (the composer's branch around a layer that has faded out). The pass
+     * then knows which textures it samples behind that gate alone, and whatever draws those can
+     * stop while the gate is closed.
+     */
+    gate?(id: string, wgsl: string): void
+    /**
+     * `wgsl` (a call or a texture read), or the name of a local that already holds its value.
+     * An Expr re-emits its whole subtree at every use, so two members read off one call write
+     * that call twice, and a compiler that inlines before it looks for repeats runs it twice (a
+     * ray march, a loop over a list, a texture read). One the pass writes more than once is
+     * declared once instead and read by name after that, where nothing can have changed its
+     * value in between. Optional: a hand-built context (a loop body) writes every one inline.
+     */
+    share?(wgsl: string, hint: string): string
+    /** Note that the `var` called `name` is not assigned again: a call that reads it can be shared. */
+    freeze?(name: string): void
 }
 
 /**
@@ -397,8 +427,14 @@ export interface GpuFragmentParams {
      * when a decodable frame exists, or `null` when unavailable — in which case the pass is skipped
      * for that frame (nothing to bind). The external texture is re-imported + its group-3 bind group
      * rebuilt every frame; the emitted WGSL is fixed, so readiness never triggers a recompile.
+     *
+     * `getVersion` (optional) says when the source shows a new frame: a number that changes with
+     * each one (NaN: unknown, treat every read as new). With it, a pass that samples the texture is
+     * only redrawn for a new frame (24 to 30 times a second for most video, never while it is
+     * paused) instead of on every display frame; the source must also call `params.invalidate()`
+     * when a frame arrives, so a resting frame loop draws it. Without it the pass draws every frame.
      */
-    registerExternalTexture(getSource: () => unknown): KitTexture
+    registerExternalTexture(getSource: () => unknown, getVersion?: () => number): KitTexture
     /** Convert a composed expression to an RTT texture (registers a boundary). */
     convertToTexture(expr: Expr): KitTexture
     /**
@@ -487,6 +523,14 @@ export interface GpuFragmentParams {
     onBeforeRender: (cb: RenderCallback) => void
     onAfterRender: (cb: RenderCallback) => void
     onResize: (cb: ResizeCallback) => void
+    /**
+     * Say this layer's content changed in a way the renderer can't see. The renderer stops
+     * drawing frames while nothing changes, and hears of props, the pointer, resizes and texture
+     * uploads by itself; call this for anything else that only a render callback would notice
+     * (an event that sets a flag an `onBeforeRender` callback acts on, such as HTMLInCanvas's
+     * `paint`). The next frame then runs as usual. A renderer its host has paused stays paused.
+     */
+    invalidate?: () => void
     canvas: HTMLCanvasElement
     dimensions: {width: number; height: number}
     /** HTMLInCanvas (`capturesDOM`): the `drawable` wrapper of the component's HTML, inside `canvas`. */
@@ -546,6 +590,12 @@ export type GpuComputeNode = (params: GpuFragmentParams) => {
      * bound texture. Blur is the first shader to need this; see gpu/passManager `setComposition`.
      */
     bindInputs?: (resolve: (key: string) => {texture: unknown} | undefined) => void
+    /**
+     * Its outputs depend on nothing but what it reads (a blur of its child): no state carries
+     * from one dispatch to the next. Such a compute is not collected while nothing shows its
+     * outputs (its layer has faded all the way out). Never set this for a simulation.
+     */
+    pure?: boolean
 } | null
 
 /**

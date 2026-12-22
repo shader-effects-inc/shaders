@@ -585,6 +585,8 @@ export function createSdfDataTexture(
             .then(() => {
                 for (let i = 0; i < count; i++) texData[i] = toHalfFloat(sdfData[i])
                 needsUpload = true
+                // The upload waits for a frame: ask for one (a resting loop has none coming)
+                params.invalidate?.()
             })
             .catch((err) => debugWarn('[SDF] Failed to load SDF texture:', err))
     }
@@ -695,6 +697,8 @@ export function createSvgSdfSamplerWithGradients(params: GpuFragmentParams, shap
             .then(() => {
                 bake()
                 needsUpload = true
+                // The upload waits for a frame: ask for one (a resting loop has none coming)
+                params.invalidate?.()
             })
             .catch((err) => debugWarn('[SDF] Failed to load SDF texture:', err))
     }

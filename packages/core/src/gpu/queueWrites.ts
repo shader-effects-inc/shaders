@@ -19,7 +19,11 @@
  * content didn't change. Setups that rewrite their params every frame
  * (the 3D shape march params) then don't keep a still frame redrawing. The write itself still
  * goes to the GPU exactly as before.
+ *
+ * The same wrapper keeps a frame's batched commands in order (frameEncoder.ts): whatever the
+ * frame has recorded is submitted before any write or foreign submit goes to the queue.
  */
+import {enableFrameBatching, submitBatch} from './frameEncoder'
 
 /** Write counters for one frame scope. */
 export interface QueueWriteScope {
@@ -29,13 +33,20 @@ export interface QueueWriteScope {
 interface QueueState {
     /** Writes made outside any frame scope. */
     asyncWrites: number
+    /** Told of each write made outside any frame scope (see onAsyncWrite). */
+    listeners: Set<() => void>
+    /** The queue's own `writeBuffer`, for writes that skip the bookkeeping (see writeBufferDirect). */
+    writeBuffer?: (this: unknown, ...args: unknown[]) => unknown
+    /** The device's frame batch (frameEncoder.ts), when its queue can submit. */
+    batch: ReturnType<typeof enableFrameBatching>
 }
 
 const states = new WeakMap<object, QueueState>()
 let activeScope: QueueWriteScope | null = null
 let uncountedDepth = 0
 
-const WRAPPED = ['writeTexture', 'copyExternalImageToTexture', 'writeBuffer'] as const
+// drawElementImageToTexture is html-in-canvas's upload (HTMLInCanvas), where the browser has it
+const WRAPPED = ['writeTexture', 'copyExternalImageToTexture', 'drawElementImageToTexture', 'writeBuffer'] as const
 
 /** Writes up to this many bytes are compared with the last write at the same place. */
 const COMPARE_BYTES = 4096
@@ -125,24 +136,85 @@ export function trackQueueWrites(device: unknown): QueueState | null {
     if (!queue || typeof queue !== 'object') return null
     const existing = states.get(queue)
     if (existing) return existing
-    const state: QueueState = {asyncWrites: 0}
+    // Commands a frame has recorded and not yet submitted run before any write or submit made
+    // here, so batching them never reorders anything (see frameEncoder.ts)
+    const batch = typeof queue.submit === 'function' ? enableFrameBatching(device) : null
+    const state: QueueState = {asyncWrites: 0, listeners: new Set(), batch}
     states.set(queue, state)
     for (const name of WRAPPED) {
         const original = queue[name]
         if (typeof original !== 'function') continue
+        if (name === 'writeBuffer') state.writeBuffer = original as QueueState['writeBuffer']
         // An own property on this queue object only: other devices and the prototype are untouched.
         queue[name] = function (this: unknown, ...args: unknown[]) {
             // Compared (and recorded) on every write, counted or not, so the record always
             // holds what's in the buffer
             const unchanged = name === 'writeBuffer' && sameAsLastWrite(args)
             if (uncountedDepth === 0 && !unchanged) {
-                if (activeScope) activeScope.writes++
-                else state.asyncWrites++
+                if (activeScope) {
+                    activeScope.writes++
+                } else {
+                    state.asyncWrites++
+                    for (const listener of state.listeners) listener()
+                }
             }
+            if (batch?.encoder) submitBatch(device as GPUDevice, batch)
             return (original as (...a: unknown[]) => unknown).apply(this, args)
         }
     }
+    if (batch) {
+        const submit = queue.submit as (this: unknown, buffers: unknown) => unknown
+        queue.submit = function (this: unknown, buffers: unknown) {
+            if (batch.encoder) submitBatch(device as GPUDevice, batch)
+            return submit.call(this, buffers)
+        }
+    }
     return state
+}
+
+/**
+ * `queue.writeBuffer` for a buffer only its owner writes and whose changes the owner reports
+ * itself (the uniform store's, a component's frame values): no counting and no byte comparison,
+ * just the write. `dataOffset` and `size` are in elements of `data`, as in WebGPU.
+ *
+ * By default the write lands after whatever the open frame has recorded, like every queue write.
+ * Pass `ordered: false` only when nothing recorded so far can read the buffer (it is written
+ * before its owner's first use this frame): the frame's shared encoder then stays open, saving a
+ * submit. Falls back to the queue's method on an unwrapped queue.
+ */
+export function writeBufferDirect(
+    device: GPUDevice,
+    buffer: GPUBuffer,
+    offset: number,
+    data: ArrayBufferView,
+    dataOffset: number,
+    size: number,
+    ordered = true,
+): void {
+    const queue = device.queue
+    const state = states.get(queue)
+    if (!state?.writeBuffer) {
+        queue.writeBuffer(buffer, offset, data as never, dataOffset, size)
+        return
+    }
+    if (ordered && state.batch?.encoder) submitBatch(device, state.batch)
+    state.writeBuffer.call(queue, buffer, offset, data, dataOffset, size)
+}
+
+/**
+ * Hear about each write made outside any frame on this device, as it is made: content that
+ * arrived between frames (an image or a font that finished loading, a field generated in the
+ * background). A renderer whose loop has stopped asking for frames uses it to draw again.
+ * Returns the unsubscribe; a no-op on a device whose queue isn't wrapped.
+ */
+export function onAsyncWrite(device: unknown, listener: () => void): () => void {
+    const queue = (device as {queue?: object} | null | undefined)?.queue
+    const state = queue ? states.get(queue) : undefined
+    if (!state) return () => {}
+    state.listeners.add(listener)
+    return () => {
+        state.listeners.delete(listener)
+    }
 }
 
 /** Writes made outside any frame on this device so far (a running count). */

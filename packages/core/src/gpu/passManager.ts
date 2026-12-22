@@ -24,6 +24,8 @@ import type {SharedPass} from './sharedPipelines'
 const FINAL_PASS_LABEL = 'final composite (every layer drawn straight to the frame)'
 import {debugError, debugWarn} from './support'
 import {uncounted} from './queueWrites'
+import {beginFrameBatch, endFrameBatch, frameBatchEncoder} from './frameEncoder'
+import {resolveRawPipeline, type RawGroup} from './rawPipeline'
 
 /**
  * What changed since the last frame, for skipping passes whose inputs didn't (see `render`).
@@ -126,8 +128,33 @@ interface ExecutablePass {
     mediaSnapshot?: Map<string, unknown>
     /** The version of each read when this pass last drew; null until it first draws. */
     drawnVersions: Map<string, number> | null
+    /** The frame each external (video) read showed when this pass last drew, in `externalReads` order. */
+    drawnExternal?: number[]
     /** `fragment.uniformReads` as a set; null reads everything. */
     uniformReads: ReadonlySet<string> | null
+    /** The gate that closes this pass (see resolveGates): nothing samples its output meanwhile. */
+    gate?: string
+    /**
+     * A compute behind the same gate reads this gated pass, itself or through the passes that
+     * sample it: on the frame the gate opens it draws ahead of the computes (see renderCurrent).
+     */
+    feedsCompute?: boolean
+    /**
+     * The pass resolved for raw replay (see rawPipeline.ts): undefined until first drawn with a
+     * real encoder, null when it has to draw through TypeGPU. Reset whenever a bind group is rebuilt.
+     */
+    raw?: RawPass | null
+}
+
+/** A pass's raw WebGPU parts, recorded straight onto the frame's encoder. */
+interface RawPass {
+    pipeline: GPURenderPipeline
+    groups: RawGroup[]
+    /** Slot of the external-texture group (re-imported per frame), or -1. */
+    externalIndex: number
+    /** Reused every frame; only the attachment's view changes. */
+    descriptor: GPURenderPassDescriptor
+    attachment: GPURenderPassColorAttachment
 }
 
 export interface PassManagerOptions {
@@ -182,6 +209,12 @@ export interface PassManager {
      * canvas isn't touched (it keeps the last frame). Returns whether it drew to the canvas.
      */
     render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: FrameChangeSource): boolean
+    /**
+     * Whether the last `render` had nothing to do: no compute step dispatched and no pass needed
+     * drawing. False for a frame that drew, that tried to and couldn't (a texture not ready yet),
+     * or that threw. The renderer stops asking for frames after enough of these in a row.
+     */
+    readonly rested: boolean
     /** The content version of a texture key (see the exported `textureVersion`). */
     textureVersion(key: string): number
     /**
@@ -208,6 +241,11 @@ export interface PassManager {
 
 const LABEL = 'passManager'
 
+/** What `execRaw` did with a pass. */
+const RAW_DRAWN = 1
+const RAW_SKIPPED = 0
+const RAW_UNAVAILABLE = -1
+
 export function createPassManager(root: TgpuRoot, options: PassManagerOptions): PassManager {
     const {textureManager, dispatcher} = options
     const canvasFormat = options.canvasFormat ?? preferredCanvasFormat()
@@ -229,16 +267,24 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     const versions = new Map<string, number>()
     const mediaIdentity = new Map<string, unknown>()
     let forceNext = true
+    // The last `render` had no GPU work to do (see PassManager.rested)
+    let rested = false
     const bump = (key: string): void => {
         versions.set(key, (versions.get(key) ?? 0) + 1)
     }
     const versionOf = (key: string): number => versions.get(key) ?? 0
+    // Per external (video) texture key: reports the frame its source is showing (see externalChanged)
+    let externalVersions = new Map<string, () => number>()
 
     let current: {
         ir: CompositionIR
         uniformBindGroup?: TgpuBindGroup
         samplerBindGroup?: TgpuBindGroup
         computeSteps: CompositionIR['computeSteps']
+        /** The gate that closes each pure compute (see resolveGates); absent for the rest. */
+        stepGates: Map<CompositionIR['computeSteps'][number], string>
+        /** Some gated pass feeds a gated compute (`ExecutablePass.feedsCompute`). */
+        gatesFeedCompute: boolean
         rttPasses: ExecutablePass[]
         finalPass: ExecutablePass
         size: {width: number; height: number}
@@ -431,24 +477,169 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         // its input bind group here — resolving a texture key to the RTT texture (or a media/compute
         // texture). Runs on every recompose (setComposition), matching how fragment texture bind
         // groups are (re)built. See contract `GpuComputeNode.bindInputs`.
+        // The keys each asks for are noted: who reads a texture decides its gate (resolveGates)
+        const computeReads = new Map<CompositionIR['computeSteps'][number], Set<string>>()
         for (const spec of ir.computeSteps) {
-            spec.bindInputs?.((key) => rttTextures.get(key) ?? (mediaResources?.[key] as {texture: unknown} | undefined))
+            if (!spec.bindInputs) continue
+            const asked = new Set<string>()
+            computeReads.set(spec, asked)
+            spec.bindInputs((key) => {
+                asked.add(key)
+                return rttTextures.get(key) ?? (mediaResources?.[key] as {texture: unknown} | undefined)
+            })
         }
         const samplerBindGroup = buildSamplerBindGroup()
         // Key each external (video/webcam) source by its texture key so a pass that
         // reads `ext.$.<key>` can re-import it every frame.
         const externalSources = new Map<string, () => unknown>()
-        for (const e of ir.externalTextures) externalSources.set(e.key, e.getSource)
+        externalVersions = new Map()
+        for (const e of ir.externalTextures) {
+            externalSources.set(e.key, e.getSource)
+            if (e.getVersion) externalVersions.set(e.key, e.getVersion)
+        }
         const rttPasses = ir.rttPasses.map((p, i) => ({
             ...buildExecutablePass(p.fragment, {kind: 'rtt', key: p.textureKey}, mediaResources, externalSources, shared?.[i]),
             label: p.label,
         }))
         const finalPass = buildExecutablePass(ir.finalPass, {kind: 'canvas'}, mediaResources, externalSources, shared?.[ir.rttPasses.length])
-        current = {ir, uniformBindGroup, samplerBindGroup, computeSteps: ir.computeSteps, rttPasses, finalPass, size, mediaResources}
+        const {stepGates, gatesFeedCompute} = resolveGates(ir, rttPasses, finalPass, computeReads)
+        current = {
+            ir, uniformBindGroup, samplerBindGroup, computeSteps: ir.computeSteps, stepGates, gatesFeedCompute, rttPasses, finalPass, size, mediaResources,
+        }
         // RTT textures can carry over by key from the last composition, with its content: draw
         // everything once (the new passes have never drawn anyway).
         mediaIdentity.clear()
         forceNext = true
+    }
+
+    /**
+     * Find what a closed gate stops. A gate is a layer that has faded out (`CompositionIR.gates`):
+     * while its opacity rests at exactly zero the branch around it is not taken, so a texture
+     * sampled only inside that branch is not read at all, and whatever draws that texture can
+     * stop. That is an RTT pass, or a compute that says its outputs depend only on what it reads
+     * (`pure`: a blur's passes, never a simulation's, whose state must keep moving).
+     *
+     * Every reader has to be behind the same gate: a pass that samples the texture inside that
+     * gate's branch alone (`FragmentSpec.gatedReads`), or a pass or a compute that is itself
+     * closed by it.
+     *
+     * Computes run before the frame's passes, so a gated pass that feeds a gated compute is
+     * drawn ahead of the computes on the frame its gate opens (`feedsCompute`, see
+     * renderCurrent): the compute never reads what the pass held before the gate closed. Drawn
+     * that early, such a pass must not itself sample a compute that has yet to catch up, so a
+     * compute it samples is kept running however its readers are gated.
+     */
+    function resolveGates(
+        ir: CompositionIR,
+        rttPasses: ExecutablePass[],
+        finalPass: ExecutablePass,
+        computeReads: ReadonlyMap<CompositionIR['computeSteps'][number], ReadonlySet<string>>,
+    ): {stepGates: Map<CompositionIR['computeSteps'][number], string>; gatesFeedCompute: boolean} {
+        type Step = CompositionIR['computeSteps'][number]
+        const stepGates = new Map<Step, string>()
+        const gates = ir.gates
+        if (!gates || Object.keys(gates).length === 0) return {stepGates, gatesFeedCompute: false}
+        // Who reads each texture: the computes that bind it, the passes that sample it
+        const computeReaders = new Map<string, Step[]>()
+        for (const [step, keys] of computeReads) {
+            for (const key of keys) {
+                const list = computeReaders.get(key)
+                if (list) list.push(step)
+                else computeReaders.set(key, [step])
+            }
+        }
+        const readers = new Map<string, ExecutablePass[]>()
+        for (const pass of [...rttPasses, finalPass]) {
+            for (const key of pass.fragment.reads) {
+                const list = readers.get(key)
+                if (list) list.push(pass)
+                else readers.set(key, [pass])
+            }
+        }
+        const producers = new Map<string, Step>()
+        for (const step of ir.computeSteps) for (const key of step.outputKeys ?? []) producers.set(key, step)
+        // Computes kept running whatever gates their readers (a pass drawn ahead samples them)
+        const keptOpen = new Set<Step>()
+
+        /** One attempt: whether any gated pass feeds a compute, or null when a compute had to be kept open. */
+        const attempt = (): boolean | null => {
+            stepGates.clear()
+            for (const pass of rttPasses) {
+                pass.gate = undefined
+                pass.feedsCompute = undefined
+            }
+            // null: stays open. A pass or compute still being worked out counts as open too, which
+            // settles a loop (a compute reading a pass that samples its output) on the safe side.
+            const resolved = new Map<ExecutablePass | Step, string | null>()
+            const gateOfKeys = (keys: readonly string[]): string | null => {
+                let gate: string | null = null
+                const behindSame = (behind: string | null): boolean => {
+                    if (behind === null || !gates[behind] || (gate !== null && gate !== behind)) return false
+                    gate = behind
+                    return true
+                }
+                for (const key of keys) {
+                    const sampling = readers.get(key)
+                    const binding = computeReaders.get(key)
+                    // Nothing reads it: left running, as before
+                    if (!sampling?.length && !binding?.length) return null
+                    for (const pass of sampling ?? []) if (!behindSame(pass.fragment.gatedReads?.[key] ?? gateOfPass(pass))) return null
+                    for (const step of binding ?? []) if (!behindSame(gateOfStep(step))) return null
+                }
+                return gate
+            }
+            const gateOfPass = (pass: ExecutablePass): string | null => {
+                if (pass.target.kind !== 'rtt') return null
+                const known = resolved.get(pass)
+                if (known !== undefined) return known
+                resolved.set(pass, null)
+                const gate = gateOfKeys([pass.target.key])
+                resolved.set(pass, gate)
+                return gate
+            }
+            const gateOfStep = (step: Step): string | null => {
+                const known = resolved.get(step)
+                if (known !== undefined) return known
+                resolved.set(step, null)
+                const outputs = step.pure && !step.writesBuffers && !keptOpen.has(step) ? step.outputKeys : undefined
+                const gate = outputs && outputs.length > 0 ? gateOfKeys(outputs) : null
+                resolved.set(step, gate)
+                return gate
+            }
+            for (const step of ir.computeSteps) {
+                const gate = gateOfStep(step)
+                if (gate !== null) stepGates.set(step, gate)
+            }
+            for (const pass of rttPasses) {
+                const gate = gateOfPass(pass)
+                if (gate !== null) pass.gate = gate
+            }
+            // Root to leaves, so a pass comes after every pass that samples it
+            let feeding = false
+            let settled = true
+            for (let i = rttPasses.length - 1; i >= 0; i--) {
+                const pass = rttPasses[i]
+                if (pass.gate === undefined) continue
+                const key = (pass.target as {key: string}).key
+                const bound = computeReaders.get(key)?.some((step) => stepGates.has(step)) ?? false
+                if (!bound && !readers.get(key)?.some((reader) => reader.feedsCompute)) continue
+                pass.feedsCompute = true
+                feeding = true
+                for (const read of pass.fragment.reads) {
+                    const producer = producers.get(read)
+                    if (producer && stepGates.has(producer)) {
+                        keptOpen.add(producer)
+                        settled = false
+                    }
+                }
+            }
+            return settled ? feeding : null
+        }
+        // Each attempt keeps one more compute open or settles, so this ends
+        for (;;) {
+            const feeding = attempt()
+            if (feeding !== null) return {stepGates, gatesFeedCompute: feeding}
+        }
     }
 
     function sharedPasses(): SharedPass[] {
@@ -475,6 +666,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     // ── execute one pass ────────────────────────────────────────────────────────────────
     /** Draw one pass. False when it couldn't draw (an external texture isn't ready yet). */
     function execPass(pass: ExecutablePass, view: unknown, timer?: GpuPassTimer, label?: string, encoder?: GPUCommandEncoder): boolean {
+        // Steady state: replay the pass's raw parts (profiled frames keep TypeGPU's path, which
+        // carries the timestamp writes)
+        if (encoder && !timer) {
+            const drawn = execRaw(pass, view, encoder)
+            if (drawn !== RAW_UNAVAILABLE) return drawn === RAW_DRAWN
+        }
         let p = pass.pipeline
         // Record into the frame's shared encoder (one submit per frame, see beginFrameEncoder);
         // without one, TypeGPU makes and submits its own per draw
@@ -489,12 +686,7 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
                 const tex = (current.mediaResources[key] as {texture: unknown}).texture
                 if (tex !== pass.mediaSnapshot!.get(key)) swapped = true
             }
-            if (swapped) {
-                pass.textureBindGroup = buildTextureBindGroup(pass.fragment, current.mediaResources)
-                for (const key of pass.mediaReads) {
-                    pass.mediaSnapshot!.set(key, (current.mediaResources[key] as {texture: unknown}).texture)
-                }
-            }
+            if (swapped) refreshMediaBindGroup(pass)
         }
         if (pass.textureBindGroup) p = p.with(pass.textureBindGroup)
         if (pass.fragment.usesSamplers && current?.samplerBindGroup) p = p.with(current.samplerBindGroup)
@@ -519,6 +711,80 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         return true
     }
 
+    /** Rebuild a pass's group-1 bind group after a media texture it reads was swapped. */
+    function refreshMediaBindGroup(pass: ExecutablePass): void {
+        pass.textureBindGroup = buildTextureBindGroup(pass.fragment, current?.mediaResources)
+        pass.raw = undefined
+        if (!current?.mediaResources) return
+        for (const key of pass.mediaReads ?? []) {
+            pass.mediaSnapshot!.set(key, (current.mediaResources[key] as {texture: unknown}).texture)
+        }
+    }
+
+    /** Resolve a pass into its raw parts, or null when it has to draw through TypeGPU. */
+    function resolveRaw(pass: ExecutablePass): RawPass | null {
+        let p = pass.pipeline
+        if (current?.uniformBindGroup) p = p.with(current.uniformBindGroup)
+        if (pass.textureBindGroup) p = p.with(pass.textureBindGroup)
+        if (pass.fragment.usesSamplers && current?.samplerBindGroup) p = p.with(current.samplerBindGroup)
+        const external = pass.fragment.externalReads.length > 0
+        const parts = resolveRawPipeline<GPURenderPipeline>(root, p, external ? [pass.fragment.externalLayout] : [])
+        if (!parts || (external && parts.dynamicIndex[0] < 0)) return null
+        // TypeGPU's defaults for a color attachment (clear to transparent, store)
+        const attachment = {view: undefined as unknown as GPUTextureView, loadOp: 'clear', storeOp: 'store'} as GPURenderPassColorAttachment
+        return {
+            pipeline: parts.pipeline,
+            groups: parts.groups,
+            externalIndex: external ? parts.dynamicIndex[0] : -1,
+            attachment,
+            descriptor: {colorAttachments: [attachment]},
+        }
+    }
+
+    /**
+     * Record a pass straight onto `encoder` from its raw parts: RAW_DRAWN, RAW_SKIPPED (its
+     * external texture isn't ready, nothing to draw this frame) or RAW_UNAVAILABLE (the pass
+     * can't be replayed raw and the caller draws it through TypeGPU).
+     */
+    function execRaw(pass: ExecutablePass, view: unknown, encoder: GPUCommandEncoder): number {
+        // A media texture swapped since the bind group was built: rebuild it (see execPass)
+        if (pass.mediaReads && pass.mediaReads.length > 0 && current?.mediaResources) {
+            for (const key of pass.mediaReads) {
+                if ((current.mediaResources[key] as {texture: unknown}).texture !== pass.mediaSnapshot!.get(key)) {
+                    refreshMediaBindGroup(pass)
+                    break
+                }
+            }
+        }
+        if (pass.raw === undefined) pass.raw = resolveRaw(pass)
+        const raw = pass.raw
+        if (!raw) return RAW_UNAVAILABLE
+        let externalGroup: GPUBindGroup | undefined
+        if (raw.externalIndex >= 0) {
+            const bg = pass.externalBinding?.update() ?? null
+            if (!bg) {
+                if (!pass.externalSkipLogged) {
+                    debugWarn(`[${LABEL}] external texture not ready — skipping pass (${pass.fragment.externalReads.join(', ')})`)
+                    pass.externalSkipLogged = true
+                }
+                return RAW_SKIPPED
+            }
+            externalGroup = root.unwrap(bg)
+        }
+        // The canvas hands out a new texture each frame; an RTT keeps its view until it's resized
+        raw.attachment.view = typeof (view as GPUCanvasContext).getCurrentTexture === 'function'
+            ? (view as GPUCanvasContext).getCurrentTexture().createView()
+            : (view as GPUTextureView)
+        const rp = encoder.beginRenderPass(raw.descriptor)
+        rp.setPipeline(raw.pipeline)
+        const groups = raw.groups
+        for (let i = 0; i < groups.length; i++) rp.setBindGroup(groups[i].index, groups[i].group)
+        if (externalGroup) rp.setBindGroup(raw.externalIndex, externalGroup)
+        rp.draw(3)
+        rp.end()
+        return RAW_DRAWN
+    }
+
     /**
      * One command encoder for a frame's render passes, submitted once at the end: each pass as
      * its own submit (TypeGPU's default without an encoder) costs a driver round trip, and in
@@ -535,11 +801,16 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     }
 
     function render(canvasView: unknown, frameParams: unknown, afterCompute?: () => void, timer?: GpuPassTimer, changes?: FrameChangeSource): boolean {
+        rested = false
         if (!current) return false
         const previous = rendering
         rendering = api
+        // Everything this frame records (compute dispatches, then passes) goes into one encoder
+        // with one submit, in the order it ran (see frameEncoder.ts)
+        const device = root.device as GPUDevice | undefined
+        const batching = beginFrameBatch(device)
         try {
-            return renderCurrent(current, canvasView, frameParams, afterCompute, timer, changes)
+            return renderCurrent(current, canvasView, frameParams, afterCompute, timer, changes, batching ? device : undefined)
         } catch (error) {
             // The frame took its changes and marked passes drawn, but never submitted them: the
             // next frame redraws everything
@@ -547,6 +818,9 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
             throw error
         } finally {
             rendering = previous
+            // Also after a throw: what the frame did record ran on the CPU side (a simulation
+            // stepped, a guard noted its run), so it is submitted
+            if (batching) endFrameBatch(device)
         }
     }
 
@@ -557,6 +831,7 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         afterCompute?: () => void,
         timer?: GpuPassTimer,
         changes?: FrameChangeSource,
+        batchDevice?: GPUDevice,
     ): boolean {
         // A media texture swapped (an image loaded at its native size, text re-rastered into a
         // new texture) or written in place has new content. Checked before compute, so a compute
@@ -580,7 +855,37 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         // 1. Compute passes (registry order). A compute that dispatches has new outputs; one that
         // outputs a storage buffer (which passes don't list as a read) redraws everything.
         let buffersWritten = false
+        // Whether this frame had any GPU work to do (see `rested`)
+        let worked = false
+        const gates = comp.ir.gates
+        const closed = (gate: string | undefined): boolean => gate !== undefined && gates?.[gate]?.() === false
+        // A gate that opened: its passes hold what they drew before it closed (or nothing yet),
+        // and a compute behind the same gate reads them. Those passes draw now, ahead of the
+        // computes, in their own order (a later one may sample an earlier one). Step 2 draws
+        // them again where something they read changed since (this frame's uniforms, a
+        // simulation that stepped): one more pass on the frame a layer fades back in.
+        if (comp.gatesFeedCompute) {
+            let own: GPUCommandEncoder | null | undefined
+            for (const pass of comp.rttPasses) {
+                if (!pass.feedsCompute || pass.drawnVersions !== null || closed(pass.gate)) continue
+                const key = (pass.target as {key: string}).key
+                const rt = rttTextures.get(key)
+                if (!rt) continue
+                // With a frame batch open the frame's one encoder keeps the order. Without, the
+                // computes submit as they dispatch, so these are submitted before them.
+                if (!batchDevice && own === undefined) own = beginFrameEncoder()
+                const encoder = batchDevice ? frameBatchEncoder(batchDevice) ?? undefined : own ?? undefined
+                if (execPass(pass, renderView(rt), timer, `${pass.label ?? 'layer'} · render to texture`, encoder)) {
+                    bump(key)
+                    markDrawn(pass)
+                    worked = true
+                }
+            }
+            if (own) submitFrameEncoder(own)
+        }
         for (const step of comp.computeSteps) {
+            // Its layer has faded out: nothing samples what it would compute
+            if (comp.stepGates.size > 0 && closed(comp.stepGates.get(step))) continue
             reuseRollbacks = []
             try {
                 const steps = step.getComputeNodes(frameParams)
@@ -589,6 +894,7 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
                     uncounted(() => dispatcher.dispatch(steps, labelledTimer(timer, step.label ?? 'compute')))
                     for (const key of step.outputKeys ?? []) bump(key)
                     if (step.writesBuffers) buffersWritten = true
+                    worked = true
                 }
             } catch (e) {
                 // Nothing was submitted for this compute: its guards must not skip it next frame
@@ -614,7 +920,9 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         forceNext = false
         checkMedia(frame?.mediaWritten ?? false)
         const needsDraw = (pass: ExecutablePass): boolean => {
-            if (force || !pass.drawnVersions || pass.fragment.externalReads.length > 0) return true
+            if (force || !pass.drawnVersions) return true
+            // A video is drawn again when it shows a new frame, not on every display frame
+            if (pass.fragment.externalReads.length > 0 && externalChanged(pass)) return true
             if (frame!.members.size > 0) {
                 if (!pass.uniformReads) return true
                 for (const member of frame!.members) if (pass.uniformReads.has(member)) return true
@@ -623,11 +931,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
             return false
         }
 
-        // 2 + 3 share one encoder and one submit. Compute keeps its own submits above: the
-        // afterCompute flush is a queue.writeBuffer, which takes effect at the NEXT submit, so
-        // compute recorded into this encoder would run after it and read the wrong values.
+        // 2 + 3 share one encoder and one submit, and with a frame batch open so does compute
+        // (the afterCompute flush is a queue write, which submits what was recorded before it).
+        // A queue write can end the batch's encoder at any point, so it's asked for per pass.
         let encoder: GPUCommandEncoder | null | undefined
         const encoderFor = (): GPUCommandEncoder | undefined => {
+            if (batchDevice) return frameBatchEncoder(batchDevice) ?? undefined
             if (encoder === undefined) encoder = beginFrameEncoder()
             return encoder ?? undefined
         }
@@ -636,19 +945,31 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         for (const pass of comp.rttPasses) {
             const key = (pass.target as {key: string}).key
             const rt = rttTextures.get(key)
-            if (!rt || !needsDraw(pass)) continue
+            if (!rt) continue
+            if (closed(pass.gate)) {
+                // Nothing samples it while its layer is faded out. What it holds goes stale, so
+                // it draws again whatever changed in between, as soon as the gate opens.
+                pass.drawnVersions = null
+                continue
+            }
+            if (!needsDraw(pass)) continue
             if (execPass(pass, renderView(rt), timer, `${pass.label ?? 'layer'} · render to texture`, encoderFor())) {
+                worked = true
                 bump(key)
                 markDrawn(pass)
-            }
+            } else if (!waitsOnVideo(pass)) worked = true
         }
         // 3. Final pass → canvas. Skipped when nothing it reads changed: the canvas keeps the last frame.
         let drewCanvas = false
         if (needsDraw(comp.finalPass)) {
             drewCanvas = execPass(comp.finalPass, canvasView, timer, FINAL_PASS_LABEL, encoderFor())
-            if (drewCanvas) markDrawn(comp.finalPass)
+            if (drewCanvas) {
+                worked = true
+                markDrawn(comp.finalPass)
+            } else if (!waitsOnVideo(comp.finalPass)) worked = true
         }
         if (encoder) submitFrameEncoder(encoder)
+        rested = !worked
         return drewCanvas
     }
 
@@ -670,6 +991,38 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         const seen = pass.drawnVersions ?? new Map<string, number>()
         for (const key of pass.fragment.reads) seen.set(key, versionOf(key))
         pass.drawnVersions = seen
+        const external = pass.fragment.externalReads
+        if (external.length > 0) {
+            const drawn = pass.drawnExternal ?? (pass.drawnExternal = [])
+            for (let i = 0; i < external.length; i++) drawn[i] = externalVersions.get(external[i])?.() ?? NaN
+        }
+    }
+
+    /**
+     * Whether `pass`, which couldn't draw, is only waiting for a video's first frame and will be
+     * told when it comes (every source it samples reports its frames, and with that wakes the
+     * frame loop): until then the frame has nothing to do, and the loop may rest.
+     */
+    function waitsOnVideo(pass: ExecutablePass): boolean {
+        const external = pass.fragment.externalReads
+        if (external.length === 0) return false
+        for (let i = 0; i < external.length; i++) if (!externalVersions.has(external[i])) return false
+        return true
+    }
+
+    /**
+     * Whether a video `pass` samples shows a frame the pass hasn't drawn. A source that doesn't
+     * report its frames (no version, or NaN) counts as new every time: the pass draws every frame.
+     */
+    function externalChanged(pass: ExecutablePass): boolean {
+        const external = pass.fragment.externalReads
+        const drawn = pass.drawnExternal
+        if (!drawn) return true
+        for (let i = 0; i < external.length; i++) {
+            const version = externalVersions.get(external[i])
+            if (!version || version() !== drawn[i]) return true
+        }
+        return false
     }
 
     function repaintRtt(timer?: GpuPassTimer): void {
@@ -679,10 +1032,19 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         submitFrameEncoder(encoder)
     }
 
+    // One view per RTT texture, kept until a resize replaces the texture (a new object)
+    const rttViews = new WeakMap<object, unknown>()
     function renderView(rt: RenderTexture): unknown {
         // A raw render view over the RTT texture (RENDER_ATTACHMENT usage was flagged at
         // creation). Kept behind this helper so tests can mock `root.unwrap`.
-        return root.unwrap(rt.texture).createView()
+        const texture = rt.texture as unknown
+        if (!texture || typeof texture !== 'object') return root.unwrap(rt.texture).createView()
+        let view = rttViews.get(texture)
+        if (!view) {
+            view = root.unwrap(rt.texture).createView()
+            rttViews.set(texture, view)
+        }
+        return view
     }
 
     // Rebuild every bind group that references an RTT texture after a resize.
@@ -697,6 +1059,7 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
     function rebindPassTextures(pass: ExecutablePass): void {
         if (!pass.fragment.textureLayout || pass.fragment.reads.length === 0) return
         pass.textureBindGroup = buildTextureBindGroup(pass.fragment, current?.mediaResources)
+        pass.raw = undefined
         if (pass.mediaReads && pass.mediaSnapshot && current?.mediaResources) {
             for (const key of pass.mediaReads) {
                 pass.mediaSnapshot.set(key, (current.mediaResources[key] as {texture: unknown}).texture)
@@ -730,6 +1093,9 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
         sharedPasses,
         compile,
         render,
+        get rested() {
+            return rested
+        },
         textureVersion: versionOf,
         repaintRtt,
         resize,

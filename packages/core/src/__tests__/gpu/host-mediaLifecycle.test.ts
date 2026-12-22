@@ -440,3 +440,174 @@ describe('createVideoElementSource', () => {
         expect(getUserMedia).toHaveBeenCalledWith(constraints)
     })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════════════════
+// createVideoElementSource: which frame the video is showing
+// ═══════════════════════════════════════════════════════════════════════════════════════
+describe('createVideoElementSource — frame tracking', () => {
+    /** A stand-in <video>: the test decides when it has metadata and when it presents a frame. */
+    function fakeVideo(reportsFrames = true) {
+        const listeners = new Map<string, Set<() => void>>()
+        let pending: Array<{handle: number; cb: () => void}> = []
+        let handles = 0
+        const video = {
+            playsInline: false,
+            muted: false,
+            srcObject: null as unknown,
+            src: '',
+            loop: false,
+            paused: false,
+            ended: false,
+            readyState: 4,
+            videoWidth: 640,
+            videoHeight: 360,
+            currentTime: 0,
+            onloadedmetadata: null as null | (() => void),
+            onerror: null as null | (() => void),
+            play: vi.fn(async () => {}),
+            pause: vi.fn(),
+            addEventListener: (type: string, cb: () => void) => {
+                if (!listeners.has(type)) listeners.set(type, new Set())
+                listeners.get(type)!.add(cb)
+            },
+            removeEventListener: (type: string, cb: () => void) => {
+                listeners.get(type)?.delete(cb)
+            },
+            emit: (type: string) => listeners.get(type)?.forEach((cb) => cb()),
+            listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
+            pendingFrameCallbacks: () => pending.length,
+            /** The browser presents a new frame of this video. */
+            presentFrame: () => {
+                const due = pending
+                pending = []
+                due.forEach((p) => p.cb())
+            },
+            ...(reportsFrames
+                ? {
+                    requestVideoFrameCallback: (cb: () => void) => {
+                        pending.push({handle: ++handles, cb})
+                        return handles
+                    },
+                    cancelVideoFrameCallback: (handle: number) => {
+                        pending = pending.filter((p) => p.handle !== handle)
+                    },
+                }
+                : {}),
+        }
+        return video
+    }
+
+    let now = 1000
+
+    /** Start a webcam source on `video` and wait until the source has adopted it. */
+    async function adopted(video: ReturnType<typeof fakeVideo>) {
+        const h = harness()
+        const invalidate = vi.fn()
+        ;(h.params as {invalidate?: () => void}).invalidate = invalidate
+        const createElement = document.createElement.bind(document)
+        vi.spyOn(document, 'createElement').mockImplementation(((tag: string) =>
+            tag === 'video' ? video : createElement(tag)) as never)
+        vi.stubGlobal('navigator', {mediaDevices: {getUserMedia: vi.fn(async () => ({getTracks: () => []}))}})
+        const source = createVideoElementSource(h.params, {source: {kind: 'webcam'}, naturalSizeKey: 'webcam'})
+        vi.advanceTimersByTime(0)
+        await vi.waitFor(() => expect(video.onloadedmetadata).toBeTypeOf('function'))
+        video.onloadedmetadata!()
+        await vi.waitFor(() => expect(source.element()).toBe(video))
+        return {h, source, invalidate}
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        now = 1000
+        vi.spyOn(performance, 'now').mockImplementation(() => now)
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+        vi.restoreAllMocks()
+    })
+
+    it('has no version before an element is adopted: every read counts as a new frame', () => {
+        const h = harness()
+        h.cpuValues.url = 'https://x/clip.mp4'
+        const source = createVideoElementSource(h.params, {source: {kind: 'url', prop: 'url'}})
+        expect(source.getVersion()).toBeNaN()
+    })
+
+    it('holds its version between frames and moves it on with each frame the browser reports', async () => {
+        const video = fakeVideo()
+        const {source, invalidate} = await adopted(video)
+        // Adopting an element is itself something new to draw, and wakes a resting loop
+        expect(invalidate).toHaveBeenCalledTimes(1)
+        const first = source.getVersion()
+        expect(first).not.toBeNaN()
+        expect(source.getVersion()).toBe(first)
+        expect(video.pendingFrameCallbacks()).toBe(1)
+
+        video.currentTime = 0.04
+        video.presentFrame()
+        const second = source.getVersion()
+        expect(second).not.toBe(first)
+        expect(invalidate).toHaveBeenCalledTimes(2)
+        // Asked for the next frame too
+        expect(video.pendingFrameCallbacks()).toBe(1)
+        expect(source.getVersion()).toBe(second)
+    })
+
+    it('a paused video keeps its version however long it sits, until it shows a frame again', async () => {
+        const video = fakeVideo()
+        const {source} = await adopted(video)
+        video.paused = true
+        const held = source.getVersion()
+        now += 60000
+        expect(source.getVersion()).toBe(held)
+        // A seek while paused: the clock jumps, and the frame it lands on is reported
+        video.currentTime = 12
+        expect(source.getVersion()).toBe(held)
+        video.presentFrame()
+        expect(source.getVersion()).not.toBe(held)
+    })
+
+    it('counts every read as new where the browser cannot report frames', async () => {
+        const video = fakeVideo(false)
+        const {source, invalidate} = await adopted(video)
+        expect(invalidate).toHaveBeenCalledTimes(1)
+        expect(source.getVersion()).toBeNaN()
+    })
+
+    it('stops trusting the reports when a playing video goes on without one', async () => {
+        const video = fakeVideo()
+        const {source} = await adopted(video)
+        const held = source.getVersion()
+        // A slow stretch alone is not a stall: the clock hasn't moved on
+        now += 2000
+        expect(source.getVersion()).toBe(held)
+        // The clock ran half a second with no frame reported
+        video.currentTime = 0.5
+        expect(source.getVersion()).toBeNaN()
+        // From here it is drawn every frame, and no callback is left waiting
+        expect(source.getVersion()).toBeNaN()
+        expect(video.pendingFrameCallbacks()).toBe(0)
+    })
+
+    it('a first frame that arrives after adoption is something new to draw', async () => {
+        const video = fakeVideo()
+        video.readyState = 1
+        const {source, invalidate} = await adopted(video)
+        const before = source.getVersion()
+        video.readyState = 2
+        video.emit('loadeddata')
+        expect(source.getVersion()).not.toBe(before)
+        expect(invalidate).toHaveBeenCalledTimes(2)
+    })
+
+    it('cleanup stops following the element', async () => {
+        const video = fakeVideo()
+        const {h, invalidate} = await adopted(video)
+        h.cleanup()
+        expect(video.pendingFrameCallbacks()).toBe(0)
+        expect(video.listenerCount('loadeddata')).toBe(0)
+        video.presentFrame()
+        expect(invalidate).toHaveBeenCalledTimes(1)
+    })
+})

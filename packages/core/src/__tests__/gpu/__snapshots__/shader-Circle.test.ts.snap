@@ -106,7 +106,8 @@ struct final_Input {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let shapeLocal_1 = shapeLocalCoords(uniforms.n_c.center, 0f, uv, uniforms._sys.aspect);
   let shapeMask_0 = strokeMaskFromSdf(circleSdf(shapeLocal_1.x, shapeLocal_1.y, (uniforms.n_c.radius * 0.5)), uniforms.n_c.softness, uniforms.n_c.strokeThickness, uniforms.n_c.strokePosition);
-  var composed_2 = vec4f((mixColors(uniforms.n_c.color, uniforms.n_c.strokeColor, shapeMask_0.strokeBlend)).rgb, ((mixColors(uniforms.n_c.color, uniforms.n_c.strokeColor, shapeMask_0.strokeBlend)).a * shapeMask_0.overallMask));
+  let mixColors_s0 = mixColors(uniforms.n_c.color, uniforms.n_c.strokeColor, shapeMask_0.strokeBlend);
+  var composed_2 = vec4f(mixColors_s0.rgb, (mixColors_s0.a * shapeMask_0.overallMask));
   return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;

@@ -223,6 +223,8 @@ export function text(source: string | PropRef, opts: {
                 void loadGoogleFont(family, weight, italic).then(() => {
                     bumpMeasureGeneration()
                     fontEpoch++
+                    // The text is drawn again on the next frame: ask for one (a resting loop has none coming)
+                    ctx.params.invalidate?.()
                 }).catch(() => undefined)
             }
 

@@ -144,6 +144,10 @@ fn glassLensUVs(uv: vec2f, center: vec2f, sdfRaw: f32, scale: f32, gradX: f32, g
   return GlassLensUVs(vec2f(lensX, lensY), vec2f((lensX + chrOffX), (lensY + chrOffY)), vec2f((lensX - chrOffX), (lensY - chrOffY)));
 }
 
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn glassBorderHighlight(sdf: f32, edgeSoftness: f32, pxH: f32, gradX: f32, gradY: f32, lightAngle: f32, highlight: f32) -> f32 {
   let sharp = max((edgeSoftness * 0.5f), 1e-3f);
   let w2 = max((sharp * 0.0625f), (pxH * 1.5f));
@@ -219,10 +223,6 @@ fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   return vec4f(straightRGB, alpha);
 }
 
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -244,7 +244,8 @@ struct final_Input {
   let glassSurf_1 = analyticSdf_circleSDF(glassSdfUV_2, uniforms.n_g._saRadius, uniforms.n_g._saSides, uniforms.n_g._saRounding, uniforms.n_g._saInnerRatio, uniforms.n_g._saRotation, uniforms.n_g._saHeight, uniforms.n_g._saOffset, uniforms.n_g._saAperture);
   let glassGrad_3 = glassGradient(glassSurf_1.r, (analyticSdf_circleSDF(offsetUV(glassSdfUV_2, 0.01, 0.0), uniforms.n_g._saRadius, uniforms.n_g._saSides, uniforms.n_g._saRounding, uniforms.n_g._saInnerRatio, uniforms.n_g._saRotation, uniforms.n_g._saHeight, uniforms.n_g._saOffset, uniforms.n_g._saAperture)).r, (analyticSdf_circleSDF(offsetUV(glassSdfUV_2, 0.0, 0.01), uniforms.n_g._saRadius, uniforms.n_g._saSides, uniforms.n_g._saRounding, uniforms.n_g._saInnerRatio, uniforms.n_g._saRotation, uniforms.n_g._saHeight, uniforms.n_g._saOffset, uniforms.n_g._saAperture)).r);
   let glassLens_0 = glassLensUVs(uv, uniforms.n_g.center, glassSurf_1.r, uniforms.n_g.scale, glassGrad_3.x, glassGrad_3.y, uniforms.n_g.refraction, uniforms.n_g.innerZoom, uniforms.n_g.thickness, uniforms.n_g.aberration, uniforms._sys.aspect, 0.0);
-  var composed_4 = glassComposite(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv)), unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, glassLens_0.rUV)).r, (textureSample(rtt_0, linearClamp, glassLens_0.lensUV)).g, (textureSample(rtt_0, linearClamp, glassLens_0.bUV)).b, (textureSample(rtt_0, linearClamp, glassLens_0.lensUV)).a)), glassSurf_1.r, uniforms.n_g.scale, glassGrad_3.x, glassGrad_3.y, uniforms._sys.viewportSize, uniforms.n_g.edgeSoftness, uniforms.n_g.lightAngle, uniforms.n_g.highlight, uniforms.n_g.highlightColor.rgb, uniforms.n_g.highlightSoftness, uniforms.n_g.fresnel, uniforms.n_g.fresnelColor.rgb, uniforms.n_g.fresnelSoftness, uniforms.n_g.thickness, uniforms.n_g.tintColor.rgb, uniforms.n_g.tintIntensity, uniforms.n_g.tintPreserveLuminosity, uniforms.n_g.cutout, 0.0);
+  let tap_s0 = textureSample(rtt_0, linearClamp, glassLens_0.lensUV);
+  var composed_4 = glassComposite(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv)), unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, glassLens_0.rUV)).r, tap_s0.g, (textureSample(rtt_0, linearClamp, glassLens_0.bUV)).b, tap_s0.a)), glassSurf_1.r, uniforms.n_g.scale, glassGrad_3.x, glassGrad_3.y, uniforms._sys.viewportSize, uniforms.n_g.edgeSoftness, uniforms.n_g.lightAngle, uniforms.n_g.highlight, uniforms.n_g.highlightColor.rgb, uniforms.n_g.highlightSoftness, uniforms.n_g.fresnel, uniforms.n_g.fresnelColor.rgb, uniforms.n_g.fresnelSoftness, uniforms.n_g.thickness, uniforms.n_g.tintColor.rgb, uniforms.n_g.tintIntensity, uniforms.n_g.tintPreserveLuminosity, uniforms.n_g.cutout, 0.0);
   return vec4f(linearToSrgb(tone_linear(composed_4.rgb)), composed_4.a);
 }"
 `;

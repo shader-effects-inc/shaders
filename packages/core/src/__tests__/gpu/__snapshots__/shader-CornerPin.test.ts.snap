@@ -1,11 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`CornerPin (a) analytic UV fold over a generator > folds cornerPinSample into the generator sample coordinate (inline, no RTT) > cornerpin-uvremap 1`] = `
-"fn edgeClampUV(uv: vec2f) -> vec2f {
-  return clamp(uv, vec2f(), vec2f(1));
-}
-
-fn cornerSideOf(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+"fn cornerSideOf(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   let bax = (b.x - a.x);
   let bay = (b.y - a.y);
   let pax = (p.x - a.x);
@@ -127,6 +123,10 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn edgeClampUV(uv: vec2f) -> vec2f {
+  return clamp(uv, vec2f(), vec2f(1));
+}
+
 fn genBody(seed: f32, uv: vec2f) -> vec4f {
   return vec4f(uv.x, uv.y, seed, 1f);
 }
@@ -148,9 +148,10 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let foldUV_1 = edgeClampUV((cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).xy);
+  let cornerPinSample_s0 = cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft);
+  let foldUV_1 = edgeClampUV(cornerPinSample_s0.xy);
   let sibs_0 = genBody(uniforms.n_gen.seed, foldUV_1);
-  var composed_2 = vec4f(sibs_0.rgb, (sibs_0.a * (1.0 * (cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).z)));
+  var composed_2 = vec4f(sibs_0.rgb, (sibs_0.a * (1.0 * cornerPinSample_s0.z)));
   return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;
@@ -304,6 +305,12 @@ fn catmullRomAxisWeights(uv: f32, texSize: f32) -> vec3f {
 
 @group(2) @binding(0) var linearClamp: sampler;
 
+fn edgeTransparentMask(uv: vec2f) -> f32 {
+  let inX = (step(0f, uv.x) * step(uv.x, 1f));
+  let inY = (step(0f, uv.y) * step(uv.y, 1f));
+  return (inX * inY);
+}
+
 fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
   let baseWeight = (base.w * (1f - overlayAlpha));
   let finalAlpha = (overlayAlpha + baseWeight);
@@ -320,12 +327,6 @@ fn unpremultiplyAlpha(color: vec4f) -> vec4f {
   let alpha = color.w;
   let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
   return vec4f(straightRGB, alpha);
-}
-
-fn edgeTransparentMask(uv: vec2f) -> f32 {
-  let inX = (step(0f, uv.x) * step(uv.x, 1f));
-  let inY = (step(0f, uv.y) * step(uv.y, 1f));
-  return (inX * inY);
 }
 
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -345,7 +346,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let crUV_0 = (cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).xy;
+  let cornerPinSample_s0 = cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft);
+  let crUV_0 = cornerPinSample_s0.xy;
   let crSize_1 = vec2f(textureDimensions(rtt_0));
   let crPosX_2 = catmullRomAxisPositions(crUV_0.x, crSize_1.x);
   let crPosY_3 = catmullRomAxisPositions(crUV_0.y, crSize_1.y);
@@ -362,7 +364,8 @@ struct final_Input {
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.y, crPosY_3.z)) * (crWx_4.y * crWy_5.z);
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.z, crPosY_3.z)) * (crWx_4.z * crWy_5.z);
   crOut_6 = max(crOut_6, vec4f(0.0, 0.0, 0.0, 0.0));
-  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f((vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask((cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).xy)))).rgb, ((vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask((cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).xy)))).a * (cornerPinSample(uv, uniforms.n_cp.amount, uniforms.n_cp.topLeft, uniforms.n_cp.topRight, uniforms.n_cp.bottomRight, uniforms.n_cp.bottomLeft)).z))), uniforms.n_cp._opacity);
+  let edgeTransparentMask_s1 = edgeTransparentMask(cornerPinSample_s0.xy);
+  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f((vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask_s1))).rgb, ((vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask_s1))).a * cornerPinSample_s0.z))), uniforms.n_cp._opacity);
   return vec4f(linearToSrgb(tone_linear(composed_7.rgb)), composed_7.a);
 }"
 `;

@@ -12,8 +12,9 @@
 // with a depth buffer; the vertex stage reads the grid with textureLoad. Normals come from the
 // neighbouring positions; each fragment flips its interpolated normal to face the viewer.
 import type {GridSim} from '../sim'
-import {canvasTexture, finiteOption} from './common'
-import {trackInputPipeline} from '../../gpu/compute'
+import {canvasTexture, finiteOption, ownedBufferWriter} from './common'
+import {trackInputPipeline, type ComputeStep} from '../../gpu/compute'
+import {frameBatchEncoder, noteBatchRead} from '../../gpu/frameEncoder'
 import {rawTimestampWrites} from '../../gpu/gpuTimer'
 import {authorError} from '../../gpu/support'
 import {withBuilder, type InputNode} from './types'
@@ -143,41 +144,74 @@ export function rasterize(grid: GridSim | InputNode, opts: {scale?: number; hole
         })
         trackInputPipeline(compiled, (e) => authorError(`[shaders] ${ctx.componentName}: rasterize '${ctx.name}' could not be built: ${e instanceof Error ? e.message : String(e)}`))
         const raw = (t: unknown) => ctx.root.unwrap(t as never) as unknown as GPUTexture
+        // A view per attachment texture and a bind group per grid texture, kept for as long as
+        // the texture lives: the grid swaps between a few textures and the targets only change
+        // on a resize, so a frame makes none of them again.
+        const views = new WeakMap<object, GPUTextureView>()
+        const viewOf = (texture: unknown): GPUTextureView => {
+            let v = views.get(texture as object)
+            if (!v) {
+                v = raw(texture).createView()
+                views.set(texture as object, v)
+            }
+            return v
+        }
+        const binds = new WeakMap<object, GPUBindGroup>()
+        const bindFor = (gridTex: unknown): GPUBindGroup => {
+            let bind = binds.get(gridTex as object)
+            if (!bind) {
+                bind = device.createBindGroup({layout, entries: [{binding: 0, resource: raw(gridTex).createView()}, {binding: 1, resource: {buffer: view}}]})
+                binds.set(gridTex as object, bind)
+            }
+            return bind
+        }
+        const viewData = new Float32Array(4)
+        const sendView = ownedBufferWriter(device, view, viewData)
+        let depthView: GPUTextureView | null = null
+        const label = `${ctx.name} (rasterize)`
+        const draw: ComputeStep = (timer) => {
+            const gridTex = source.current()
+            if (!pipeline || !gridTex) return
+            const w = sheet.width()
+            const h = sheet.height()
+            if (!depth || !depthView || depthSize.width !== w || depthSize.height !== h) {
+                depth?.destroy()
+                depth = device.createTexture({size: [w, h], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT})
+                depthView = depth.createView()
+                depthSize = {width: w, height: h}
+            }
+            const g = source.size()
+            const quads = Math.max(0, (g.width - 1) * (g.height - 1))
+            viewData[0] = w / Math.max(1, h)
+            sendView()
+            const bind = bindFor(gridTex)
+            // On the frame's encoder when one is open (a profiled frame times each pass on an
+            // encoder of its own): it runs in sequence with the grid steps recorded before it
+            const shared = timer ? null : frameBatchEncoder(device)
+            const enc = shared ?? device.createCommandEncoder({label})
+            const pass = enc.beginRenderPass({
+                colorAttachments: [
+                    {view: viewOf(sheet.current()), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 1, 0]},
+                    {view: viewOf(normal.current()), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 1, 0]},
+                ],
+                depthStencilAttachment: {view: depthView, depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store'},
+                timestampWrites: rawTimestampWrites(ctx.root, timer, label),
+            })
+            pass.setPipeline(pipeline)
+            pass.setBindGroup(0, bind)
+            pass.draw(quads * 6)
+            pass.end()
+            if (shared) noteBatchRead(device, view)
+            else device.queue.submit([enc.finish()])
+        }
+        const steps = [draw]
         return {
             outputs: {
                 '': sheet,
                 normal,
             },
             steps() {
-                return [(timer) => {
-                    const gridTex = source.current()
-                    if (!pipeline || !gridTex) return
-                    const w = sheet.width()
-                    const h = sheet.height()
-                    if (!depth || depthSize.width !== w || depthSize.height !== h) {
-                        depth?.destroy()
-                        depth = device.createTexture({size: [w, h], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT})
-                        depthSize = {width: w, height: h}
-                    }
-                    const g = source.size()
-                    const quads = Math.max(0, (g.width - 1) * (g.height - 1))
-                    device.queue.writeBuffer(view, 0, new Float32Array([w / Math.max(1, h), 0, 0, 0]))
-                    const bind = device.createBindGroup({layout, entries: [{binding: 0, resource: raw(gridTex).createView()}, {binding: 1, resource: {buffer: view}}]})
-                    const enc = device.createCommandEncoder({label: `${ctx.name} (rasterize)`})
-                    const pass = enc.beginRenderPass({
-                        colorAttachments: [
-                            {view: raw(sheet.current()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 1, 0]},
-                            {view: raw(normal.current()).createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 1, 0]},
-                        ],
-                        depthStencilAttachment: {view: depth.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'store'},
-                        timestampWrites: rawTimestampWrites(ctx.root, timer, `${ctx.name} (rasterize)`),
-                    })
-                    pass.setPipeline(pipeline)
-                    pass.setBindGroup(0, bind)
-                    pass.draw(quads * 6)
-                    pass.end()
-                    device.queue.submit([enc.finish()])
-                }]
+                return steps
             },
         }
     })

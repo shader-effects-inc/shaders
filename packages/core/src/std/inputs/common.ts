@@ -3,6 +3,8 @@
  * small per-input uniform block, an output texture that follows the canvas size, and reads of
  * other inputs by the names a body calls.
  */
+import {readInBatch} from '../../gpu/frameEncoder'
+import {writeBufferDirect} from '../../gpu/queueWrites'
 import {isWgslBody, type WgslBody} from '../wgsl'
 import {blankComments} from '../wgslSource'
 import {createStorageTexture, destroyTexture, helperReach, moduleContext, type ModuleContext, type ModuleTextureRead} from './module'
@@ -22,18 +24,59 @@ export function moduleFor(ctx: InputBuildContext): ModuleContext {
     })
 }
 
-/** A uniform block of `count` vec4f an input writes each frame (its own arguments). */
-export function uniformBlock(ctx: InputBuildContext, count: number, label: string): {buffer: GPUBuffer; write: (values: number[]) => void} {
+/**
+ * A writer for a small buffer that only its owner writes, whole, from `data`. Each call sends
+ * `data` as it stands, unless the buffer already holds exactly those bytes: an input's arguments
+ * rarely change from one frame to the next, and a write that changes nothing is still a message
+ * to the GPU process.
+ *
+ * A write made from a dispatch step keeps its place in the frame: when a command the frame has
+ * recorded and not submitted reads the buffer (a module bound to it, see `noteBatchRead`), those
+ * commands are submitted first. Otherwise the write goes straight to the queue and the frame
+ * keeps its one encoder. `counted` is for a write made while steps are collected, which the
+ * renderer counts as new content: it goes through the queue's own `writeBuffer`.
+ */
+export function ownedBufferWriter(device: GPUDevice, buffer: GPUBuffer, data: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>, counted = false): () => void {
+    // Compared as words, so -0 and NaN payloads count as the different bytes they are
+    const now = new Uint32Array(data.buffer, data.byteOffset, data.byteLength >> 2)
+    const sent = new Uint32Array(now.length)
+    let written = false
+    return () => {
+        if (written) {
+            let same = true
+            for (let i = 0; i < now.length; i++) {
+                if (now[i] !== sent[i]) {
+                    same = false
+                    break
+                }
+            }
+            if (same) return
+        }
+        if (counted) device.queue.writeBuffer(buffer, 0, data)
+        else writeBufferDirect(device, buffer, 0, data, 0, data.length, readInBatch(device, buffer))
+        // Recorded once sent: a write that threw is tried again
+        sent.set(now)
+        written = true
+    }
+}
+
+/**
+ * A uniform block of `count` vec4f an input writes each frame (its own arguments). Call `write`
+ * from a dispatch step, never while steps are collected (see {@link ownedBufferWriter}).
+ */
+export function uniformBlock(ctx: InputBuildContext, count: number, label: string): {buffer: GPUBuffer; write: (values: readonly number[]) => void} {
     const bytes = Math.max(16, count * 16)
     const buffer = ctx.device.createBuffer({size: bytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label})
     ctx.onCleanup(() => buffer.destroy())
     const data = new Float32Array(bytes / 4)
+    const send = ownedBufferWriter(ctx.device, buffer, data)
     return {
         buffer,
         write(values) {
-            data.fill(0)
-            data.set(values.slice(0, data.length))
-            ctx.device.queue.writeBuffer(buffer, 0, data)
+            const filled = Math.min(values.length, data.length)
+            for (let i = 0; i < filled; i++) data[i] = values[i]
+            for (let i = filled; i < data.length; i++) data[i] = 0
+            send()
         },
     }
 }

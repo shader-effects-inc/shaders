@@ -27,6 +27,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -124,10 +125,10 @@ describe('Glow (a) compute → RTT input → bloom composite', () => {
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the params write, the pre-pass and the two variable-blur passes (4 steps)', () => {
+    it('getComputeNodes returns the params write, the pre-pass and the blur (3 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
     })
 
     it('bindInputs resolves the child RTT key and builds the pre-pass bind group', () => {
@@ -167,13 +168,13 @@ describe('Glow (b) size=0 bypass + GPU-free fallback', () => {
 })
 
 describe('Glow (c) pre-pass kernel resolves (D3 rules)', () => {
-    it('extract+fill kernel resolves with a sampled textureLoad + TWO storage textureStores', () => {
+    it('extract kernel resolves with a sampled textureLoad + ONE storage textureStore', () => {
         const {layout, kernel} = buildGlowPrepassGraph(1024, 640)
         const wgsl = tgpu.resolve([layout, kernel], {names: 'strict'})
         expect(wgsl).toMatch(/glowExtractAndFill/)
         expect(wgsl).toMatch(/textureLoad/)
-        // both the bright buffer and the blur map are written
-        expect((wgsl.match(/textureStore/g) ?? []).length).toBeGreaterThanOrEqual(2)
+        // The bright buffer only: one radius for the frame is the fixed blur's, set on the CPU
+        expect((wgsl.match(/textureStore/g) ?? []).length).toBe(1)
         expect(wgsl).toMatchSnapshot('extractAndFill')
     })
 })
@@ -224,7 +225,7 @@ describe('Glow (c3) size map driver activates the variable pre-pass path', () =>
     it('a `map` driver on size binds child + map source; a map keeps the pass even when base size is 0', () => {
         const {result, steps, requested} = invokeCompute(true, 0)
         expect(result).not.toBeNull() // size=0 bypass does NOT apply to the map path
-        expect(steps).toBe(4) // params write + pre-pass + variable H + variable V
+        expect(steps).toBe(3) // params write + pre-pass + the per-pixel blur
         expect(new Set(requested).size).toBe(2) // child RTT + map source both resolved
         expect(requested).toContain('src')
     })

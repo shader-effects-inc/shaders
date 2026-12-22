@@ -85,7 +85,6 @@ describe('structuralHash + collectStructuralHashInputs', () => {
 
     const triggers: {name: string; meta: Partial<NodeMetadata>}[] = [
         {name: 'blendMode', meta: {blendMode: 'multiply'}},
-        {name: 'opacity bucket (→0)', meta: {opacity: 0}},
         {name: 'visible', meta: {visible: false}},
         {name: 'renderOrder', meta: {renderOrder: 5}},
         {name: 'mask', meta: {mask: {source: 's', type: 'alpha'}}},
@@ -102,6 +101,18 @@ describe('structuralHash + collectStructuralHashInputs', () => {
             expect(b).not.toBe(a)
         })
     }
+
+    it('does not change with opacity below 1 (a uniform), unless the renderer says the layer fades', () => {
+        const at = (opacity: number, fades = false): string => structuralHash(collectStructuralHashInputs(
+            reg([{id: 'root', parentId: null}, {id: 'g1', parentId: 'root', meta: {renderOrder: 0, opacity}}]),
+            fades ? {fades: (id) => id === 'g1'} : {},
+        ))
+        expect(at(0)).toBe(at(0.5))
+        expect(at(0.5, true)).not.toBe(at(0.5))
+        expect(at(0, true)).toBe(at(0.5, true))
+        // At full opacity a layer is composed the same either way
+        expect(at(1, true)).toBe(at(1))
+    })
 
     it('changes when a compileTime prop value changes (but not a runtime prop)', () => {
         const mk = (modeVal: number) =>

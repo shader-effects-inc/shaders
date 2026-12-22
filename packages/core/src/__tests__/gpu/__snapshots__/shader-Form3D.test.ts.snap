@@ -1,69 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Form3D (a) raymarched 3D shape over an RTT child > default ribbon: RTTs the child, threads packed params through the trace, lights the surface > final-pass 1`] = `
-"fn distortion3dLighting(surfaceColor: vec4f, normal: vec3f, rd: vec3f, hit: f32, uvVisible: f32, glossAmt: f32, lightAmt: f32) -> vec4f {
-  let lightDir = vec3f(0.3980148732662201, 0.6965259909629822, -0.5970223546028137);
-  let viewDir = (rd * -1f);
-  let diffuse = clamp(dot(normal, lightDir), 0f, 1f);
-  let halfVec = normalize((lightDir + viewDir));
-  let specPow = ((glossAmt * 256f) + 4f);
-  let specular = ((pow(clamp(dot(normal, halfVec), 0f, 1f), specPow) * glossAmt) * 1.5f);
-  let nDotV = clamp(dot(normal, viewDir), 0f, 1f);
-  let fresnel = ((pow((1f - nDotV), 3f) * 0.5f) * glossAmt);
-  const ambient = 0.35;
-  let lit = mix(1f, (((ambient + (diffuse * 0.65f)) + specular) + fresnel), lightAmt);
-  let litClamped = clamp(lit, 0f, 3f);
-  let col = (surfaceColor.xyz * litClamped);
-  let colClamped = clamp(col, vec3f(), vec3f(1));
-  let alpha = ((hit * surfaceColor.w) * uvVisible);
-  return vec4f(colClamped.x, colClamped.y, colClamped.z, alpha);
-}
-
-fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn applyUVMode3d(uv: vec2f, uvMode: f32) -> vec3f {
-  let stretched = clamp(uv, vec2f(), vec2f(1));
-  let mirrored = abs(((fract((uv * 0.5f)) * 2f) - 1f));
-  let wrapped = fract(uv);
-  let tv1 = select(0f, 1f, (uv.y <= 1f));
-  let tv2 = select(0f, tv1, (uv.y >= 0f));
-  let tv3 = select(0f, tv2, (uv.x <= 1f));
-  let transparentVisible = select(0f, tv3, (uv.x >= 0f));
-  let fuv2 = select(wrapped, mirrored, (uvMode < 2.5f));
-  let fuv1 = select(fuv2, uv, (uvMode < 1.5f));
-  let finalUV = select(fuv1, stretched, (uvMode < 0.5f));
-  let vis1 = select(1f, transparentVisible, (uvMode < 1.5f));
-  let visible = select(vis1, 1f, (uvMode < 0.5f));
-  return vec3f(finalUV.x, finalUV.y, visible);
-}
-
-fn twistedRibbonSurfaceUV(h: vec3f, _n: vec3f, rp0: vec4f, rp1: vec4f, _rp2: vec4f, t: f32) -> vec2f {
-  let angleRad = rp0.x;
-  let twist = rp0.y;
-  let halfW = rp0.z;
-  let width = rp0.w;
-  let phase = rp1.y;
-  let cosA = cos(angleRad);
-  let sinA = sin(angleRad);
-  let rpx = ((h.x * cosA) + (h.y * sinA));
-  let rpy = (((h.x * sinA) * -1f) + (h.y * cosA));
-  let twistAngle = (((rpx * twist) + phase) + (t * 0.08f));
-  let ca = cos(twistAngle);
-  let sa = sin(twistAngle);
-  let localU = ((rpy * ca) + (h.z * sa));
-  let localUClamped = max(min(localU, halfW), (halfW * -1f));
-  return vec2f(((rpx * 0.15f) + 0.5f), ((localUClamped / width) + 0.5f));
-}
-
-fn paramTwistedRibbonSdf(p: vec3f, rp0: vec4f, rp1: vec4f, _rp2: vec4f, t: f32) -> f32 {
+"fn paramTwistedRibbonSdf(p: vec3f, rp0: vec4f, rp1: vec4f, _rp2: vec4f, t: f32) -> f32 {
   let angleRad = rp0.x;
   let twist = rp0.y;
   let halfW = rp0.z;
@@ -168,6 +106,68 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn applyUVMode3d(uv: vec2f, uvMode: f32) -> vec3f {
+  let stretched = clamp(uv, vec2f(), vec2f(1));
+  let mirrored = abs(((fract((uv * 0.5f)) * 2f) - 1f));
+  let wrapped = fract(uv);
+  let tv1 = select(0f, 1f, (uv.y <= 1f));
+  let tv2 = select(0f, tv1, (uv.y >= 0f));
+  let tv3 = select(0f, tv2, (uv.x <= 1f));
+  let transparentVisible = select(0f, tv3, (uv.x >= 0f));
+  let fuv2 = select(wrapped, mirrored, (uvMode < 2.5f));
+  let fuv1 = select(fuv2, uv, (uvMode < 1.5f));
+  let finalUV = select(fuv1, stretched, (uvMode < 0.5f));
+  let vis1 = select(1f, transparentVisible, (uvMode < 1.5f));
+  let visible = select(vis1, 1f, (uvMode < 0.5f));
+  return vec3f(finalUV.x, finalUV.y, visible);
+}
+
+fn twistedRibbonSurfaceUV(h: vec3f, _n: vec3f, rp0: vec4f, rp1: vec4f, _rp2: vec4f, t: f32) -> vec2f {
+  let angleRad = rp0.x;
+  let twist = rp0.y;
+  let halfW = rp0.z;
+  let width = rp0.w;
+  let phase = rp1.y;
+  let cosA = cos(angleRad);
+  let sinA = sin(angleRad);
+  let rpx = ((h.x * cosA) + (h.y * sinA));
+  let rpy = (((h.x * sinA) * -1f) + (h.y * cosA));
+  let twistAngle = (((rpx * twist) + phase) + (t * 0.08f));
+  let ca = cos(twistAngle);
+  let sa = sin(twistAngle);
+  let localU = ((rpy * ca) + (h.z * sa));
+  let localUClamped = max(min(localU, halfW), (halfW * -1f));
+  return vec2f(((rpx * 0.15f) + 0.5f), ((localUClamped / width) + 0.5f));
+}
+
+fn distortion3dLighting(surfaceColor: vec4f, normal: vec3f, rd: vec3f, hit: f32, uvVisible: f32, glossAmt: f32, lightAmt: f32) -> vec4f {
+  let lightDir = vec3f(0.3980148732662201, 0.6965259909629822, -0.5970223546028137);
+  let viewDir = (rd * -1f);
+  let diffuse = clamp(dot(normal, lightDir), 0f, 1f);
+  let halfVec = normalize((lightDir + viewDir));
+  let specPow = ((glossAmt * 256f) + 4f);
+  let specular = ((pow(clamp(dot(normal, halfVec), 0f, 1f), specPow) * glossAmt) * 1.5f);
+  let nDotV = clamp(dot(normal, viewDir), 0f, 1f);
+  let fresnel = ((pow((1f - nDotV), 3f) * 0.5f) * glossAmt);
+  const ambient = 0.35;
+  let lit = mix(1f, (((ambient + (diffuse * 0.65f)) + specular) + fresnel), lightAmt);
+  let litClamped = clamp(lit, 0f, 3f);
+  let col = (surfaceColor.xyz * litClamped);
+  let colClamped = clamp(col, vec3f(), vec3f(1));
+  let alpha = ((hit * surfaceColor.w) * uvVisible);
+  return vec4f(colClamped.x, colClamped.y, colClamped.z, alpha);
+}
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -185,7 +185,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = distortion3dLighting(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (applyUVMode3d(twistedRibbonSurfaceUV((form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).hitPos, (form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).normal, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime), uniforms.n_f.uvMode)).xy)), (form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).normal, (form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).rd, (form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).hit, (applyUVMode3d(twistedRibbonSurfaceUV((form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).hitPos, (form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime)).normal, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime), uniforms.n_f.uvMode)).z, (uniforms.n_f.glossiness * 0.005), (uniforms.n_f.lighting * 0.005));
+  let form3dTrace_ribbon_s0 = form3dTrace_ribbon(uv, uniforms._sys.aspect, uniforms.n_f.center, uniforms.n_f.zoom, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime);
+  let applyUVMode3d_s1 = applyUVMode3d(twistedRibbonSurfaceUV(form3dTrace_ribbon_s0.hitPos, form3dTrace_ribbon_s0.normal, uniforms.n_f._f3p0, uniforms.n_f._f3p1, uniforms.n_f._f3p2, uniforms.n_f._animTime), uniforms.n_f.uvMode);
+  var composed_0 = distortion3dLighting(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, applyUVMode3d_s1.xy)), form3dTrace_ribbon_s0.normal, form3dTrace_ribbon_s0.rd, form3dTrace_ribbon_s0.hit, applyUVMode3d_s1.z, (uniforms.n_f.glossiness * 0.005), (uniforms.n_f.lighting * 0.005));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

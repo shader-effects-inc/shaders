@@ -1,7 +1,88 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Neon (a) flat analytic circle generator > emits the analytic circle sampler + the neon composite, no RTT pass > final-pass 1`] = `
-"fn neonFlow(sdfUV: vec2f, time: f32, flowSpeed: f32, flowAmount: f32) -> f32 {
+"fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
+  let centerX = center.x;
+  let centerY = (1f - center.y);
+  let dxAc = ((uv.x - centerX) * aspect);
+  let dy = (uv.y - centerY);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dxAc * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dxAc * sinR));
+  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  center: vec2f,
+  scale: f32,
+  rotation: f32,
+  color: vec4f,
+  secondaryColor: vec4f,
+  secondaryBlend: f32,
+  glowColor: vec4f,
+  tubeThickness: f32,
+  intensity: f32,
+  hotCoreIntensity: f32,
+  glowIntensity: f32,
+  glowRadius: f32,
+  lightAngle: f32,
+  specularIntensity: f32,
+  specularSize: f32,
+  cornerSmoothing: f32,
+  flickerSpeed: f32,
+  flickerAmount: f32,
+  flowSpeed: f32,
+  flowAmount: f32,
+  _opacity: f32,
+  _vfOriginX: f32,
+  _vfOriginY: f32,
+  _vfSpanX: f32,
+  _vfSpanY: f32,
+  _vfActiveRes: f32,
+  _vfRBound: f32,
+  _saRadius: f32,
+  _saSides: f32,
+  _saRounding: f32,
+  _saInnerRatio: f32,
+  _saRotation: f32,
+  _saHeight: f32,
+  _saOffset: f32,
+  _saAperture: f32,
+}
+
+struct struct_2 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_n: struct_1,
+  _sys: struct_2,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn neonSmoothEPS(tubeThickness: f32, cornerSmoothing: f32, volumetric: f32) -> f32 {
+  let vol = max(tubeThickness, 6e-3f);
+  let flat = (8e-3f + (cornerSmoothing * 0.03f));
+  return select(flat, vol, (volumetric > 0.5f));
+}
+
+fn neonFlow(sdfUV: vec2f, time: f32, flowSpeed: f32, flowAmount: f32) -> f32 {
   let flowDx = (sdfUV.x - 0.5f);
   let flowDy = (sdfUV.y - 0.5f);
   let flowAngle = atan2(flowDy, flowDx);
@@ -25,9 +106,9 @@ fn neonFlicker(time: f32, flickerSpeed: f32, flickerAmount: f32) -> f32 {
   let f1 = sin((flickerTime * 17.13f));
   let f2 = sin((flickerTime * 31.71f));
   let f3 = sin((flickerTime * 47.29f));
-  let combined = ((f1 + (f2 * 0.5f)) + (f3 * 0.3f));
+  let combined_1 = ((f1 + (f2 * 0.5f)) + (f3 * 0.3f));
   let threshold = mix(-2f, 0.8f, flickerAmount);
-  return smoothstep((threshold - 0.1f), (threshold + 0.1f), combined);
+  return smoothstep((threshold - 0.1f), (threshold + 0.1f), combined_1);
 }
 
 fn neonComposite(sC: vec4f, sR: vec4f, sL: vec4f, sU: vec4f, sD: vec4f, smoothEPS: f32, sdfUV: vec2f, scale: f32, viewportSize: vec2f, time: f32, cornerSmoothing: f32, tubeThickness: f32, color: vec3f, secondaryColor: vec3f, secondaryBlend: f32, glowColor: vec3f, intensity: f32, hotCoreIntensity: f32, glowIntensity: f32, glowRadius: f32, lightAngle: f32, specularIntensity: f32, specularSize: f32, flickerSpeed: f32, flickerAmount: f32, flowSpeed: f32, flowAmount: f32, volumetric: f32) -> vec4f {
@@ -119,89 +200,8 @@ fn analyticSdf_circleSDF(uv: vec2f, r: f32, n: f32, round_1: f32, inner: f32, ro
   return vec4f(dist, 0f, 0f, 1f);
 }
 
-fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
-  let centerX = center.x;
-  let centerY = (1f - center.y);
-  let dxAc = ((uv.x - centerX) * aspect);
-  let dy = (uv.y - centerY);
-  let rotRad = (rotation * 0.017453292519943295f);
-  let cosR = cos(rotRad);
-  let sinR = sin(rotRad);
-  let rdx = ((dxAc * cosR) + (dy * sinR));
-  let rdy = ((dy * cosR) - (dxAc * sinR));
-  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
-}
-
-struct padded {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct struct_1 {
-  center: vec2f,
-  scale: f32,
-  rotation: f32,
-  color: vec4f,
-  secondaryColor: vec4f,
-  secondaryBlend: f32,
-  glowColor: vec4f,
-  tubeThickness: f32,
-  intensity: f32,
-  hotCoreIntensity: f32,
-  glowIntensity: f32,
-  glowRadius: f32,
-  lightAngle: f32,
-  specularIntensity: f32,
-  specularSize: f32,
-  cornerSmoothing: f32,
-  flickerSpeed: f32,
-  flickerAmount: f32,
-  flowSpeed: f32,
-  flowAmount: f32,
-  _opacity: f32,
-  _vfOriginX: f32,
-  _vfOriginY: f32,
-  _vfSpanX: f32,
-  _vfSpanY: f32,
-  _vfActiveRes: f32,
-  _vfRBound: f32,
-  _saRadius: f32,
-  _saSides: f32,
-  _saRounding: f32,
-  _saInnerRatio: f32,
-  _saRotation: f32,
-  _saHeight: f32,
-  _saOffset: f32,
-  _saAperture: f32,
-}
-
-struct struct_2 {
-  time: f32,
-  viewportSize: vec2f,
-  logicalViewportSize: vec2f,
-  aspect: f32,
-  pointer: vec2f,
-  pointerActive: f32,
-}
-
-struct combined {
-  n_root: padded,
-  n_n: struct_1,
-  _sys: struct_2,
-}
-
-@group(0) @binding(0) var<uniform> uniforms: combined;
-
 fn offsetUV(uv: vec2f, ox: f32, oy: f32) -> vec2f {
   return vec2f((uv.x + ox), (uv.y + oy));
-}
-
-fn neonSmoothEPS(tubeThickness: f32, cornerSmoothing: f32, volumetric: f32) -> f32 {
-  let vol = max(tubeThickness, 6e-3f);
-  let flat = (8e-3f + (cornerSmoothing * 0.03f));
-  return select(flat, vol, (volumetric > 0.5f));
 }
 
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -221,7 +221,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = neonComposite(analyticSdf_circleSDF(sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0), 0.0), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), (neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0) * -1.0), 0.0), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), 0.0, neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0)), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), 0.0, (neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0) * -1.0)), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0), sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect), uniforms.n_n.scale, uniforms._sys.viewportSize, uniforms.n_n._clock, uniforms.n_n.cornerSmoothing, uniforms.n_n.tubeThickness, uniforms.n_n.color.rgb, uniforms.n_n.secondaryColor.rgb, uniforms.n_n.secondaryBlend, uniforms.n_n.glowColor.rgb, uniforms.n_n.intensity, uniforms.n_n.hotCoreIntensity, uniforms.n_n.glowIntensity, uniforms.n_n.glowRadius, uniforms.n_n.lightAngle, uniforms.n_n.specularIntensity, uniforms.n_n.specularSize, uniforms.n_n.flickerSpeed, uniforms.n_n.flickerAmount, uniforms.n_n.flowSpeed, uniforms.n_n.flowAmount, 0.0);
+  let sdfSpaceUV_s0 = sdfSpaceUV(uniforms.n_n.center, uniforms.n_n.scale, uniforms.n_n.rotation, uv, uniforms._sys.aspect);
+  let neonSmoothEPS_s1 = neonSmoothEPS(uniforms.n_n.tubeThickness, uniforms.n_n.cornerSmoothing, 0.0);
+  var composed_0 = neonComposite(analyticSdf_circleSDF(sdfSpaceUV_s0, uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, neonSmoothEPS_s1, 0.0), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, (neonSmoothEPS_s1 * -1.0), 0.0), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, 0.0, neonSmoothEPS_s1), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, 0.0, (neonSmoothEPS_s1 * -1.0)), uniforms.n_n._saRadius, uniforms.n_n._saSides, uniforms.n_n._saRounding, uniforms.n_n._saInnerRatio, uniforms.n_n._saRotation, uniforms.n_n._saHeight, uniforms.n_n._saOffset, uniforms.n_n._saAperture), neonSmoothEPS_s1, sdfSpaceUV_s0, uniforms.n_n.scale, uniforms._sys.viewportSize, uniforms.n_n._clock, uniforms.n_n.cornerSmoothing, uniforms.n_n.tubeThickness, uniforms.n_n.color.rgb, uniforms.n_n.secondaryColor.rgb, uniforms.n_n.secondaryBlend, uniforms.n_n.glowColor.rgb, uniforms.n_n.intensity, uniforms.n_n.hotCoreIntensity, uniforms.n_n.glowIntensity, uniforms.n_n.glowRadius, uniforms.n_n.lightAngle, uniforms.n_n.specularIntensity, uniforms.n_n.specularSize, uniforms.n_n.flickerSpeed, uniforms.n_n.flickerAmount, uniforms.n_n.flowSpeed, uniforms.n_n.flowAmount, 0.0);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

@@ -53,8 +53,10 @@ function frostBlurCompute(params: GpuFragmentParams) {
             // Gaussian sigma from the live blur prop, scaled to a pixel radius (blur × 2).
             const b = getCpuValue('blur')
             if (reuse.same([childTexture], b)) return []
-            if (typeof b === 'number') gaussian.updateRadius(b * 2.0)
-            return gaussian.computeSteps
+            if (typeof b !== 'number') return gaussian.computeSteps
+            // Written as a step of the dispatch: the blur's own buffers, not new content for
+            // the frame's other passes
+            return [() => gaussian.updateRadius(b * 2.0), ...gaussian.computeSteps]
         },
     }
 }

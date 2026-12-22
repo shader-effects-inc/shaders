@@ -246,7 +246,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let crUV_0 = bendRemap(uniforms.n_bn.strength, uniforms.n_bn.falloff, uniforms.n_bn.angle, uv, uniforms._sys.aspect);
+  let bendRemap_s0 = bendRemap(uniforms.n_bn.strength, uniforms.n_bn.falloff, uniforms.n_bn.angle, uv, uniforms._sys.aspect);
+  let crUV_0 = bendRemap_s0;
   let crSize_1 = vec2f(textureDimensions(rtt_0));
   let crPosX_2 = catmullRomAxisPositions(crUV_0.x, crSize_1.x);
   let crPosY_3 = catmullRomAxisPositions(crUV_0.y, crSize_1.y);
@@ -263,7 +264,7 @@ struct final_Input {
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.y, crPosY_3.z)) * (crWx_4.y * crWy_5.z);
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.z, crPosY_3.z)) * (crWx_4.z * crWy_5.z);
   crOut_6 = max(crOut_6, vec4f(0.0, 0.0, 0.0, 0.0));
-  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask(bendRemap(uniforms.n_bn.strength, uniforms.n_bn.falloff, uniforms.n_bn.angle, uv, uniforms._sys.aspect))))), uniforms.n_bn._opacity);
+  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask(bendRemap_s0)))), uniforms.n_bn._opacity);
   return vec4f(linearToSrgb(tone_linear(composed_7.rgb)), composed_7.a);
 }"
 `;
