@@ -759,6 +759,16 @@ export function shaderRendererGPU() {
         for (const _key in record) return true
         return false
     }
+    /**
+     * Whether a prop of `node` is on an auto-animate driver now. State left behind by a driver
+     * that was removed doesn't count: nothing advances it, so it mustn't keep the loop awake.
+     */
+    const hasAutoDriver = (node: GpuNodeInfo): boolean => {
+        const maps = node.metadata.maps
+        if (!maps) return false
+        for (const prop in node.autoAnimateState) if (maps[prop]?.type === 'auto-animate') return true
+        return false
+    }
     const refreshFrameLists = (): void => {
         frameListsStale = false
         drivenNodes.length = 0
@@ -766,7 +776,7 @@ export function shaderRendererGPU() {
         boundsNodes.length = 0
         autoAnimated = false
         for (const node of nodes.values()) {
-            if (hasKeys(node.autoAnimateState)) autoAnimated = true
+            if (hasAutoDriver(node)) autoAnimated = true
             if (hasKeys(node.mouseDriverState) || hasKeys(node.autoAnimateState) || listsUseMouse(node)) drivenNodes.push(node)
             const definition = node.definition
             if (definition.animatedTime || definition.clockGates?.length || definition.extraAnimatedTimes) clockNodes.push(node)

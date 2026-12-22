@@ -481,6 +481,21 @@ describe('passManager — says whether a frame had any GPU work', () => {
             expect(frame(pm)).toEqual(['draw:video', 'draw:final'])
         })
 
+        it('tries again after a draw that failed, even when the video still shows the same frame', () => {
+            const pm = videoSetup(() => 1)
+            expect(frame(pm)).toEqual(['draw:video', 'draw:final'])
+            // The source goes away while a uniform the pass reads changes: the draw fails
+            ready = false
+            calls = []
+            pm.render({tag: 'canvas'}, {}, undefined, undefined, changes(['n_0']))
+            expect(calls).toEqual([])
+            // It comes back on the same video frame, with the uniform change already spent
+            ready = true
+            expect(frame(pm)).toEqual(['draw:video', 'draw:final'])
+            expect(frame(pm)).toEqual([])
+            expect(pm.rested).toBe(true)
+        })
+
         it('keeps trying every frame for a first frame nothing will report', () => {
             ready = false
             const pm = videoSetup()

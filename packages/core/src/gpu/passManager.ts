@@ -957,7 +957,12 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
                 worked = true
                 bump(key)
                 markDrawn(pass)
-            } else if (!waitsOnVideo(pass)) worked = true
+            } else {
+                // What changed this frame is spent, so a pass that couldn't draw tries again
+                // until it can (a video whose source went away and came back on the same frame)
+                pass.drawnVersions = null
+                if (!waitsOnVideo(pass)) worked = true
+            }
         }
         // 3. Final pass → canvas. Skipped when nothing it reads changed: the canvas keeps the last frame.
         let drewCanvas = false
@@ -966,7 +971,10 @@ export function createPassManager(root: TgpuRoot, options: PassManagerOptions): 
             if (drewCanvas) {
                 worked = true
                 markDrawn(comp.finalPass)
-            } else if (!waitsOnVideo(comp.finalPass)) worked = true
+            } else {
+                comp.finalPass.drawnVersions = null
+                if (!waitsOnVideo(comp.finalPass)) worked = true
+            }
         }
         if (encoder) submitFrameEncoder(encoder)
         rested = !worked

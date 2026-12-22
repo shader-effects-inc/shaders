@@ -187,8 +187,9 @@ export function moduleContext(init: {
         const before = propData[at]
         propData[at] = value
         const after = propData[at]
-        // NaN never equals itself: two NaNs are the same stored value
-        return before !== after && (before === before || after === after)
+        // By stored value: two NaNs are the same one, and +0 and -0 are not (a shader can read
+        // the sign of zero)
+        return !Object.is(before, after)
     }
     const ctx: ModuleContext = {
         device, params, frame,
