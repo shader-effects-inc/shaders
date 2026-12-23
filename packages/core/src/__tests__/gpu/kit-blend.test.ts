@@ -86,7 +86,7 @@ const refBlend = (mode: string, base: number[], overlay: number[], op: number): 
 }
 
 const ALL = Object.keys(componentModes).concat(Object.keys(chromaModes))
-const SAFE_AT_EXTREMES = ['normal', 'multiply', 'screen', 'linearDodge', 'overlay', 'difference', 'exclusion', 'darken', 'lighten', 'linearBurn', 'hardLight']
+const SAFE_AT_EXTREMES = ['normal', 'multiply', 'screen', 'linearDodge', 'overlay', 'difference', 'colorDodge', 'exclusion', 'darken', 'lighten', 'linearBurn', 'hardLight']
 
 describe('blend — 18 standard modes vs reference', () => {
     const SAMPLE_A = {base: [0.2, 0.4, 0.6, 1.0], overlay: [0.7, 0.2, 0.3, 1.0], op: 1.0}
@@ -196,5 +196,20 @@ describe('blend — normalOklch hue takes the shortest arc', () => {
         }
         const out = blend.normalOklch(d.vec4f(0, 0, 1, 1), d.vec4f(1, 1, 1, 1), 0.5)
         expect(Math.abs(hue(out) - hue(d.vec4f(0, 0, 1, 1)))).toBeLessThan(1)
+    })
+})
+
+describe('blend — colorDodge edge cases', () => {
+    it('white over black returns black without NaN (at full and zero opacity)', () => {
+        near(blend.colorDodge(d.vec4f(0, 0, 0, 1), d.vec4f(1, 1, 1, 1), 1), [0, 0, 0, 1], 1e-6)
+        near(blend.colorDodge(d.vec4f(0, 0, 0, 1), d.vec4f(1, 1, 1, 1), 0), [0, 0, 0, 1], 1e-6)
+    })
+    it('white or HDR overlay over non-zero base saturates to white instead of dropping to base', () => {
+        near(blend.colorDodge(d.vec4f(0.5, 0.5, 0.5, 1), d.vec4f(1, 1, 1, 1), 1), [1, 1, 1, 1], 1e-6)
+        near(blend.colorDodge(d.vec4f(0, 0.5, 0.25, 1), d.vec4f(1.5, 1.5, 1.5, 1), 1), [0, 1, 1, 1], 1e-6)
+    })
+    it('resolves colorDodge cleanly to WGSL', () => {
+        const wgsl = tgpu.resolve([blend.colorDodge], {names: 'strict'})
+        expect(wgsl).toMatch(/fn/)
     })
 })
