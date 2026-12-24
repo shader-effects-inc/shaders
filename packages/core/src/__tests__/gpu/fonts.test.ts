@@ -5,9 +5,29 @@ import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
  * font loaded before its face is here: the caller draws once more when the load resolves and never
  * again, so an early answer leaves the fallback font up for good.
  */
-interface FakeFace {family: string; status: 'unloaded' | 'loading' | 'loaded' | 'error'; loaded: Promise<unknown>; space: boolean}
-/** What a stylesheet's font does once it is asked for. */
-let face: 'ready' | 'download fails' | 'no space' = 'ready'
+/** What a stylesheet's font does once it is asked for; a slow one waits for `finish`. */
+let face: 'ready' | 'slow' | 'download fails' | 'no space' = 'ready'
+/** As a browser's: `loaded` stays pending until the download ends, and rejects when it fails. */
+class FakeFace {
+    status: 'unloaded' | 'loading' | 'loaded' | 'error' = 'unloaded'
+    readonly space = face !== 'no space'
+    readonly loaded: Promise<FakeFace>
+    private end!: {resolve: (face: FakeFace) => void; reject: (error: Error) => void}
+    constructor(readonly family: string) {
+        this.loaded = new Promise((resolve, reject) => { this.end = {resolve, reject} })
+        this.loaded.catch(() => {})
+    }
+    load() {
+        if (this.status !== 'unloaded') return
+        this.status = 'loading'
+        if (face !== 'slow') this.finish(face === 'ready')
+    }
+    finish(ok: boolean) {
+        this.status = ok ? 'loaded' : 'error'
+        if (ok) this.end.resolve(this)
+        else this.end.reject(new Error('A network error occurred'))
+    }
+}
 /** As Chrome has it: a stylesheet that failed has a sheet too, only without any faces in it. */
 class FakeLink {
     rel = ''
@@ -20,7 +40,7 @@ class FakeLink {
     arrive() {
         this.sheet = {}
         const family = decodeURIComponent(/family=([^:]+)/.exec(this.href)![1]!).replace(/\+/g, ' ')
-        this.faces = [{family: `"${family}"`, status: 'unloaded', loaded: Promise.resolve(), space: face !== 'no space'}]
+        this.faces = [new FakeFace(`"${family}"`)]
         this.listeners.load?.forEach((listener) => listener())
     }
     fail() { this.sheet = {}; this.listeners.error?.forEach((listener) => listener()) }
@@ -50,10 +70,9 @@ beforeEach(async () => {
             forEach: (visit: (f: FakeFace) => void) => faces().forEach(visit),
             load: async (spec: string) => {
                 const wanted = faces().filter((f) => f.space && spec.includes(f.family))
-                for (const f of wanted) if (f.status === 'unloaded') f.status = face === 'download fails' ? 'error' : 'loaded'
-                // One that failed rejects the lot
-                if (wanted.some((f) => f.status === 'error')) throw new Error('A network error occurred')
-                return wanted
+                for (const f of wanted) f.load()
+                // One that failed rejects the lot at once, whatever the others are still doing
+                return Promise.all(wanted.map((f) => f.loaded))
             },
         },
     })
@@ -137,6 +156,35 @@ describe('loadGoogleFont', () => {
             expect(links[0]).toBe(link)
         })
 
+        it.each([true, false])('waits for its own copy while theirs has failed, also when that takes long (arrives: %s)', async (arrives) => {
+            theirs().arrive()
+            face = 'download fails'
+            const load = loadGoogleFont('Space Mono')
+            await vi.advanceTimersByTimeAsync(0)
+            face = 'slow'
+            const own = links[1]
+            own.arrive()
+            await vi.advanceTimersByTimeAsync(5000)
+            expect(own.faces[0].status).toBe('loading')
+            expect(await settled(load)).toBe(false)
+
+            own.faces[0].finish(arrives)
+            await vi.advanceTimersByTimeAsync(300)
+            expect(await settled(load)).toBe(true)
+            expect(links.includes(own)).toBe(arrives)
+
+            // One that arrived is remembered; after one that failed, the next call fetches it afresh
+            face = 'ready'
+            const again = loadGoogleFont('Space Mono')
+            await vi.advanceTimersByTimeAsync(0)
+            expect(requested).toBe(arrives ? 1 : 2)
+            if (!arrives) links[1].arrive()
+            await vi.advanceTimersByTimeAsync(300)
+            expect(await settled(again)).toBe(true)
+            await loadGoogleFont('Space Mono')
+            expect(requested).toBe(arrives ? 1 : 2)
+        })
+
         it('adds nothing for a font without a space glyph', async () => {
             face = 'no space'
             theirs().arrive()
@@ -149,6 +197,17 @@ describe('loadGoogleFont', () => {
         vi.spyOn(document, 'querySelector').mockImplementation(() => { throw new SyntaxError('not a valid selector') })
         expect(await settled(loadGoogleFont('Bad"Name'))).toBe(true)
         expect(await settled(loadGoogleFont('Bad"Name', 700))).toBe(true)
+    })
+
+    it('waits for a slow font file, not only for its stylesheet', async () => {
+        face = 'slow'
+        const load = loadGoogleFont('Syne Mono')
+        links[0].arrive()
+        await vi.advanceTimersByTimeAsync(5000)
+        expect(await settled(load)).toBe(false)
+        links[0].faces[0].finish(true)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(await settled(load)).toBe(true)
     })
 
     it('loads a font once', async () => {
