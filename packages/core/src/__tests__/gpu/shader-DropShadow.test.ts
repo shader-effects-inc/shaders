@@ -38,9 +38,11 @@ describe('DropShadow (a) two-pass inline blur + composite', () => {
         // child RTT + the intermediate horizontal-blur RTT = 2 boundaries.
         expect(ir.rttPasses.length).toBe(2)
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
-        // The final pass composites (vertical blur taps + composite + unpremultiply)…
-        expect(finalWgsl).toMatch(/dropShadowTapUV/)
-        // …in a loop whose sample count grows with the blur (a fixed count left gaps)…
+        // The final pass composites (vertical blur taps + composite + unpremultiply): 13 samples
+        // written out for a blur up to 12 px (the other three reads are the loop's: centre and a pair)…
+        expect(finalWgsl).toMatch(/if \(shadowTaps_\d+ == 6\)/)
+        expect(finalWgsl.match(/textureSampleLevel\(/g)?.length).toBe(16)
+        // …and a loop whose sample count grows with a wider one (a fixed count left gaps)…
         expect(finalWgsl).toMatch(/for \(var tap/)
         expect(finalWgsl).toMatch(/dropShadowComposite/)
         expect(finalWgsl).toMatch(/unpremultiplyAlpha/)
