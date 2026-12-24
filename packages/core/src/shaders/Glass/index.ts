@@ -27,7 +27,7 @@ function frostBlurCompute(params: GpuFragmentParams) {
     const {childNode, gpu, convertToTexture, registerComputeTexture, getCpuValue, onCleanup, onResize, dimensions} = params
     const root = gpu?.root
     const blurValue = getCpuValue('blur')
-    if (!childNode || !root || (typeof blurValue === 'number' && blurValue <= 0)) return null
+    if (!childNode || !root || (typeof blurValue === 'number' && blurValue <= 0 && !params.isDriven?.('blur'))) return null
 
     const childTexture = convertToTexture(childNode)
     let curWidth = Math.max(1, Math.round(dimensions.width))

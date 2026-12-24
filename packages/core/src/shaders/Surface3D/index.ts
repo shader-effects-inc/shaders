@@ -111,8 +111,8 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         const waveType = (getCpuValue('waveType') as string) === 'sine' ? 1 : (getCpuValue('waveType') as string) === 'ridge' ? 2 : 0
         const octaveCount = Math.max(1, Math.floor((getCpuValue('octaves') as number) ?? 2))
         const edgeMode = (getCpuValue('edges') as number) ?? 2
-        const lightingEnabled = ((getCpuValue('lighting') as number) ?? 30) >= 0.01
-        const cursorEnabled = ((getCpuValue('cursorIntensity') as number) ?? 1) >= 0.01
+        const lightingEnabled = params.isDriven?.('lighting') || ((getCpuValue('lighting') as number) ?? 30) >= 0.01
+        const cursorEnabled = params.isDriven?.('cursorIntensity') || ((getCpuValue('cursorIntensity') as number) ?? 1) >= 0.01
 
         // Aspect-fit the raymarch grid to the canvas within the device cap, and never resolve ABOVE the
         // canvas — a 600px-wide canvas can't show a 1600-wide grid, and a portrait canvas got a

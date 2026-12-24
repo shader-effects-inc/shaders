@@ -24,6 +24,12 @@ interface ShaderProps {
     colorSpace?: 'p3-linear' | 'srgb';
     toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal';
     isPreview?: boolean;
+    /**
+     * The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+     * to make a full-screen shader much cheaper on a high-density display. It can change while the
+     * shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+     */
+    maxPixelRatio?: number;
     onReady?: () => void;
     /**
      * This browser/GPU cannot run the shader, so the canvas will stay transparent for good.
@@ -41,7 +47,7 @@ interface ShaderProps {
  */
 export default function Shader(allProps: ShaderProps) {
     // Split component-specific props from DOM-safe props
-    const [props, domProps] = splitProps(allProps, ['children', 'disableTelemetry', 'colorSpace', 'toneMapping', 'isPreview', 'onReady', 'onUnavailable', 'style', 'class']);
+    const [props, domProps] = splitProps(allProps, ['children', 'disableTelemetry', 'colorSpace', 'toneMapping', 'isPreview', 'maxPixelRatio', 'onReady', 'onUnavailable', 'style', 'class']);
     // Refs for DOM elements
     let containerRef: HTMLDivElement | undefined;
     let canvasRef: HTMLCanvasElement | undefined;
@@ -218,6 +224,7 @@ export default function Shader(allProps: ShaderProps) {
                     canvas: canvas,
                     colorSpace: props.colorSpace || 'p3-linear',
                     toneMapping: props.toneMapping || 'linear',
+                    maxPixelRatio: props.maxPixelRatio,
                 });
             }
 
@@ -382,6 +389,11 @@ export default function Shader(allProps: ShaderProps) {
             isInitialized = false;
             void initializeRenderer();
         }
+    });
+
+    // Resizes the drawing buffer in place; kept by the renderer across re-initializations
+    createEffect(() => {
+        rendererInstance.setMaxPixelRatio(props.maxPixelRatio);
     });
 
     // Watch for toneMapping changes — re-initialize to apply the new mode

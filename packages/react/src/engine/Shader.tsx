@@ -24,6 +24,12 @@ interface ShaderProps {
     colorSpace?: 'p3-linear' | 'srgb';
     toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal';
     isPreview?: boolean;
+    /**
+     * The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+     * to make a full-screen shader much cheaper on a high-density display. It can change while the
+     * shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+     */
+    maxPixelRatio?: number;
     onReady?: () => void;
     /**
      * This browser/GPU cannot run the shader, so the canvas will stay transparent for good.
@@ -46,6 +52,7 @@ export const Shader: React.FC<ShaderProps> = ({
                                                 colorSpace = 'p3-linear',
                                                 toneMapping = 'linear',
                                                 isPreview = false,
+                                                maxPixelRatio,
                                                 onReady,
                                                 onUnavailable,
                                                 style = {},
@@ -241,6 +248,7 @@ export const Shader: React.FC<ShaderProps> = ({
                     canvas: canvas,
                     colorSpace: colorSpace,
                     toneMapping: toneMapping,
+                    maxPixelRatio: maxPixelRatio,
                 });
             }
 
@@ -432,6 +440,11 @@ export const Shader: React.FC<ShaderProps> = ({
             }
         }
     }, [colorSpace]);
+
+    // Resizes the drawing buffer in place; kept by the renderer across re-initializations
+    useEffect(() => {
+        rendererRef.current?.setMaxPixelRatio(maxPixelRatio);
+    }, [maxPixelRatio]);
 
     // Watch for toneMapping changes — re-initialize to apply the new mode
     const isFirstToneMappingRef = useRef(true);

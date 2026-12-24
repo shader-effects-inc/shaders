@@ -504,6 +504,8 @@ export interface CompositionIR {
     onAfterRender: ((p: unknown) => void)[]
     onResize: ((p: unknown) => void)[]
     onCleanup: (() => void)[]
+    /** What layers registered with `loading`: settled once each has something to show. */
+    loading: Promise<unknown>[]
     /** The set of node ids included in this composition (opacity-transition tracking). */
     composedNodeIds: Set<string>
     /**
@@ -1013,6 +1015,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     const onBeforeRender: ((p: unknown) => void)[] = []
     const onAfterRender: ((p: unknown) => void)[] = []
     const onResize: ((p: unknown) => void)[] = []
+    const loading: Promise<unknown>[] = []
     // Composition-scoped objects nodes share (GpuFragmentParams.shared)
     const sharedObjects = new Map<string, unknown>()
     let rttCounter = 0
@@ -1133,13 +1136,15 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
     // texture rather than registering a second identical pass. Returns null when the source can't
     // resolve (no custom id / unknown source), so map-driven props without a live source degrade
     // gracefully (the fragment keeps the base value; a compute consumer falls back to its static path).
+    /** A layer's component name, for the passes a profile lists. */
+    const layerName = (id: string): string => registry.getNode(id)?.definition.name ?? 'layer'
     const mapSourceCache = new Map<string, KitTexture | null>()
     const mapSourceTexture = (node: RegistryNode, prop: string, source: string | undefined): KitTexture | null => {
         const cacheKey = `${node.id}:${prop}`
         const cached = mapSourceCache.get(cacheKey)
         if (cached !== undefined) return cached
         const sourceId = source ? registry.resolveCustomId(source) : null
-        const tex = sourceId ? convertToTexture(composeNode(sourceId, new Set([node.id]))) : null
+        const tex = sourceId ? convertToTexture(composeNode(sourceId, new Set([node.id])), `${layerName(sourceId)} (for ${node.definition.name}.${prop})`) : null
         mapSourceCache.set(cacheKey, tex)
         return tex
     }
@@ -1292,7 +1297,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         next.add(node.id)
         let maskExpr = composeNode(maskNodeId, next)
         if (distortedUV) {
-            const maskTex = convertToTexture(maskExpr)
+            const maskTex = convertToTexture(maskExpr, `${layerName(maskNodeId)} (mask of ${node.definition.name})`)
             maskExpr = maskTex.sample(distortedUV)
         }
         const type = (maskCfg.type ?? 'alpha') as MaskType
@@ -1392,7 +1397,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         if (node.definition.boundingBoxDeclaration?.boxResamplesContent) {
             const key = keyOf(node.id)
             const bu = (f: string) => uniAccessor(`${key}._bbox_${f}`)
-            const tex = convertToTexture(result)
+            const tex = convertToTexture(result, `${node.definition.name} (its box)`)
             const contentUV = call(boundingBoxToGeneratorUVContextFn, 'bboxGenUVContext', [
                 sysCtx.uv, bu('centerX'), bu('centerY'), bu('halfWidth'), bu('halfHeight'), bu('rotation'), bu('aspectRatio'),
             ])
@@ -1417,7 +1422,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         const tf = node.metadata.transform
         if (!tf || !needsTransformation(tf)) return result
         const key = keyOf(node.id)
-        const tex = convertToTexture(result)
+        const tex = convertToTexture(result, `${node.definition.name} (its transform)`)
         const tu = (f: string) => uniAccessor(`${key}._xform_${f}`)
         const transformedUV = call(applyUVTransformFn, 'applyUVTransform', [
             sysCtx.uv,
@@ -1668,6 +1673,11 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
                 }
                 return node.handles[prop]?.value
             },
+            isDriven: (prop: string): boolean => {
+                const driver = node.metadata.maps?.[prop] as {type?: string; source?: string} | undefined
+                if (!driver) return false
+                return driver.type !== 'map' || !!(driver.source && registry.resolveCustomId(driver.source))
+            },
             // Compute-map interplay. Expose the map SOURCE (as the SHARED late-bound RTT
             // KitTexture — bound in the compute node's bindInputs by resolving `.key`), the channel,
             // and a live remap-window reader for a map-driven prop. Null when the prop has no map
@@ -1710,6 +1720,9 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             shared: <T,>(key: string, create: () => T): T => {
                 if (!sharedObjects.has(key)) sharedObjects.set(key, create())
                 return sharedObjects.get(key) as T
+            },
+            loading: (ready) => {
+                loading.push(ready)
             },
             onCleanup: (cb) => onCleanup.push(cb),
             onBeforeRender: (cb) => onBeforeRender.push(cb as (p: unknown) => void),
@@ -2214,7 +2227,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         for (const dNode of run) composedNodeIds.add(dNode.id)
         const {uv, mask} = foldAnalyticRun(run)
         const rttInput = applyBlend(ZERO, contentBelow, 'normal', floatE(1))
-        const tex = convertToTexture(rttInput)
+        const tex = convertToTexture(rttInput, run[run.length - 1].definition.name)
         const sampled = asLocal(tex.sample(uv), 'sampled')
         return {node: vec4(sampled.member('rgb'), sampled.member('a').mul(mask)), endIndex}
     }
@@ -2269,7 +2282,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
             // result is still premultiplied, which is what the RTT stores.
             const terminusBlend = (terminusComposite!.metadata.blendMode ?? 'normal') as BlendMode
             const rttInput = applyBlend(WHITE0, below, terminusBlend, opacityExpr(terminusComposite!))
-            const tex = convertToTexture(rttInput)
+            const tex = convertToTexture(rttInput, parent.definition.name)
             const sampled = asLocal(tex.sample(uv), 'sampled')
             result = vec4(sampled.member('rgb'), sampled.member('a').mul(mask))
         }
@@ -2390,6 +2403,7 @@ function composeTree(registry: RegistryView, options: ComposeOptions, onCleanup:
         onAfterRender,
         onResize,
         onCleanup,
+        loading,
         composedNodeIds,
         gates,
         usesCustomWgsl,

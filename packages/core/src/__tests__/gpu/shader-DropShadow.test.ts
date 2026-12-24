@@ -40,6 +40,8 @@ describe('DropShadow (a) two-pass inline blur + composite', () => {
         const finalWgsl = tgpu.resolve([ir.finalPass.entry], {names: 'strict'})
         // The final pass composites (vertical blur taps + composite + unpremultiply)…
         expect(finalWgsl).toMatch(/dropShadowTapUV/)
+        // …in a loop whose sample count grows with the blur (a fixed count left gaps)…
+        expect(finalWgsl).toMatch(/for \(var tap/)
         expect(finalWgsl).toMatch(/dropShadowComposite/)
         expect(finalWgsl).toMatch(/unpremultiplyAlpha/)
         // …and the shadow-offset UV (dropShadowUV) is emitted in the horizontal-blur RTT pass.

@@ -193,7 +193,7 @@ export function repeatInstances(recipe: RepeatInstancesRecipe) {
                 structural(recipe.placement.mode, MODE_MAP)] ?? recipe.placement.members.grid
             : recipe.placement
         const zBack = recipe.order ? (propValues[recipe.order.name] === 'backward' || propValues[recipe.order.name] === 1) : false
-        const hueActive = recipe.hueShift ? ((propValues[recipe.hueShift.name] as number) ?? 0) !== 0 : false
+        const hueActive = recipe.hueShift ? params.isDriven?.(recipe.hueShift.name) || ((propValues[recipe.hueShift.name] as number) ?? 0) !== 0 : false
 
         return new Expr((ec: EmitContext) => {
             const f: instanceParts.InstanceEmitFrame = {p: ec.freshLocal('rep'), L: formatFloat}

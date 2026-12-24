@@ -53,7 +53,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         },
         radius: {
             default: 1,
-            description: "The radius of the gradient (normalized, 0.0-1.0)",
+            description: "Distance from the center to the last color, as a fraction of the canvas height (0.5 reaches the top and bottom edges from the middle). This is the height of the ellipse; its half-width is Radius divided by Aspect",
             ui: { type: ['range', 'map'], min: 0, max: 2, step: 0.1, label: 'Radius', group: 'Effect' }
         },
         repeat: {
@@ -63,7 +63,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         },
         aspect: {
             default: 1,
-            description: "Stretches the gradient into an ellipse. Values below 1 compress vertically, above 1 compress horizontally.",
+            description: "Width of the ellipse: the half-width is Radius divided by Aspect, in canvas heights, and the height stays at Radius. Below 1 widens it, above 1 narrows it. On a 1440x900 canvas, Radius 0.2 with Aspect 0.5 is 720px wide and 360px tall; Aspect 0.16 makes it 2250px wide, past both edges",
             ui: { type: ['range', 'map'], min: 0.1, max: 4, step: 0.01, label: 'Aspect', group: 'Effect' }
         },
         skewAngle: {

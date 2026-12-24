@@ -52,6 +52,7 @@ describe('public API surface (§2.3)', () => {
         'setOnDeviceLost',
         'beginRecordingResolution',
         'setResolutionScale',
+        'setMaxPixelRatio',
     ] as const
 
     for (const m of methods) {

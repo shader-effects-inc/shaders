@@ -18,7 +18,7 @@ const renderer = {
     initialize: vi.fn(async () => { initialized = true }),
     isInitialized: () => initialized,
     getFailureReason: () => null,
-    setOnReady: () => {}, setOnUnavailable: () => {},
+    setOnReady: () => {}, setOnUnavailable: () => {}, setMaxPixelRatio: () => {},
     cleanup: () => { nodes.clear(); initialized = false; onDeviceLost = null },
     setOnDeviceLost: (cb: ((reason: string) => void) | null) => { onDeviceLost = cb },
     getCustomWgslNodeIds: () => [] as string[],

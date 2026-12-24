@@ -321,9 +321,9 @@ export function applyGlassEffect(
 
     // ── Sampling: compile-time branch on blur/aberration ─────
     const blurVal = propValues.blur
-    const blurEnabled = typeof blurVal === 'number' ? blurVal > 0 : true
+    const blurEnabled = params.isDriven?.('blur') || (typeof blurVal === 'number' ? blurVal > 0 : true)
     const abVal = propValues.aberration
-    const aberrationEnabled = typeof abVal === 'number' ? abVal > 0 : true
+    const aberrationEnabled = params.isDriven?.('aberration') || (typeof abVal === 'number' ? abVal > 0 : true)
 
     const blurTap = (tex: KitTexture, uv: Expr, offOx: number, offOy: number): Expr =>
         tex.sample(uv.add(call(glassBlurOffset, 'glassBlurOffset', [ctx.viewportSize, uniforms.blur, floatE(offOx), floatE(offOy)])))

@@ -454,9 +454,9 @@ export function motionBlur(opts: {path: BlurPathSpec; amount: ArgSpec; detail?: 
     }
 }
 
-/** A dial is live when its compose-time value is non-zero or a map drives it per pixel. */
+/** A dial is live when its compose-time value is non-zero or something drives it. */
 function dialActive(ref: PropRef, params: GpuFragmentParams): boolean {
-    if (params.getMapInfo?.(ref.name)) return true
+    if (params.isDriven?.(ref.name) || params.getMapInfo?.(ref.name)) return true
     const value = params.propValues?.[ref.name]
     return typeof value === 'number' ? value !== 0 : Boolean(value)
 }
@@ -1060,7 +1060,7 @@ export function bloom(opts: {intensity: PropRef; threshold: PropRef; size: PropR
         compute: (params) => {
             const {getCpuValue, getMapInfo} = params
             const mapInfo = getMapInfo(size.name)
-            if (!mapInfo && ((getCpuValue(size.name) as number) ?? 0) === 0) return null // size=0 bypass (scalar path only).
+            if (!mapInfo && !params.isDriven?.(size.name) && ((getCpuValue(size.name) as number) ?? 0) === 0) return null // size=0 bypass (scalar path only).
 
             return blurKit.withBloomCompute(params, {
                 mapInfo,
@@ -1248,7 +1248,7 @@ export function fluteFrame(opts: {
 export function refractedTaps(frame: GatherFrame, opts: {aberration: PropRef; edges: PropRef}): SampleStage {
     return (params) => {
         const edgeMode = (params.propValues[opts.edges.name] as number) ?? 2
-        const aberrationEnabled = ((params.propValues[opts.aberration.name] as number) ?? 0.2) > 0
+        const aberrationEnabled = params.isDriven?.(opts.aberration.name) || ((params.propValues[opts.aberration.name] as number) ?? 0.2) > 0
         const geom = frame(params)
         const sampleAt = (uvE: Expr): Expr =>
             warpMaps.edgeClipSample((uv) => params.texture.sample(uv), uvE, edgeMode)
@@ -1656,7 +1656,7 @@ export function screenedBloom(slots: {
     return {
         compute: (params) => {
             const {getCpuValue} = params
-            if (((getCpuValue(slots.strength.name) as number) ?? 0) === 0) return null // bloom off → no compute.
+            if (!params.isDriven?.(slots.strength.name) && ((getCpuValue(slots.strength.name) as number) ?? 0) === 0) return null // bloom off → no compute.
 
             return blurKit.withBloomCompute(params, {
                 outputKey: slots.output,

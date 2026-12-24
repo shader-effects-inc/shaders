@@ -183,9 +183,9 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         const basePower = div(8, add(uniformOf(p('smoothness'), params), 0.5))
         // variation === 0 is compiled out (recompile: crosses(0)): exp(0) = 1, so the clamp of the
         // bare exponent is the identical result without the noise read.
-        // Any value other than 0/undefined keeps the read (a driver object is a live, nonzero value).
+        // A driver keeps the read too: it moves the value away from a resting 0.
         const variation = params.propValues.variation
-        const variationActive = variation !== undefined && variation !== 0
+        const variationActive = (variation !== undefined && variation !== 0) || params.isDriven?.('variation')
         const softness = variationActive
             ? (() => {
                 const varNoise = volumeNoiseAt(vec3(mul(q.member('x'), VAR_FREQ), mul(q.member('y'), VAR_FREQ),

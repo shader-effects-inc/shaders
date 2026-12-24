@@ -624,6 +624,8 @@ export interface MeshFieldProducer {
     getFootprint(): {spanX: number; spanY: number; originX: number; originY: number; rBound: number}
     /** Changes whenever the field needs redrawing (rotation, size, domain, model load). */
     getStateKey(): string
+    /** Settles once the model is loaded and uploaded (or failed to load). */
+    ready: Promise<unknown>
     /** Encode the passes that fill the field's top-left `res × res` block. */
     encode(res: number, timer?: GpuPassTimer): void
 }
@@ -696,7 +698,7 @@ export function createMeshFieldProducer(opts: {
         mesh = null
     })
 
-    void loadPreparedMesh(meshUrl).then((prepared) => {
+    const ready = loadPreparedMesh(meshUrl).then((prepared) => {
         if (!prepared || destroyed) return
         const upload = (data: Float32Array | Uint32Array, label: string) => {
             const buffer = device.createBuffer({label, size: Math.max(16, Math.ceil(data.byteLength / 4) * 4), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST})
@@ -837,6 +839,7 @@ export function createMeshFieldProducer(opts: {
         update,
         getFootprint: () => ({spanX, spanY, originX, originY, rBound}),
         getStateKey: () => `${meshVersion},${size},${rotKey},${spanX},${spanY}`,
+        ready,
         encode,
     }
 }

@@ -440,14 +440,19 @@ export function scatterGather(args: ScatterGatherArgs): Expr {
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
 /**
- * Gaussian weights for a 13-tap kernel (sigma≈2.5), and the sum they are normalized by. Hand-tabulated
- * rather than `blur.gaussianTapWeights`: the divisor is 6.214 where the tabulated values actually sum
- * to 6.210, so regenerating them would change the shadow's density. Left as-is deliberately.
+ * How far the shadow's blur reaches either side, in blur radii, and the farthest two samples may
+ * sit apart, in pixels. Up to a radius of 8 px that is one sample per radius, 13 in all; a wider
+ * blur takes more. Each sample is also stepped sideways, a quarter of the spacing at a time, so
+ * the other axis's pass sees steps a quarter as wide (2 px at most): without that, samples that
+ * far apart draw the shadow as a grid of squares.
  */
-const WEIGHTS = [0.056, 0.135, 0.278, 0.487, 0.726, 0.923, 1.0, 0.923, 0.726, 0.487, 0.278, 0.135, 0.056]
-const WEIGHT_SUM = 6.214
-export const DROP_SHADOW_TAP_WEIGHTS = WEIGHTS.map((w) => w / WEIGHT_SUM)
-const TAP_HALF = 6
+const SHADOW_REACH = 6
+const SHADOW_MAX_STRIDE = 8
+/**
+ * The blur's total weight. The 13 hand-tabulated weights this replaced (a Gaussian of sigma 2.5
+ * radii) summed to 6.210 and were divided by 6.214; kept, so shadows hold their density.
+ */
+const SHADOW_DENSITY = 6.21 / 6.214
 
 /** The shadow's screen UV: offset the sample by the compass-angle direction × distance (X divided by
  *  aspect so the offset covers equal pixel distance in both axes). Pure. */
@@ -506,32 +511,70 @@ export interface SilhouetteBlurArgs {
 }
 
 /**
- * Two-pass separable Gaussian blur of the child's ALPHA silhouette (the frozen 13-tap table),
+ * Two-pass separable Gaussian blur of the child's ALPHA silhouette,
  * running INLINE in the fragment: horizontal pass at `at` → an intermediate RTT
  * (`convertToTexture` of the pass's Expr) → vertical pass at `uv`. Returns the blurred coverage
  * scalar.
  */
 export function silhouetteBlur(args: SilhouetteBlurArgs): Expr {
     const {at, uv, viewportSize, blurRadius, sample, convertToTexture} = args
-    const tapUV = (base: Expr, ox: number, oy: number): Expr =>
-        call(dropShadowTapUV, 'dropShadowTapUV', [base, viewportSize, blurRadius, floatE(ox), floatE(oy)])
-
     // Pass 1: horizontal Gaussian blur of the child alpha at the offset → an RTT texture.
-    const horizontal = blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(at, i - TAP_HALF, 0),
-        sample,
-        component: 'a',
-    })
+    const horizontal = shadowBlurPass({base: at, vertical: false, viewportSize, blurRadius, sample, component: 'a'})
     const horizontalTexture = convertToTexture(vec4(horizontal, floatE(0), floatE(0), floatE(1)))
 
     // Pass 2: vertical Gaussian blur of the horizontal pass's .r channel.
-    return blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(uv, 0, i - TAP_HALF),
-        sample: (coord) => horizontalTexture.sample(coord),
-        component: 'r',
-    })
+    return shadowBlurPass({base: uv, vertical: true, viewportSize, blurRadius, sample: (coord) => horizontalTexture.sample(coord), component: 'r'})
+}
+
+let shadowPasses = 0
+
+/**
+ * One axis of the shadow's blur, as a real loop whose sample count follows the radius. The body
+ * emits with `branching` set, so `sample` reads at an explicit level: the count can differ per
+ * pixel (a map-driven radius), where an implicit-derivative read is invalid WGSL.
+ */
+function shadowBlurPass(pass: {base: Expr; vertical: boolean; viewportSize: Expr; blurRadius: Expr; sample: (coord: Expr) => Expr; component: 'a' | 'r'}): Expr {
+    const id = shadowPasses++
+    return new Expr((ctx) => ctx.memo(`silhouetteBlur:${id}`, () => {
+        const base = ctx.freshLocal('shadowUV')
+        const radius = ctx.freshLocal('shadowRadius')
+        const half = ctx.freshLocal('shadowTaps')
+        const sum = ctx.freshLocal('shadowSum')
+        const total = ctx.freshLocal('shadowWeight')
+        const i = ctx.freshLocal('tap')
+        const stride = ctx.freshLocal('shadowStride')
+        const along = ctx.freshLocal('tapAlong')
+        const side = ctx.freshLocal('tapSide')
+        const weight = ctx.freshLocal('tapWeight')
+        const local = (name: string): Expr => new Expr(() => name)
+        ctx.statement(`let ${base} = ${pass.base._emit(ctx)};`)
+        ctx.statement(`let ${radius} = ${pass.blurRadius._emit(ctx)};`)
+        ctx.statement(`let ${half} = i32(clamp(ceil(${radius} * ${formatFloat(SHADOW_REACH / SHADOW_MAX_STRIDE)}), ${formatFloat(SHADOW_REACH)}, 96.0));`)
+        ctx.statement(`let ${stride} = ${radius} * ${formatFloat(SHADOW_REACH)} / f32(${half});`)
+        const stmts: string[] = []
+        const tap = pass.sample(call(dropShadowTapUV, 'dropShadowTapUV', [
+            local(base), pass.viewportSize, floatE(1), ...(pass.vertical ? [local(side), local(along)] : [local(along), local(side)]),
+        ])).member(pass.component)._emit({
+            external: (v, h) => ctx.external(v, h),
+            statement: (w) => stmts.push(w),
+            freshLocal: (h) => ctx.freshLocal(h),
+            memo: (k, f) => ctx.memo(k, f),
+            branching: true,
+        })
+        ctx.statement(`var ${sum} = 0.0;`)
+        ctx.statement(`var ${total} = 0.0;`)
+        ctx.statement([
+            `for (var ${i} = -${half}; ${i} <= ${half}; ${i}++) {`,
+            `  let ${along} = f32(${i}) * ${stride};`,
+            `  let ${side} = (f32(${i} & 3) - 1.5) * 0.25 * max(${stride} - 1.0, 0.0);`,
+            `  let ${weight} = exp(-0.08 * pow(f32(abs(${i})) * ${formatFloat(SHADOW_REACH)} / f32(${half}), 2.0));`,
+            ...stmts.map((w) => `  ${w}`),
+            `  ${sum} += ${tap} * ${weight};`,
+            `  ${total} += ${weight};`,
+            `}`,
+        ].join('\n'))
+        return `(${sum} / ${total} * ${formatFloat(SHADOW_DENSITY)})`
+    }))
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════

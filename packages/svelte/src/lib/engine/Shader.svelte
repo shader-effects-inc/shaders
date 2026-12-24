@@ -12,6 +12,12 @@
     colorSpace?: 'p3-linear' | 'srgb';
     toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal';
     isPreview?: boolean;
+    /**
+     * The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+     * to make a full-screen shader much cheaper on a high-density display. It can change while the
+     * shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+     */
+    maxPixelRatio?: number;
     onready?: () => void;
     /**
      * This browser/GPU cannot run the shader, so the canvas will stay transparent for good.
@@ -23,7 +29,7 @@
     [key: string]: any;
   }
 
-  const { disableTelemetry = false, colorSpace = 'p3-linear', toneMapping = 'linear', isPreview = false, onready, onunavailable, children, ...rest }: Props = $props();
+  const { disableTelemetry = false, colorSpace = 'p3-linear', toneMapping = 'linear', isPreview = false, maxPixelRatio, onready, onunavailable, children, ...rest }: Props = $props();
 
   // DOM references to the container and canvas
   let containerRef: HTMLDivElement;
@@ -141,6 +147,7 @@
           canvas: canvasRef,
           colorSpace: colorSpace,
           toneMapping: toneMapping,
+          maxPixelRatio: maxPixelRatio,
         });
       }
 
@@ -328,6 +335,11 @@
       rendererInstance.cleanup();
       void initializeRenderer();
     }
+  });
+
+  // Resizes the drawing buffer in place; kept by the renderer across re-initializations
+  $effect(() => {
+    rendererInstance?.setMaxPixelRatio(maxPixelRatio);
   });
 
   // Watch for toneMapping changes — re-initialize to apply the new mode

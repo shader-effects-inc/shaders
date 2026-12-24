@@ -263,6 +263,9 @@ export async function createShader(
     })
   }
 
+  // Kept here so a device-loss rebuild starts at the ratio last set
+  let maxPixelRatio = options?.maxPixelRatio
+
   async function build(): Promise<LiveState> {
     // Wired before initialize: the wrapper arms device-loss recovery ahead of the device
     // request, so a loss that races initialize's return is still routed to `rebuild`.
@@ -289,6 +292,8 @@ export async function createShader(
             return
           }
           current = next
+          // Changed while it was being rebuilt
+          next.renderer.setMaxPixelRatio(maxPixelRatio)
         } catch (rebuildErr) {
           debugError('[createShader] rebuild after device loss failed:', rebuildErr)
           goDown('rebuild_failed')
@@ -328,6 +333,7 @@ export async function createShader(
       enablePerformanceTracking: options?.enablePerformanceTracking || false,
       colorSpace: options?.colorSpace,
       toneMapping: options?.toneMapping,
+      maxPixelRatio,
       observeElement: options?.observeElement,
       gpu: options?.gpu
     })
@@ -511,5 +517,10 @@ export async function createShader(
     if (current) current.renderer.startAnimation()
   }
 
-  return { update, resize, pause, resume, destroy, getFailureReason: () => unavailable }
+  function setMaxPixelRatio(ratio: number | undefined): void {
+    maxPixelRatio = ratio
+    if (current) current.renderer.setMaxPixelRatio(ratio)
+  }
+
+  return { update, resize, pause, resume, setMaxPixelRatio, destroy, getFailureReason: () => unavailable }
 }

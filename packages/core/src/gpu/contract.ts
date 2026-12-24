@@ -492,6 +492,14 @@ export interface GpuFragmentParams {
      */
     getMapInfo(prop: string): GpuMapInfo | null
     /**
+     * Whether something moves this prop: a layer mapped onto it, the mouse, or an auto-animation.
+     * `propValues` holds the prop's resting value, so a builder that leaves work out at a "does
+     * nothing" value (0 for a hue shift) must check this first, or the driver has no work to
+     * drive. False for a map whose source layer doesn't exist: the resting value is what shows.
+     * Absent in hand-built test fixtures.
+     */
+    isDriven?(prop: string): boolean
+    /**
      * LAYER-typed prop resolver. For a prop whose VALUE is another layer's custom id (ui type
      * 'layer' — the layer-selector prop), returns that layer's composed output as a shared RTT
      * KitTexture — the same boundary the map machinery registers, so the texture is shared when
@@ -517,6 +525,14 @@ export interface GpuFragmentParams {
      * share one GPU resource and one binding, e.g. every Text layer's glyphs in one atlas.
      */
     shared<T>(key: string, create: () => T): T
+
+    /**
+     * This layer shows nothing useful until `ready` settles: an SVG shape's field, a 3D model, an
+     * image. When a recompile replaces a composition already on screen, the renderer keeps drawing
+     * the old one until everything registered here has settled (for at most a moment), so the
+     * layer never blinks out while its replacement loads. Absent in hand-built test fixtures.
+     */
+    loading?(ready: Promise<unknown>): void
 
     // Lifecycle.
     onCleanup: (cb: CleanupCallback) => void

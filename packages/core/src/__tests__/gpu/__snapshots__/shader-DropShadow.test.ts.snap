@@ -1,32 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`DropShadow (a) two-pass inline blur + composite > produces TWO RTT passes (child + horizontal blur) and unpremultiplies the composite > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-fn dropShadowComposite(originalColor: vec4f, shadowColor: vec4f, shadowAlpha: f32, cutout: f32) -> vec4f {
-  let shadowRgb = vec3f(shadowColor.x, shadowColor.y, shadowColor.z);
-  let shadowA = (shadowColor.w * shadowAlpha);
-  let cutoutA = clamp((shadowA - originalColor.w), 0f, 1f);
-  let cutoutRgb = ((shadowRgb * shadowColor.w) * cutoutA);
-  let shadowPremulRgb = ((shadowRgb * shadowColor.w) * shadowAlpha);
-  let oneMinusOrigA = (1f - originalColor.w);
-  let normalRgb = (vec3f(originalColor.x, originalColor.y, originalColor.z) + (shadowPremulRgb * oneMinusOrigA));
-  let normalA = max((originalColor.w + (shadowA * oneMinusOrigA)), originalColor.w);
-  let useCut = (cutout > 0.5f);
-  let rgb = select(normalRgb, cutoutRgb, useCut);
-  let a = select(normalA, cutoutA, useCut);
-  return vec4f(rgb.x, rgb.y, rgb.z, a);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-struct padded {
+"struct padded {
   _opacity: f32,
   _pad0: f32,
   _pad1: f32,
@@ -68,11 +43,36 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-@group(1) @binding(1) var rtt_1: texture_2d<f32>;
+@group(1) @binding(0) var rtt_1: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
 
 fn dropShadowTapUV(uv: vec2f, viewport: vec2f, blurRadius: f32, ox: f32, oy: f32) -> vec2f {
   return vec2f((uv.x + ((ox * blurRadius) / viewport.x)), (uv.y + ((oy * blurRadius) / viewport.y)));
 }
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+fn dropShadowComposite(originalColor: vec4f, shadowColor: vec4f, shadowAlpha: f32, cutout: f32) -> vec4f {
+  let shadowRgb = vec3f(shadowColor.x, shadowColor.y, shadowColor.z);
+  let shadowA = (shadowColor.w * shadowAlpha);
+  let cutoutA = clamp((shadowA - originalColor.w), 0f, 1f);
+  let cutoutRgb = ((shadowRgb * shadowColor.w) * cutoutA);
+  let shadowPremulRgb = ((shadowRgb * shadowColor.w) * shadowAlpha);
+  let oneMinusOrigA = (1f - originalColor.w);
+  let normalRgb = (vec3f(originalColor.x, originalColor.y, originalColor.z) + (shadowPremulRgb * oneMinusOrigA));
+  let normalA = max((originalColor.w + (shadowA * oneMinusOrigA)), originalColor.w);
+  let useCut = (cutout > 0.5f);
+  let rgb = select(normalRgb, cutoutRgb, useCut);
+  let a = select(normalA, cutoutA, useCut);
+  return vec4f(rgb.x, rgb.y, rgb.z, a);
+}
+
+@group(1) @binding(1) var rtt_0: texture_2d<f32>;
 
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
@@ -91,7 +91,20 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = unpremultiplyAlpha(dropShadowComposite(textureSample(rtt_0, linearClamp, uv), uniforms.n_ds.color, (((((((((((((((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -6.0))).r * 0.009011908593498551) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -5.0))).r * 0.021725136787898294)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -4.0))).r * 0.04473768908915352)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -3.0))).r * 0.07837141937560346)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -2.0))).r * 0.11683295783714193)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, -1.0))).r * 0.14853556485355648)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 0.0))).r * 0.16092693916961698)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 1.0))).r * 0.14853556485355648)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 2.0))).r * 0.11683295783714193)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 3.0))).r * 0.07837141937560346)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 4.0))).r * 0.04473768908915352)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 5.0))).r * 0.021725136787898294)) + ((textureSample(rtt_1, linearClamp, dropShadowTapUV(uv, uniforms._sys.viewportSize, uniforms.n_ds.blur, 0.0, 6.0))).r * 0.009011908593498551)) * uniforms.n_ds.intensity), 0.0));
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let shadowUV_0 = uv;
+  let shadowRadius_1 = uniforms.n_ds.blur;
+  let shadowTaps_2 = i32(clamp(ceil(shadowRadius_1 * 0.75), 6.0, 96.0));
+  let shadowStride_6 = shadowRadius_1 * 6.0 / f32(shadowTaps_2);
+  var shadowSum_3 = 0.0;
+  var shadowWeight_4 = 0.0;
+  for (var tap_5 = -shadowTaps_2; tap_5 <= shadowTaps_2; tap_5++) {
+  let tapAlong_7 = f32(tap_5) * shadowStride_6;
+  let tapSide_8 = (f32(tap_5 & 3) - 1.5) * 0.25 * max(shadowStride_6 - 1.0, 0.0);
+  let tapWeight_9 = exp(-0.08 * pow(f32(abs(tap_5)) * 6.0 / f32(shadowTaps_2), 2.0));
+  shadowSum_3 += (textureSampleLevel(rtt_1, linearClamp, dropShadowTapUV(shadowUV_0, uniforms._sys.viewportSize, 1.0, tapSide_8, tapAlong_7), 0.0)).r * tapWeight_9;
+  shadowWeight_4 += tapWeight_9;
+}
+  var composed_10 = unpremultiplyAlpha(dropShadowComposite(textureSample(rtt_0, linearClamp, uv), uniforms.n_ds.color, ((shadowSum_3 / shadowWeight_4 * 0.9993562922433215) * uniforms.n_ds.intensity), 0.0));
+  return vec4f(linearToSrgb(tone_linear(composed_10.rgb)), composed_10.a);
 }"
 `;
