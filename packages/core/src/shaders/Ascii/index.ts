@@ -6,6 +6,7 @@ import {defineShader, p, schema} from "@coreroot/std"
 import {cellSample, charGrid, glyphFor, glyphTint} from "@coreroot/std/effects/stylize"
 import {createSwappableMediaTexture} from "@coreroot/gpu/kit/host/mediaLifecycle"
 import {createCanvasRasterTarget, createFontDependentRaster, createRasterInvalidator} from "@coreroot/gpu/kit/host/canvasRaster"
+import {loadGoogleFont} from "@coreroot/utilities/fonts"
 import {transformBoolean} from "@coreroot/utilities/transformations"
 
 export interface ComponentProps {
@@ -20,36 +21,12 @@ export interface ComponentProps {
 
 const ATLAS_TEXTURE_SIZE = 2048
 
-const GOOGLE_FONTS_MAP: Record<string, string> = {
-    'JetBrains Mono': 'JetBrains+Mono', 'Fira Code': 'Fira+Code', 'Source Code Pro': 'Source+Code+Pro',
-    'IBM Plex Mono': 'IBM+Plex+Mono', 'Space Mono': 'Space+Mono', 'Roboto Mono': 'Roboto+Mono',
-    'Courier Prime': 'Courier+Prime', 'Geist Mono': 'Geist+Mono', 'VT323': 'VT323', 'Press Start 2P': 'Press+Start+2P',
-    'Silkscreen': 'Silkscreen', 'Major Mono Display': 'Major+Mono+Display', 'Syne Mono': 'Syne+Mono',
-    'Nova Mono': 'Nova+Mono', 'Xanh Mono': 'Xanh+Mono', 'Cutive Mono': 'Cutive+Mono', 'Share Tech Mono': 'Share+Tech+Mono',
-    'Martian Mono': 'Martian+Mono', 'Azeret Mono': 'Azeret+Mono'
-}
-const loadedFonts = new Set<string>()
-async function loadAsciiFont(fontFamily: string): Promise<void> {
-    if (loadedFonts.has(fontFamily) || !GOOGLE_FONTS_MAP[fontFamily]) return
-    const googleFontName = GOOGLE_FONTS_MAP[fontFamily]
-    if (!document.querySelector(`link[href*="${googleFontName}"]`)) {
-        const link = document.createElement('link')
-        link.rel = 'stylesheet'
-        link.href = `https://fonts.googleapis.com/css2?family=${googleFontName}:wght@400&display=swap`
-        document.head.appendChild(link)
-    }
-    try {
-        if (document.fonts && document.fonts.load) {
-            for (const spec of [`400 12px "${fontFamily}"`, `12px "${fontFamily}"`, `400 12px ${fontFamily}`, `12px ${fontFamily}`]) {
-                try { await document.fonts.load(spec); break } catch { /* try next */ }
-            }
-            await new Promise((r) => setTimeout(r, 500))
-        } else {
-            await new Promise((r) => setTimeout(r, 1000))
-        }
-        loadedFonts.add(fontFamily)
-    } catch { /* fallback font already applies */ }
-}
+// The families the Font Family control offers. Any other name is taken for a font the page has.
+const GOOGLE_FONTS = new Set([
+    'JetBrains Mono', 'Fira Code', 'Source Code Pro', 'IBM Plex Mono', 'Space Mono', 'Roboto Mono', 'Courier Prime',
+    'Geist Mono', 'VT323', 'Press Start 2P', 'Silkscreen', 'Major Mono Display', 'Syne Mono', 'Nova Mono', 'Xanh Mono',
+    'Cutive Mono', 'Share Tech Mono', 'Martian Mono', 'Azeret Mono',
+])
 
 const num = (v: unknown, f: number): number => (typeof v === 'number' ? v : f)
 
@@ -114,11 +91,14 @@ const setupGlyphAtlas = (params: GpuFragmentParams): KitTexture => {
 
     const rebuild = () => { const p = readProps(); buildAtlas(p.characters, p.spacing, p.fontFamily) }
     // Unlike Text, no measure cache to bump — the atlas is a fixed grid, so the font load only
-    // has to re-draw. `loadAsciiFont` dedupes internally; the key memo here means an already
+    // has to re-draw. `loadGoogleFont` dedupes internally; the key memo here means an already
     // loaded font also skips the redundant re-draw.
     const font = createFontDependentRaster({
         key: () => readProps().fontFamily,
-        load: () => loadAsciiFont(readProps().fontFamily),
+        load: () => {
+            const {fontFamily} = readProps()
+            return GOOGLE_FONTS.has(fontFamily) ? loadGoogleFont(fontFamily) : Promise.resolve()
+        },
         onLoaded: rebuild,
     })
 
