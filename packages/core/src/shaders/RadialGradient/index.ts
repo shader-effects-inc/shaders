@@ -53,7 +53,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         },
         radius: {
             default: 1,
-            description: "Distance from the center to the last color, as a fraction of the canvas height (0.5 reaches the top and bottom edges from the middle). This is the height of the ellipse; its half-width is Radius divided by Aspect",
+            description: "Distance from the center to the last color, as a fraction of the canvas height (0.5 reaches the top and bottom edges from the middle). This is the half-height of the ellipse; its half-width is Radius divided by Aspect",
             ui: { type: ['range', 'map'], min: 0, max: 2, step: 0.1, label: 'Radius', group: 'Effect' }
         },
         repeat: {
@@ -63,7 +63,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         },
         aspect: {
             default: 1,
-            description: "Width of the ellipse: the half-width is Radius divided by Aspect, in canvas heights, and the height stays at Radius. Below 1 widens it, above 1 narrows it. On a 1440x900 canvas, Radius 0.2 with Aspect 0.5 is 720px wide and 360px tall; Aspect 0.16 makes it 2250px wide, past both edges",
+            description: "Width of the ellipse: the half-width is Radius divided by Aspect, in canvas heights, and the half-height stays at Radius. Below 1 widens it, above 1 narrows it. On a 1440x900 canvas, Radius 0.2 with Aspect 0.5 is 720px wide and 360px tall; Aspect 0.16 makes it 2250px wide, past both edges",
             ui: { type: ['range', 'map'], min: 0.1, max: 4, step: 0.01, label: 'Aspect', group: 'Effect' }
         },
         skewAngle: {

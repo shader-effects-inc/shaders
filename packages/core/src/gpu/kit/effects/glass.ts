@@ -162,6 +162,12 @@ export const glassBlurOffset = tgpu.fn([d.vec2f, d.f32, d.f32, d.f32], d.vec2f)(
     return d.vec2f(ox / viewportSize.x * m, oy / viewportSize.y * m)
 })
 
+/** Clear glass at a driven blur of 0, fully frosted from half a step up, so it eases in without a jump. */
+export const glassFrost = tgpu.fn([d.vec4f, d.vec4f, d.f32], d.vec4f)((clear, frosted, blur) => {
+    'use gpu'
+    return std.mix(clear, frosted, std.clamp(blur * 2.0, 0.0, 1.0))
+})
+
 /**
  * color tint (mix-based, matches the Tint shader). Optional luminosity preservation rescales the
  * tinted color back to the source luminance. `preserveLum` is 0/1. Pure — CPU-golden-testable
@@ -336,9 +342,13 @@ export function applyGlassEffect(
     let blurred: Expr
     if (blurredTexture && blurEnabled) {
         // Compute path: pre-blurred buffer sampled at the refracted UV (+ 3-tap aberration).
-        blurred = aberrationEnabled
-            ? vec4(blurredTexture.sample(rUV).member('r'), blurredTexture.sample(lensUV).member('g'), blurredTexture.sample(bUV).member('b'), blurredTexture.sample(lensUV).member('a'))
-            : blurredTexture.sample(lensUV)
+        const through = (tex: KitTexture): Expr => aberrationEnabled
+            ? vec4(tex.sample(rUV).member('r'), tex.sample(lensUV).member('g'), tex.sample(bUV).member('b'), tex.sample(lensUV).member('a'))
+            : tex.sample(lensUV)
+        blurred = through(blurredTexture)
+        // A driven blur passes through 0, where the glass is clear: the pre-blurred buffer is
+        // smaller than the canvas, so it is soft even with no blur
+        if (params.isDriven?.('blur')) blurred = call(glassFrost, 'glassFrost', [through(childTexture), blurred, uniforms.blur])
     } else if (!blurEnabled && !aberrationEnabled) {
         blurred = childTexture.sample(lensUV) // fast path: 1 tap
     } else if (!blurEnabled && aberrationEnabled) {

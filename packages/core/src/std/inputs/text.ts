@@ -46,12 +46,14 @@ function parseFont(font: string | undefined): {fontFamily?: string; fontWeight?:
  * letter's own metrics. A letter's start is the width of the line up to and including it, less
  * its own advance: the width of the text before it alone would leave out the kerning between it
  * and the letter before (the A of "TA" starts left of where the T's advance ends). Letter spacing
- * cancels, as both widths end with the same trailing unit.
+ * cancels, as both widths end with the same trailing unit. Stops after `max` letters: each one
+ * measures the line so far.
  */
-export function letterStarts<M extends {width: number}>(line: string, measure: (text: string) => M): {letter: string; start: number; box: M}[] {
+export function letterStarts<M extends {width: number}>(line: string, measure: (text: string) => M, max = Infinity): {letter: string; start: number; box: M}[] {
     const out: {letter: string; start: number; box: M}[] = []
     let prefix = ''
     for (const letter of Array.from(line)) {
+        if (out.length >= max) break
         prefix += letter
         if (!letter.trim()) continue
         const box = measure(letter)
@@ -199,8 +201,7 @@ export function text(source: string | PropRef, opts: {
         /** Each visible letter's ink box, from the same context the line was just drawn with. */
         const measureLetters = (g: OffscreenCanvasRenderingContext2D, line: string, x: number, baseline: number) => {
             const t = g.getTransform()
-            for (const {start, box: mm} of letterStarts(line, (s) => g.measureText(s))) {
-                if (letterCount >= slots) break
+            for (const {start, box: mm} of letterStarts(line, (s) => g.measureText(s), slots - letterCount)) {
                 const x0 = x + start - mm.actualBoundingBoxLeft
                 const x1 = x + start + mm.actualBoundingBoxRight
                 const y0 = baseline - mm.actualBoundingBoxAscent

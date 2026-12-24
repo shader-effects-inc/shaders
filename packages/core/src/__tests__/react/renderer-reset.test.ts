@@ -97,6 +97,22 @@ describe('React renderer reset', () => {
     })
 })
 
+describe('React late start', () => {
+    it('starts with the maxPixelRatio of now, not the one it was mounted with', async () => {
+        let seen: (entries: {isIntersecting: boolean}[]) => void = () => {}
+        vi.stubGlobal('IntersectionObserver', class { constructor(cb: typeof seen) { seen = cb } observe() {} disconnect() {} })
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({width: 0, height: 0} as DOMRect)
+        const shader = (maxPixelRatio?: number) => h(Shader, {disableTelemetry: true, maxPixelRatio})
+        await act(async () => root.render(shader(1)))
+        await act(async () => root.render(shader()))
+        expect(renderer.initialize).not.toHaveBeenCalled()
+        rect.mockReturnValue({width: 320, height: 200} as DOMRect)
+        await act(async () => seen([{isIntersecting: true}]))
+        expect(renderer.initialize).toHaveBeenCalledTimes(1)
+        expect((renderer.initialize.mock.calls as unknown[][])[0]![0]).toMatchObject({maxPixelRatio: undefined})
+    })
+})
+
 describe('React device-loss recovery', () => {
     it('re-initializes the renderer and re-registers every layer with its current props', async () => {
         await act(async () => root.render(composition({}, 5)))

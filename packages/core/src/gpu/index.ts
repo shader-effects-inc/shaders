@@ -2960,6 +2960,8 @@ export function shaderRendererGPU() {
 
     /** Recordings under way: each draws at its own ratio, and a change meanwhile waits for the last to end. */
     let recordings = 0
+    /** Moves each time the renderer starts, so a capture that outlives its session restores nothing. */
+    let recordingSession = 0
 
     const applyPixelRatio = (): void => {
         if (recordings > 0) return
@@ -4267,6 +4269,7 @@ export function shaderRendererGPU() {
             // DPR is our own factor (no setPixelRatio).
             resolutionScale = 1
             recordings = 0
+            recordingSession++
             pixelRatio = wantedPixelRatio()
 
             // Refine the real max texture dimension.
@@ -4594,6 +4597,7 @@ export function shaderRendererGPU() {
 
         beginRecordingResolution: (targetWidth: number, targetHeight: number, ratio: number): (() => void) => {
             if (!root || targetWidth <= 0 || targetHeight <= 0) return () => {}
+            const session = recordingSession
             const prevRatio = pixelRatio
             const prevWidth = currentWidth
             const prevHeight = currentHeight
@@ -4608,6 +4612,8 @@ export function shaderRendererGPU() {
 
             let ended = false
             return () => {
+                // The renderer was cleaned up and started again since: its size is the new session's
+                if (session !== recordingSession) return
                 if (!ended) recordings = Math.max(0, recordings - 1)
                 ended = true
                 if (!root) return

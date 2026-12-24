@@ -72,6 +72,9 @@ export const Shader: React.FC<ShaderProps> = ({
     onReadyRef.current = onReady;
     const onUnavailableRef = useRef(onUnavailable);
     onUnavailableRef.current = onUnavailable;
+    // Read when the renderer starts, which can be long after the render that asked for it
+    const maxPixelRatioRef = useRef(maxPixelRatio);
+    maxPixelRatioRef.current = maxPixelRatio;
 
     // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
     // renderer has already released everything — a canvas that never drew is transparent —
@@ -248,7 +251,7 @@ export const Shader: React.FC<ShaderProps> = ({
                     canvas: canvas,
                     colorSpace: colorSpace,
                     toneMapping: toneMapping,
-                    maxPixelRatio: maxPixelRatio,
+                    maxPixelRatio: maxPixelRatioRef.current,
                 });
             }
 

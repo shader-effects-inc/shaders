@@ -324,9 +324,16 @@ export function buildGrid(ctx: InputBuildContext, config: GridSimConfig): InputI
     let restarts = 0
     /** The canvas size the current result was worked out at. */
     let workedOutAt: string | null = null
+    /** True while an input the grid reads is still working itself out. */
+    const waiting = (w: Watch) => w.textures.some((t) => t.busy?.())
     /** How many of the run's frames to step now. None while an input it reads is still working itself out. */
     const due = (w: Watch): number => {
-        if (w.textures.some((t) => t.busy?.())) return 0
+        if (waiting(w)) return 0
+        const before = {left, runs, workedOutAt, prev, cur}
+        // A frame that fails is stepped again: from the state it began with, which its steps only read
+        noteReuseRollback(() => {
+            ({left, runs, workedOutAt, prev, cur} = before)
+        })
         if (w.changed()) {
             left = runFor
             initialised = false
@@ -352,7 +359,7 @@ export function buildGrid(ctx: InputBuildContext, config: GridSimConfig): InputI
         return 1
     }
     // Only a grid that holds still says when it changed: the others change every frame
-    const settling = watch ? {version: () => runs, busy: () => !ready || left > 0} : {}
+    const settling = watch ? {version: () => runs, busy: () => !ready || left > 0 || waiting(watch)} : {}
     const field: InputTexture = {current: () => slots[cur], premultiplied: false, format: STATE_FORMAT, size: () => size, ...settling}
     const outputs: Record<string, InputTexture> = {'': field}
     for (const d of derived) outputs[d.name] = {current: () => d.target, premultiplied: false, format: STATE_FORMAT, size: () => size, ...settling}

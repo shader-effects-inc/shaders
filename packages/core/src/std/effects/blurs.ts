@@ -1074,8 +1074,14 @@ export function bloom(opts: {intensity: PropRef; threshold: PropRef; size: PropR
             // Composite at canvas resolution: original from the canvas-res child RTT (sharp); bloom
             // from the compute-res buffer (intentionally soft).
             fragment: (params): Expr =>
-                blurKit.composeBlurredOverSharp(params, (bloomSample, original) =>
-                    call(blurKit.glowCompose, 'glowCompose', [original, bloomSample, uniformOf(intensity, params)])),
+                blurKit.composeBlurredOverSharp(params, (bloomSample, original) => {
+                    const strength = uniformOf(intensity, params)
+                    // A driven size passes through 0, where there is no halo
+                    const spread = params.isDriven?.(size.name) && !params.getMapInfo(size.name)
+                        ? call(blurKit.glowStrength, 'glowStrength', [strength, uniformOf(size, params)])
+                        : strength
+                    return call(blurKit.glowCompose, 'glowCompose', [original, bloomSample, spread])
+                }),
         },
     }
 }

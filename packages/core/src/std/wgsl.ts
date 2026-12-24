@@ -363,16 +363,15 @@ export function lowerWgsl(
     }
     const hint = paramName(body.spec.name ?? lowerFirst(definition.name) + hostSuffix(host))
     const plan = definition.inputs
-    const reads = plan?.reads ?? []
     // `field.slope(p)` is not WGSL: rewrite named-output calls to plain names first.
-    const calls = inputCalls(reads)
+    const calls = inputCalls(definition)
     const fixDots = (t: string): string => calls.filter((r) => r.call.includes('.')).reduce((acc, r) => {
         // `field.size` is a value: it reads through a call like the others
         if (r.by === 'size') {
             const [name, ...path] = r.call.split('.')
-            return acc.includes('size') ? replaceMemberValue(acc, name!, path.join('.'), `${readName(r.call)}()`) : acc
+            return acc.includes('size') ? replaceMemberValue(acc, name!, path.join('.'), `${r.id}()`) : acc
         }
-        return acc.replace(new RegExp(`(?<![\\w.])${r.call.split('.').join('\\s*\\.\\s*')}\\s*\\(`, 'g'), `${readName(r.call)}(`)
+        return acc.replace(new RegExp(`(?<![\\w.])${r.call.split('.').join('\\s*\\.\\s*')}\\s*\\(`, 'g'), `${r.id}(`)
     }, t)
     const helperDecls = definition.helpers ? parseWgslDecls(fixDots(definition.helpers)) : null
     const sourceText = fixDots(body.spec.body)
@@ -582,26 +581,39 @@ export interface WgslHostDefinition {
     helpersLine?: number
 }
 
-/** The name a body calls a named input output by after `field.slope(` is rewritten. */
-function readName(call: string): string {
-    return call.split('.').join('__')
-}
-
 /** One way a body reads an input: the call it writes, and the texture (by its plain read) behind it. */
 interface InputCall {
     readonly call: string
+    /** The WGSL name `call` is rewritten to: itself, or for `field.slope` one nothing else has. */
+    readonly id: string
     readonly by: InputPlan['reads'][number]['by'] | TexelRead
     readonly read: InputPlan['reads'][number]
 }
 
 /** Every call a body may make on its inputs: each planned read, and `.cell`, `.size` and `.smooth`
  *  beside a sampled one, unless the input has an output of that name (the author's wins). */
-function inputCalls(reads: InputPlan['reads']): InputCall[] {
+function inputCalls(definition: WgslHostDefinition): InputCall[] {
+    const reads = definition.inputs?.reads ?? []
     const taken = new Set(reads.map((r) => r.call))
-    return reads.flatMap((read): InputCall[] => [
+    const calls = reads.flatMap((read): Omit<InputCall, 'id'>[] => [
         {call: read.call, by: read.by, read},
         ...(read.by === 'uv' ? TEXEL_READS.filter((k) => !taken.has(`${read.call}.${k}`)).map((k) => ({call: `${read.call}.${k}`, by: k, read})) : []),
     ])
+    const names = new Set([
+        ...(definition.inputs?.inputs ?? []).map((i) => i.name),
+        ...(definition.inputs?.lib ?? []).map((f) => f.name),
+        ...Object.keys(definition.props),
+        ...identifiersIn(definition.helpers ?? ''),
+    ])
+    return calls.map((c) => {
+        let id = c.call
+        if (id.includes('.')) {
+            id = id.split('.').join('__')
+            while (names.has(id)) id += '_'
+            names.add(id)
+        }
+        return {...c, id}
+    })
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────────────
@@ -1040,19 +1052,20 @@ function automaticBindings(
             },
         })
     }
-    for (const read of definition.inputs?.reads ?? []) {
+    const calls = inputCalls(definition)
+    const textureOf = new Map(calls.filter((c) => c.call === c.read.call).map((c) => [c.read, `_inTex_${c.id}`]))
+    for (const [read, name] of textureOf) {
         out.push({
-            name: `_inTex_${readName(read.call)}`,
+            name,
             type: 'texture_2d<f32>',
             value: (p) => inputTexture(p, read.key).accessor(),
         })
     }
-    for (const {call: name, by, read} of inputCalls(definition.inputs?.reads ?? [])) {
-        const id = readName(name)
+    for (const {id, by, read} of calls) {
         callables.push({
             name: id,
             alias: `_inRead_${id}`,
-            leading: [`_inTex_${readName(read.call)}`, '_inSamp'],
+            leading: [textureOf.get(read)!, '_inSamp'],
             helper: (p) => {
                 if (by === 'index') return inputIndexHelper()
                 if (by === 'texel') return inputTexelHelper()

@@ -8,6 +8,7 @@ import {
 import {buildOrder, inputsCompute, planInputs} from '@coreroot/std/inputs/graph'
 import {canvasTextureSize} from '@coreroot/std/inputs/common'
 import {helperReach} from '@coreroot/std/inputs/module'
+import {reuseScope} from '@coreroot/gpu/passManager'
 import {readsIn, replaceMemberValue} from '@coreroot/std/wgslSource'
 import {buildRegistry, RootContainer} from './_patternHarness'
 
@@ -142,6 +143,8 @@ describe('input order', () => {
         expect(buildOrder(plan.inputs, 'fn look(p: vec2f) -> vec4f { let a = p; return vec4f(a, a); }').map((i) => i.name)).toEqual(['b', 'a'])
         const Star = struct('Star', {pos: 'vec2f'})
         expect(order({move: kernel(wgsl`let k = 1.0;`, {over: 'stars'}), stars: buffer(Star, 4)})).toEqual(['stars', 'move'])
+        // Named outright, so it is that input even where the body's own `cell` is its parameter
+        expect(order({move: kernel(wgsl`let k = cell;`, {over: 'cell'}), cell: buffer(Star, 4)})).toEqual(['cell', 'move'])
     })
 
     it('a pass is not rerun for a frame name or prop that is only its own local', async () => {
@@ -225,6 +228,22 @@ describe('name.cell, name.size and name.smooth', () => {
         expect(out).toContain('field.size > 0.1')
     })
 
+    it("never take the name of an author's own input or helper", () => {
+        const Input = defineShader({
+            name: 'TwoInputs', props: {}, inputs: {field: field(), field__smooth: field()},
+            paint: wgsl`return field__smooth(uv) + field.smooth(uv);`,
+        })
+        const out = resolve(Input)
+        expect(out).toMatch(/\(_inTex_field__smooth, _inSamp, uv\) \+ \w+\(_inTex_field, _inSamp, uv\)/)
+        const Helper = defineShader({
+            name: 'OwnHelper', props: {}, inputs: {field: field()},
+            helpers: wgsl`fn field__smooth(q: vec2f) -> vec4f { return vec4f(q, 0.25, 1.0); }`,
+            paint: wgsl`return field__smooth(uv);`,
+        })
+        expect(resolve(Helper)).toContain('0.25')
+        expect(resolve(Helper)).not.toContain('_inTex_field')
+    })
+
     it('read a sibling in an input body too, through one binding', async () => {
         const {code} = await build({field: field(), out: pass(wgsl`return field.cell(vec2i(uv * field.size)) + field.smooth(uv);`)})
         const wgslText = code["pass 'out'"]!
@@ -269,6 +288,13 @@ describe('list props in input bodies', () => {
         expect(code["pass 'p'"]).not.toContain('dots_at')
     })
 
+    it('take no room for a local that is only named like one', async () => {
+        const list = (maxItems: number) => ({default: [], transform: listPropTransform, ui: {type: 'list', item: {value: {kind: 'number', default: 1}}, maxItems}})
+        const {code} = await build({p: pass(wgsl`let unusedCount = 0.0; return vec4f(used_value[0].x + unusedCount);`)}, {values: {unused: [], used: []}, props: {unused: list(4000), used: list(128)}})
+        expect(code["pass 'p'"]).toContain('used_value: array<vec4f, 128>')
+        expect(code["pass 'p'"]).not.toContain('unused_value')
+    })
+
     it('say what to write when the bare list is named', async () => {
         const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
         const {onAuthorError} = await import('@coreroot/gpu/support')
@@ -293,6 +319,7 @@ describe('pass sizes', () => {
     })
 
     it('a size that is no size is ignored with a warning, as every size was before', () => {
+        expect(collectAuthorWarnings(() => pass('return vec4f(1.0);', {size: new Array(2)} as never)).result.size).toBeUndefined()
         const {result, warnings} = collectAuthorWarnings(() => pass('return vec4f(1.0);', {size: 0.5} as never))
         expect(result.size).toBeUndefined()
         expect(warnings).toEqual([expect.stringMatching(/`size` is \[width, height\]/)])
@@ -353,6 +380,38 @@ describe('runWhen: a grid worked out once', () => {
         expect(counts[0]).toBeGreaterThan(counts[1]!)
         expect(counts[2]).toBeGreaterThan(counts[1]!)
         expect(counts.slice(3)).toEqual([0, 0, 0])
+    })
+
+    it('waits along a chain: nothing starts from a grid that is itself still waiting', async () => {
+        const a = () => grid({runWhen: ['k'], runFor: 3})
+        const alone = await build({a: a()}, {values: {k: 1}, props})
+        const chain = await build(
+            {c: grid({runWhen: [], init: wgsl`return b(cellUV);`}), b: grid({runWhen: [], init: wgsl`return a(cellUV);`}), a: a()},
+            {values: {k: 1}, props},
+        )
+        const only = Array.from({length: 4}, () => alone.steps())
+        const all = Array.from({length: 4}, () => chain.steps())
+        expect(all.slice(0, 2)).toEqual(only.slice(0, 2))
+        expect(all[2]).toBeGreaterThan(only[2]!)
+        expect(all[3]).toBe(0)
+    })
+
+    it('steps a frame again when it failed', async () => {
+        const fail = (steps: () => number) => expect(() => reuseScope(() => {
+            steps()
+            throw new Error('lost')
+        })).toThrow('lost')
+        const {steps, resize} = await build(
+            {soft: pass(wgsl`return vec4f(uv, 0.0, 1.0);`), g: grid({runWhen: [], runFor: 3, init: wgsl`return soft(cellUV);`})},
+            {values: {k: 1}, props},
+        )
+        expect(frames(steps, 1)).toEqual([true])
+        fail(steps)
+        expect(frames(steps, 3)).toEqual([true, true, false])
+        // A resize redoes the run in one frame, also when that frame has to be repeated
+        resize(1024, 600)
+        fail(steps)
+        expect(frames(steps, 2)).toEqual([true, false])
     })
 
     it('reruns what reads it once it has changed, and lets that rest too', async () => {

@@ -43,7 +43,8 @@ import {fluidInput, type FluidInput} from './inputs/fluid'
  *   size (`'viewport'`) changes; then it starts again from `init`. `runFor` is how many frames the
  *   steps run each time (default 1); `op.kernel(body, {iterations})` repeats a step within one.
  *   Another `runWhen` grid the steps read is waited for, and an image, layer, pass or copy they
- *   read counts as listed. A new canvas size redoes the whole run within one frame.
+ *   read counts as listed. A new canvas size starts it again only when `'viewport'` is listed or
+ *   something it reads is drawn at the canvas size; the whole run is then redone within one frame.
  * - Revising the component restarts the grid from `init`; a capture continues it.
  *
  * @example

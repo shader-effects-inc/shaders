@@ -272,6 +272,15 @@ describe('letterStarts — each letter where the kerned line puts it', () => {
     it('counts letter spacing once per gap, and skips spaces without losing their width', () => {
         expect(letterStarts('TA V', measure(5)).map((l) => [l.letter, l.start])).toEqual([['T', 0], ['A', 57], ['V', 162]])
     })
+
+    it('measures no further than the letters there is room for', () => {
+        const spy = vi.fn(measure(0))
+        expect(letterStarts('TAV'.repeat(50), spy, 2).map((l) => l.start)).toEqual([0, 52])
+        expect(spy).toHaveBeenCalledTimes(3)
+        spy.mockClear()
+        expect(letterStarts('TAV', spy, 0)).toEqual([])
+        expect(spy).not.toHaveBeenCalled()
+    })
 })
 
 describe('pass — compares its frame values as the GPU reads them', () => {
