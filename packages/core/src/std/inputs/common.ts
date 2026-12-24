@@ -5,9 +5,11 @@
  */
 import {readInBatch} from '../../gpu/frameEncoder'
 import {writeBufferDirect} from '../../gpu/queueWrites'
+import {authorWarning, closestName} from '../authorWarnings'
 import {isWgslBody, type WgslBody} from '../wgsl'
 import {blankComments} from '../wgslSource'
 import {createStorageTexture, destroyTexture, helperReach, moduleContext, type ModuleContext, type ModuleTextureRead} from './module'
+import {TEXEL_READS} from './texelReads'
 import type {InputBuildContext, InputTexture} from './types'
 
 /** The module context for the component an input belongs to. */
@@ -20,6 +22,7 @@ export function moduleFor(ctx: InputBuildContext): ModuleContext {
         props: ctx.props,
         lib: ctx.lib,
         helpers: ctx.helpers,
+        ...(ctx.codeNames ? {reads: ctx.codeNames} : {}),
         onCleanup: ctx.onCleanup,
     })
 }
@@ -82,15 +85,17 @@ export function uniformBlock(ctx: InputBuildContext, count: number, label: strin
 }
 
 /**
- * The size of a texture that follows the canvas: the canvas times `scale`, shrunk evenly (so it
- * keeps the canvas's proportions) until neither side passes `max` and its area fits `maxPixels`.
+ * The size of a texture that follows the canvas: the canvas times `scale` (one number, or one
+ * per axis), shrunk evenly (so it
+ * keeps its proportions) until neither side passes `max` and its area fits `maxPixels`.
  */
 export function canvasTextureSize(
     canvas: {width: number; height: number},
-    opts: {scale?: number; max?: number; maxPixels?: number},
+    opts: {scale?: number | readonly [number, number]; max?: number; maxPixels?: number},
 ): {width: number; height: number} {
-    const w = Math.max(1, canvas.width * (opts.scale ?? 1))
-    const h = Math.max(1, canvas.height * (opts.scale ?? 1))
+    const [sx, sy] = typeof opts.scale === 'object' ? opts.scale : [opts.scale ?? 1, opts.scale ?? 1]
+    const w = Math.max(1, canvas.width * sx)
+    const h = Math.max(1, canvas.height * sy)
     const max = opts.max ?? 4096
     const fit = Math.min(1, max / Math.max(w, h), opts.maxPixels ? Math.sqrt(opts.maxPixels / (w * h)) : 1)
     // Rounding down when shrunk keeps the result inside both limits. Unshrunk sides round to the
@@ -108,7 +113,7 @@ export function canvasTextureSize(
  */
 export function canvasTexture(
     ctx: InputBuildContext,
-    opts: {scale?: number; fixed?: {width: number; height: number}; format?: GPUTextureFormat; label: string; max?: number; maxPixels?: number; render?: boolean},
+    opts: {scale?: number | readonly [number, number]; fixed?: {width: number; height: number}; format?: GPUTextureFormat; label: string; max?: number; maxPixels?: number; render?: boolean},
 ): InputTexture & {width: () => number; height: () => number} {
     const format = opts.format ?? 'rgba16float'
     const sizeFor = (canvas: {width: number; height: number}) => opts.fixed ?? canvasTextureSize(canvas, opts)
@@ -143,9 +148,10 @@ export function bodyText(body: WgslBody | string): string {
 
 /**
  * Reads of other inputs that this code calls by name (`soft(p)`, `field.slope(p)`), resolved
- * lazily so an input listed later is found once it is built.
+ * lazily so an input listed later is found once it is built. Several bodies go in as a list (see
+ * `helperReach`).
  */
-export function siblingReads(ctx: InputBuildContext, code: string): ModuleTextureRead[] {
+export function siblingReads(ctx: InputBuildContext, code: string | readonly string[]): ModuleTextureRead[] {
     // The helpers the code calls are linked into its module, so their reads count too.
     const {ids, text} = helperReach(ctx.helpers, code)
     const scanned = blankComments(text)
@@ -154,8 +160,16 @@ export function siblingReads(ctx: InputBuildContext, code: string): ModuleTextur
         if (name === ctx.name || !ids.has(name)) continue
         for (const [out, tex] of Object.entries(inst.outputs)) {
             const call = out ? `${name}.${out}` : name
-            if (out && !new RegExp(`(?<![\\w.])${name}\\s*\\.\\s*${out}\\b`).test(scanned)) continue
-            reads.push({call, texture: tex, by: tex.readBy ?? inst.readBy ?? 'uv'})
+            const reached = (path: string) => new RegExp(`(?<![\\w.])${path.split('.').join('\\s*\\.\\s*')}\\b`).test(scanned)
+            if (out && !reached(call)) continue
+            const by = tex.readBy ?? inst.readBy ?? 'uv'
+            reads.push({call, texture: tex, by})
+            if (by !== 'uv') continue
+            for (const read of TEXEL_READS) {
+                // The input's own output of that name is what the author means
+                if ((!out && Object.hasOwn(inst.outputs, read)) || !reached(`${call}.${read}`)) continue
+                reads.push({call: `${call}.${read}`, texture: tex, by: read})
+            }
         }
     }
     return reads
@@ -194,6 +208,20 @@ export function canvasToSource(source: {width: number; height: number}, canvas: 
     const sx = source.width / Math.max(1, canvas.width)
     const sy = source.height / Math.max(1, canvas.height)
     return Math.sqrt(sx * sy)
+}
+
+/**
+ * Warn about options a word doesn't have, naming the likely one: an unknown option is dropped, and
+ * the only other sign is that nothing changes. `what` is the word as the author wrote it
+ * (`pass`, `simulate.grid`). A warning, never a throw: saved components may carry one.
+ */
+export function warnUnknownOptions(what: string, opts: object, known: readonly string[]): void {
+    if (typeof opts !== 'object' || opts === null) return
+    for (const [name, value] of Object.entries(opts)) {
+        if (value === undefined || known.includes(name)) continue
+        const near = closestName(name, known)
+        authorWarning(`${what}: unknown option '${name}', ignored${near ? `; did you mean '${near}'?` : ''} (it takes ${known.join(', ')})`)
+    }
 }
 
 /** The storage binding size every WebGPU device supports (`maxStorageBufferBindingSize`, 128 MiB). */

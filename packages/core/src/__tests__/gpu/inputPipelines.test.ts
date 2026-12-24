@@ -68,4 +68,21 @@ describe('input pipeline readiness', () => {
         await pipelines[0].initAsync()
         expect(device.createRenderPipelineAsync).toHaveBeenCalledTimes(1)
     })
+
+    it('draws the far layer, and resolves four samples in a pass of its own', async () => {
+        const {device, resolve} = setup()
+        const root = {createTexture: () => ({$usage: () => ({})})}
+        const ctx = {
+            device, root, params: {gpu: {root}}, source: () => ({}), canvas: () => ({width: 8, height: 8}),
+            onCleanup() {}, onResize() {},
+        } as unknown as InputBuildContext
+        vi.stubGlobal('GPUShaderStage', {COMPUTE: 4, VERTEX: 1, FRAGMENT: 2})
+        const {pipelines} = collectComputePipelines(() => rasterize({} as never, {layer: 'far', samples: 4})[BUILD_INPUT](ctx))
+        expect(pipelines).toHaveLength(2)
+        resolve({})
+        const made = (device.createRenderPipelineAsync as unknown as {mock: {calls: [GPURenderPipelineDescriptor][]}}).mock.calls.map(([d]) => d)
+        expect(made[0]!.multisample).toEqual({count: 4})
+        expect(made[0]!.depthStencil!.depthCompare).toBe('greater-equal')
+        expect(made[1]!.depthStencil).toBeUndefined()
+    })
 })

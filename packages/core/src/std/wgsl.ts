@@ -51,11 +51,12 @@ import {isDimensionalValue} from '../utilities/dimensionalProps'
 import {Scalar} from './values'
 import {resolveArgIn, type ArgSpec} from './invoke'
 import type {CustomWgslRegion, CustomWgslSource, KitTexture} from '../gpu/contract'
-import {appendCallArgs, blankComments, callsIn, freeIdentifiersIn, parseWgslDecls, identifiersIn, localsIn, topLevelLocalsIn, structSchemas, type WgslDecls, type WgslFnDecl, type WgslStructDecl} from './wgslSource'
+import {appendCallArgs, blankComments, callsIn, freeIdentifiersIn, parseWgslDecls, identifiersIn, localsIn, readsIn, replaceMemberValue, topLevelLocalsIn, structSchemas, type WgslDecls, type WgslFnDecl, type WgslStructDecl} from './wgslSource'
 import {inlineConsts, linkLibFns, libStructSchemas, orderFns, stringFn} from './wgslLibrary'
 import type {InputPlan} from './inputs/graph'
 import {frameTracker} from './inputs/frame'
 import {premultipliedKeys, selfOutput} from './inputs/self'
+import {TEXEL_READS, texelReadWgsl, type TexelRead} from './inputs/texelReads'
 
 // ── Public types ────────────────────────────────────────────────────────────────────────
 
@@ -364,11 +365,18 @@ export function lowerWgsl(
     const plan = definition.inputs
     const reads = plan?.reads ?? []
     // `field.slope(p)` is not WGSL: rewrite named-output calls to plain names first.
-    const fixDots = (t: string): string => reads.filter((r) => r.call.includes('.')).reduce(
-        (acc, r) => acc.replace(new RegExp(`(?<![\\w.])${r.call.replace('.', '\\s*\\.\\s*')}\\s*\\(`, 'g'), `${readName(r.call)}(`), t)
+    const calls = inputCalls(reads)
+    const fixDots = (t: string): string => calls.filter((r) => r.call.includes('.')).reduce((acc, r) => {
+        // `field.size` is a value: it reads through a call like the others
+        if (r.by === 'size') {
+            const [name, ...path] = r.call.split('.')
+            return acc.includes('size') ? replaceMemberValue(acc, name!, path.join('.'), `${readName(r.call)}()`) : acc
+        }
+        return acc.replace(new RegExp(`(?<![\\w.])${r.call.split('.').join('\\s*\\.\\s*')}\\s*\\(`, 'g'), `${readName(r.call)}(`)
+    }, t)
     const helperDecls = definition.helpers ? parseWgslDecls(fixDots(definition.helpers)) : null
     const sourceText = fixDots(body.spec.body)
-    const {automatic, callables, bareOnly} = automaticBindings(host, definition)
+    const {automatic, callables, bareOnly} = automaticBindings(host, definition, new Set(helperDecls ? [...helperDecls.fns, ...helperDecls.structs, ...helperDecls.consts].map((x) => x.name) : []))
     const explicit = explicitBindings(body.spec.inputs ?? {}, definition.props)
     const allBindings = new Map<string, Binding>()
     for (const b of automatic) allBindings.set(b.name, b)
@@ -422,7 +430,9 @@ export function lowerWgsl(
     // Helpers: the component's own WGSL functions. Each one that reads a bound name (a prop, a
     // built-in, an input) gets it as an extra trailing parameter, threaded through every call.
     // Only the helpers the body calls hand names in (the ones they call are threaded through them).
-    const helpers = helperDecls ? planHelpers(helperDecls, rewriteCalls, bindingsPassed) : null
+    // `shapeFieldAt` came after `shapeAt`: a helper, library function or input of that name keeps it
+    const fieldAt = !calledNames.has(SHAPE_FIELD_AT) && !Object.hasOwn(libExternals, SHAPE_FIELD_AT) && !helperDecls?.fns.some((f) => f.name === SHAPE_FIELD_AT)
+    const helpers = helperDecls ? planHelpers(helperDecls, rewriteCalls, bindingsPassed, fieldAt) : null
     const bodyCalls = callsIn(sourceText)
     const reached = helpers ? helpers.fns.filter((f) => bodyCalls.has(f.name)) : []
     let text = rewriteCalls(sourceText)
@@ -449,7 +459,7 @@ export function lowerWgsl(
     // calls. The field's inputs depend on the shape path (analytic / SVG / marched 3D), so they are
     // bound per composition below.
     const shapeHelpers = reached.filter((f) => helpers!.shapeAt.has(f.name))
-    const callsShapeAt = host === 'surface' && (bodyCalls.has(SHAPE_AT) || shapeHelpers.length > 0)
+    const callsShapeAt = host === 'surface' && (bodyCalls.has(SHAPE_AT) || (fieldAt && bodyCalls.has(SHAPE_FIELD_AT)) || shapeHelpers.length > 0)
     const libStructs = plan?.lib.length ? libStructSchemas(plan.lib) : new Map<string, unknown>()
     const builtinsUsed = BUILTIN_FIELDS.filter((f) => byName.has(f) || threaded.has(f))
     const recordsSelf = plan?.inputs.some((i) => i.node.kind === 'previousFrame') ?? false
@@ -506,9 +516,10 @@ export function lowerWgsl(
                 {name: SHAPE_AT_SCALE, type: 'f32', value: (p) => p.uniforms.scale},
             ]
             all = [...all, ...shapeArgs]
-            bodyText = rewriteShapeAt(bodyText, shapeArgs)
+            bodyText = rewriteShapeAt(bodyText, shapeArgs, fieldAt)
             for (const f of shapeHelpers) bodyText = appendCallArgs(bodyText, f.name, shapeArgs.map((b) => b.name))
             linked.push({alias: SHAPE_AT_ALIAS, ...shapeAtHelper(portable, names)})
+            if (fieldAt) linked.push({alias: SHAPE_FIELD_AT_ALIAS, ...shapeAtHelper(portable, names, true)})
         }
         const header = `(${all.map((b) => `${paramName(b.name)}: ${b.type}`).join(', ')}) -> vec4f`
         const signature = all.map((b) => `${b.name}:${b.type}`).join(',')
@@ -527,12 +538,12 @@ export function lowerWgsl(
                 d.vec4f,
             )
             const made = shell(`${header} {\n${bodyText}\n}`)
-            const uses: Record<string, unknown> = {
+            const uses = usedIn(bodyText, {
                 ...Object.fromEntries(linked.map((l) => [l.alias, l.fn])),
                 ...libExternals,
                 ...helperFns,
                 ...Object.fromEntries(scoped.map(([name, s]) => [name, s.value])),
-            }
+            })
             return Object.keys(uses).length ? made.$uses(uses) : made
         })
         params.noteCustomWgsl?.(sourceFor(fn as object, bodyText))
@@ -546,6 +557,16 @@ export function lowerWgsl(
         selfOutput(params).key = tex.key
         return tex.sample(hostCoords(host).uv(params))
     }
+}
+
+/**
+ * The externals a piece of code reads. TypeGPU links every external whose name appears in the
+ * text, a comment or a local of that name included, and would pull a helper meant for another
+ * stage into this one (an `fwidth` helper named in a comment of a compute body).
+ */
+function usedIn(code: string, externals: Record<string, unknown>, bound: readonly string[] = []): Record<string, unknown> {
+    const names = readsIn(code, bound)
+    return Object.fromEntries(Object.entries(externals).filter(([name]) => names.has(name)))
 }
 
 /** What a body's lowering needs from its definition. */
@@ -563,7 +584,24 @@ export interface WgslHostDefinition {
 
 /** The name a body calls a named input output by after `field.slope(` is rewritten. */
 function readName(call: string): string {
-    return call.replace('.', '__')
+    return call.split('.').join('__')
+}
+
+/** One way a body reads an input: the call it writes, and the texture (by its plain read) behind it. */
+interface InputCall {
+    readonly call: string
+    readonly by: InputPlan['reads'][number]['by'] | TexelRead
+    readonly read: InputPlan['reads'][number]
+}
+
+/** Every call a body may make on its inputs: each planned read, and `.cell`, `.size` and `.smooth`
+ *  beside a sampled one, unless the input has an output of that name (the author's wins). */
+function inputCalls(reads: InputPlan['reads']): InputCall[] {
+    const taken = new Set(reads.map((r) => r.call))
+    return reads.flatMap((read): InputCall[] => [
+        {call: read.call, by: read.by, read},
+        ...(read.by === 'uv' ? TEXEL_READS.filter((k) => !taken.has(`${read.call}.${k}`)).map((k) => ({call: `${read.call}.${k}`, by: k, read})) : []),
+    ])
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────────────
@@ -579,8 +617,10 @@ interface HelperPlan {
     /** Helper bodies after callable rewriting and call-site threading. */
     bodies: Map<string, string>
     bindings: Map<string, Binding>
-    /** Helpers that call `shapeAt`, directly or through a helper they call. */
+    /** Helpers that call `shapeAt` or `shapeFieldAt`, directly or through a helper they call. */
     shapeAt: Set<string>
+    /** `shapeFieldAt` is the engine's (nothing of the author's has that name). */
+    fieldAt: boolean
 }
 
 /** How a block of WGSL scopes its names (see `freeIdentifierRefs`). */
@@ -640,7 +680,7 @@ function rejectOwnedInputs(explicit: readonly Binding[], scope: NameScope): void
     }
 }
 
-function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bindings: Map<string, Binding>): HelperPlan {
+function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bindings: Map<string, Binding>, fieldAt = false): HelperPlan {
     const fns = orderFns(decls.fns)
     const names = new Set(fns.map((f) => f.name))
     for (const f of fns) {
@@ -664,7 +704,7 @@ function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bind
     for (const f of fns) {
         const scope = scopes.get(f.name)!
         const set = new Set([...scope.free].filter((id) => bindings.has(id) && !scope.owned.has(id)))
-        if (scope.calls.has(SHAPE_AT)) shapeAt.add(f.name)
+        if (scope.calls.has(SHAPE_AT) || (fieldAt && scope.calls.has(SHAPE_FIELD_AT))) shapeAt.add(f.name)
         for (const callee of scope.calls) {
             if (!names.has(callee) || callee === f.name) continue
             for (const n of needs.get(callee) ?? []) set.add(n)
@@ -694,7 +734,7 @@ function planHelpers(decls: WgslDecls, rewriteCalls: (t: string) => string, bind
         if (prelude.length) b = `{\n  ${prelude.join('\n  ')}${b.slice(1)}`
         bodies.set(f.name, b)
     }
-    return {fns, structs: decls.structs, consts: decls.consts, needs, paramNames, bodies, bindings, shapeAt}
+    return {fns, structs: decls.structs, consts: decls.consts, needs, paramNames, bodies, bindings, shapeAt, fieldAt}
 }
 
 function buildHelpers(plan: HelperPlan, scope: Map<string, unknown>, libStructs: Map<string, unknown>, shapeArgs: readonly Binding[] = []): Record<string, unknown> {
@@ -714,7 +754,7 @@ function buildHelpers(plan: HelperPlan, scope: Map<string, unknown>, libStructs:
         // hands them on to the helpers it calls that sample it.
         if (shapeArgs.length && plan.shapeAt.has(fn.name)) {
             extra.push(...shapeArgs.map((b) => ({name: b.name, type: b.type, schema: schemaFor(b.type)})))
-            body = rewriteShapeAt(body, shapeArgs)
+            body = rewriteShapeAt(body, shapeArgs, plan.fieldAt)
             for (const g of plan.fns) {
                 if (g !== fn && plan.shapeAt.has(g.name)) body = appendCallArgs(body, g.name, shapeArgs.map((b) => b.name))
             }
@@ -722,16 +762,19 @@ function buildHelpers(plan: HelperPlan, scope: Map<string, unknown>, libStructs:
         // The planned body (calls rewritten, built-ins appended) with the helper consts inlined:
         // stringFn's own inlining applies to the raw body, which this replaces.
         const bound = [...fn.params.map((p) => p.name), ...extra.map((e) => e.name)]
-        const made = stringFn(fn, plan.consts, structs, local, extra, () => inlineConsts(body, plan.consts, bound))
+        const inlined = inlineConsts(body, plan.consts, bound)
+        const made = stringFn(fn, plan.consts, structs, new Map(Object.entries(usedIn(inlined, Object.fromEntries(local), bound))), extra, () => inlined)
         local.set(fn.name, made)
         out[fn.name] = made
     }
     return out
 }
 
-/** `shapeAt(` rewritten to the per-shape-path helper, the field's inputs passed ahead of `p`. */
-function rewriteShapeAt(text: string, shapeArgs: readonly Binding[]): string {
-    return text.replace(callPattern(SHAPE_AT, 'g'), `${SHAPE_AT_ALIAS}(${shapeArgs.map((b) => b.name).join(', ')}, `)
+/** `shapeAt(` and `shapeFieldAt(` rewritten to the per-shape-path helpers, the field's inputs passed ahead of `p`. */
+function rewriteShapeAt(text: string, shapeArgs: readonly Binding[], fieldAt: boolean): string {
+    const args = shapeArgs.map((b) => b.name).join(', ')
+    const out = text.replace(callPattern(SHAPE_AT, 'g'), `${SHAPE_AT_ALIAS}(${args}, `)
+    return fieldAt ? out.replace(callPattern(SHAPE_FIELD_AT, 'g'), `${SHAPE_FIELD_AT_ALIAS}(${args}, `) : out
 }
 
 // ── Built-ins backed by per-frame fields ─────────────────────────────────────────────────
@@ -773,21 +816,27 @@ function writeBuiltins(params: GpuFragmentParams, definition: WgslHostDefinition
 /** The body's call for the shape field anywhere, and the names its lowering reserves. */
 const SHAPE_AT = 'shapeAt'
 const SHAPE_AT_ALIAS = '_shapeAtFn'
+/** The whole field there: `.x` the distance in `shapeUV` units, `.w` the depth, as `shapeField` has them. */
+const SHAPE_FIELD_AT = 'shapeFieldAt'
+const SHAPE_FIELD_AT_ALIAS = '_shapeFieldAtFn'
 const SHAPE_AT_ARG = '_shapeArg'
 const SHAPE_AT_SCALE = '_shapeScale'
 
-/** One `shapeAt` helper per shape path: `(…field inputs, scale, p) -> f32`, the distance at `p` in `shape` units. */
+/** One `shapeAt` helper per shape path: `(…field inputs, scale, p) -> f32`, the distance at `p` in
+ *  `shape` units; with `whole`, `shapeFieldAt`'s: the same inputs, the field's `vec4f`. */
 const shapeAtHelpers = new Map<string, unknown>()
-function shapeAtHelper(portable: PortableFieldSampler, names: string[]): {key: string; fn: unknown} {
-    const key = `shapeAt:${portable.key}`
+function shapeAtHelper(portable: PortableFieldSampler, names: string[], whole = false): {key: string; fn: unknown} {
+    const key = `${whole ? 'shapeFieldAt' : 'shapeAt'}:${portable.key}`
     let fn = shapeAtHelpers.get(key)
     if (!fn) {
         const shell = (tgpu.fn as unknown as (args: unknown[], ret: unknown) => StringFnShell)(
             [...portable.args.map((a) => schemaFor(a.type)), d.f32, d.vec2f],
-            d.f32,
+            whole ? d.vec4f : d.f32,
         )
         const paramsText = [...portable.args.map((a, i) => `${names[i]}: ${a.type}`), `${SHAPE_AT_SCALE}: f32`, 'p: vec2f'].join(', ')
-        const made = shell(`(${paramsText}) -> f32 {\n  return ${portable.sample(names, 'p')}.x / ${SHAPE_AT_SCALE};\n}`)
+        const made = shell(whole
+            ? `(${paramsText}) -> vec4f {\n  return ${portable.sample(names, 'p')};\n}`
+            : `(${paramsText}) -> f32 {\n  return ${portable.sample(names, 'p')}.x / ${SHAPE_AT_SCALE};\n}`)
         fn = Object.keys(portable.uses).length ? made.$uses(portable.uses) : made
         shapeAtHelpers.set(key, fn)
     }
@@ -823,15 +872,32 @@ function shapeSlopeAt(p: GpuFragmentParams, frame: SurfaceFrame | undefined): Ex
             frame.gradSampler(new Expr((ctx) => `(${at._emit(ctx)} + vec2f(${dx}, ${dy}))`)).member('x')
         const raw = new Expr((ctx) =>
             `(vec2f(${tap(eps, 0)._emit(ctx)} - ${tap(-eps, 0)._emit(ctx)}, ${tap(0, eps)._emit(ctx)} - ${tap(0, -eps)._emit(ctx)}) / ${2 * eps})`)
-        const rot = p.uniforms.rotation
-        slope = asLocal(rot
-            ? new Expr((ctx) => {
-                const r = `radians(${rot._emit(ctx)})`
-                const v = raw._emit(ctx)
-                return `vec2f(cos(${r}) * ${v}.x - sin(${r}) * ${v}.y, sin(${r}) * ${v}.x + cos(${r}) * ${v}.y)`
-            })
-            : raw, 'shapeSlope')
+        slope = asLocal(screenAligned(p, raw), 'shapeSlope')
         surfaceSlopes.set(frame, slope)
+    }
+    return slope
+}
+
+/** A slope measured across the shape's own square, turned by the shape's rotation to match the canvas. */
+function screenAligned(p: GpuFragmentParams, slope: Expr): Expr {
+    const rot = p.uniforms.rotation
+    if (!rot) return slope
+    return new Expr((ctx) => {
+        const r = `radians(${rot._emit(ctx)})`
+        const v = slope._emit(ctx)
+        return `vec2f(cos(${r}) * ${v}.x - sin(${r}) * ${v}.y, sin(${r}) * ${v}.x + cos(${r}) * ${v}.y)`
+    })
+}
+
+/** How fast `shapeDepth` changes across the canvas at this pixel; zero on a flat shape, whose depth is constant. */
+const surfaceDepthSlopes = new WeakMap<SurfaceFrame, Expr>()
+function shapeDepthSlopeAt(p: GpuFragmentParams, frame: SurfaceFrame | undefined): Expr {
+    if (!frame?.sdfUV) throw new Error('wgsl: shapeDepthSlope is only available in a surface body')
+    if (!frame.depthSlope) return expr('vec2f(0.0)')
+    let slope = surfaceDepthSlopes.get(frame)
+    if (!slope) {
+        slope = asLocal(screenAligned(p, asLocal(frame.depthSlope(frame.sdfUV), 'depthSlope')), 'shapeDepthSlope')
+        surfaceDepthSlopes.set(frame, slope)
     }
     return slope
 }
@@ -928,9 +994,27 @@ function inputSampleHelper(premultiplied: boolean): {key: string; fn: unknown} {
     return {key, fn}
 }
 
+const texelReadHelpers = new Map<string, unknown>()
+/** `name.cell(c)`, `name.size` and `name.smooth(p)` for an input (see inputs/texelReads.ts). */
+function inputTexelReadHelper(kind: TexelRead, premultiplied: boolean, unfilterable: boolean): {key: string; fn: unknown} {
+    const key = `input:${kind}${premultiplied ? ':pm' : ''}${unfilterable ? ':exact' : ''}`
+    let fn = texelReadHelpers.get(key)
+    if (!fn) {
+        const {params, ret, body} = texelReadWgsl(kind, {premultiplied, unfilterable, bilinear: 'texelBlend'})
+        const args = [d.texture2d(d.f32), d.sampler(), ...(kind === 'size' ? [] : [kind === 'cell' ? d.vec2i : d.vec2f])]
+        const shell = (tgpu.fn as unknown as (args: unknown[], ret: unknown) => StringFnShell)(args, kind === 'size' ? d.vec2f : d.vec4f)
+        // The 32-bit blend takes the sampler it doesn't use, like every read of an input
+        const text = unfilterable ? body.replaceAll('texelBlend(t, ', 'texelBlend(t, samp, ') : body
+        fn = shell(`(${params}) -> ${ret} {\n${text}\n}`).$uses(unfilterable && kind === 'smooth' ? {texelBlend: inputExactHelper().fn} : {})
+        texelReadHelpers.set(key, fn)
+    }
+    return {key, fn}
+}
+
 function automaticBindings(
     host: WgslHost,
     definition: WgslHostDefinition,
+    helperNames: ReadonlySet<string> = new Set(),
 ): {automatic: Binding[]; callables: ResourceCallable[]; bareOnly: Set<string>} {
     const out: Binding[] = []
     const callables: ResourceCallable[] = []
@@ -957,17 +1041,25 @@ function automaticBindings(
         })
     }
     for (const read of definition.inputs?.reads ?? []) {
-        const id = readName(read.call)
         out.push({
-            name: `_inTex_${id}`,
+            name: `_inTex_${readName(read.call)}`,
             type: 'texture_2d<f32>',
             value: (p) => inputTexture(p, read.key).accessor(),
         })
+    }
+    for (const {call: name, by, read} of inputCalls(definition.inputs?.reads ?? [])) {
+        const id = readName(name)
         callables.push({
             name: id,
             alias: `_inRead_${id}`,
-            leading: [`_inTex_${id}`, '_inSamp'],
-            helper: (p) => (read.by === 'index' ? inputIndexHelper() : read.by === 'texel' ? inputTexelHelper() : read.unfilterable ? inputExactHelper() : inputSampleHelper(premultipliedKeys(p).has(read.key))),
+            leading: [`_inTex_${readName(read.call)}`, '_inSamp'],
+            helper: (p) => {
+                if (by === 'index') return inputIndexHelper()
+                if (by === 'texel') return inputTexelHelper()
+                const premultiplied = premultipliedKeys(p).has(read.key)
+                if (by !== 'uv') return inputTexelReadHelper(by, premultiplied, !!read.unfilterable)
+                return read.unfilterable ? inputExactHelper() : inputSampleHelper(premultiplied)
+            },
         })
     }
     if (definition.inputs?.reads.length) out.push({name: '_inSamp', type: 'sampler', value: () => expr('samp.$.linearClamp')})
@@ -1008,6 +1100,10 @@ function automaticBindings(
         out.push({name: 'shapeDepth', type: 'f32', value: (_p, frame) => surf0(frame).member('w')})
         out.push({name: 'shapeField', type: 'vec4f', value: (_p, frame) => surf0(frame)})
         out.push({name: 'shapeUV', type: 'vec2f', value: (_p, frame) => frame!.sdfUV!})
+        // Later built-ins give way to anything of the author's already called that
+        const free = (name: string) => !Object.hasOwn(definition.props, name) && !helperNames.has(name)
+        if (free('shapeDepthSlope')) out.push({name: 'shapeDepthSlope', type: 'vec2f', value: (p, frame) => shapeDepthSlopeAt(p, frame)})
+        if (free('shapeIs3D')) out.push({name: 'shapeIs3D', type: 'f32', value: (_p, frame) => floatE(frame?.volumetric ? 1 : 0)})
         // The layer inside, when the material shades it (premultiplied in the texture; `child` straight).
         out.push({name: 'childTexture', type: 'texture_2d<f32>', value: (_p, frame) => frame!.childTexture!.accessor()})
         out.push({name: 'childSampler', type: 'sampler', value: () => expr('samp.$.linearClamp')})
@@ -1169,7 +1265,7 @@ export function lowerWgslFunction(
         const ret = shape.ret === 'f32' ? d.f32 : d.vec2f
         const made = (tgpu.fn as unknown as (a: unknown[], r: unknown) => StringFnShell)(params.map((p) => schemaFor(p.type)), ret)(
             `(${params.map((p) => `${paramName(p.name)}: ${p.type}`).join(', ')}) -> ${shape.ret} {\n${text}\n}`)
-        const uses = {...libExternals, ...helperFns}
+        const uses = usedIn(text, {...libExternals, ...helperFns})
         return Object.keys(uses).length ? made.$uses(uses) : made
     }
     const hint = paramName(lowerFirst(definition.name) + (shape.ret === 'f32' ? 'Distance' : 'Map'))

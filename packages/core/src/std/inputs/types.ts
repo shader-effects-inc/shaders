@@ -36,7 +36,8 @@ export type InputSource = ChildSource | PropRef | InputNode
 /**
  * How a body reads an output: `uv` samples it smoothly at a position (`soft(uv)`), `texel` reads
  * the one texel under a position exactly, unblended (values that must not mix across a boundary,
- * like a nearest point or an index), `index` reads slot i of a list (`clicks(i)`).
+ * like a nearest point or an index), `index` reads slot i of a list (`clicks(i)`). A `uv` output
+ * also reads as `name.cell(c)`, `name.size` and `name.smooth(uv)` (texelReads.ts).
  */
 export type InputReadKind = 'uv' | 'texel' | 'index'
 
@@ -57,6 +58,8 @@ export interface InputTexture {
      * only on it can skip its work while it holds still (see reuse.ts). Absent when unknown.
      */
     readonly version?: () => number
+    /** True while the content is still being worked out over several frames (a grid with `runWhen`). */
+    readonly busy?: () => boolean
 }
 
 /** One built input: its named outputs (`''` is the default) and its per-frame GPU work. */
@@ -86,6 +89,8 @@ export interface InputBuildContext {
     readonly lib: readonly WgslLibFn[]
     /** The component's `helpers` WGSL, or null. */
     readonly helpers: string | null
+    /** Every name the component's inputs and helpers use (which list props their modules bind). */
+    readonly codeNames?: ReadonlySet<string>
     /** Every other input by name, for raw modules that read one (`field.slope(cell)`). */
     readonly siblings: () => ReadonlyMap<string, InputInstance>
     /** Resolve a source to a texture: the child, a media prop, or another input's output. */

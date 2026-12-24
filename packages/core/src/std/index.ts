@@ -159,6 +159,10 @@ export type {
     GraphPropSpec,
 } from './document/index'
 
+// Warnings for whoever is writing a component (an option that doesn't exist, …), for a host that
+// evaluates one and wants to show them. Never raised for a component that is broken: those are errors.
+export {onAuthorWarning, collectAuthorWarnings} from './authorWarnings'
+
 // The runtime registry for user-defined components (what `<CustomShader>` registers into).
 export {registerShader, unregisterShader, getRegisteredShader, getRegisteredShaders, onShaderRegistered} from '../customShaders'
 

@@ -13,7 +13,7 @@ import type {ComputeStep} from '../../gpu/compute'
 import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
 import {isWgslLibFn, type WgslLibFn} from '../wgslLibrary'
-import {identifiersIn} from '../wgslSource'
+import {identifiersIn, readsIn} from '../wgslSource'
 import {imageTexture, layerTexture} from '../wgslResources'
 import {frameTracker} from './frame'
 import {reuseScope, textureVersion} from '../../gpu/passManager'
@@ -74,14 +74,28 @@ export function outputKey(input: string, output = ''): string {
  */
 const CODE_FIELDS = new Set(['body', 'step', 'draw', 'spawn', 'forces', 'inject', 'init', 'holes'])
 
-/** Fields naming another input outright (a kernel's `over: 'stars'` buffer), read as a reference to it. */
-const NAME_FIELDS = new Set(['over'])
+/** Fields naming another input outright (a kernel's `over: 'stars'` buffer, a grid's `runWhen`), read as a reference to it. */
+const NAME_FIELDS = new Set(['over', 'runWhen'])
+
+/** The names the engine hands each kind of body as parameters: there they are the body's, not an input's. */
+const BODY_PARAMS: Readonly<Record<string, readonly string[]>> = {
+    pass: ['uv', 'targetSize', 'child'],
+    kernel: ['index', 'cell'],
+    'simulate.grid': ['cell', 'cellUV', 'gridSize'],
+    'simulate.fluid': ['cell', 'cellUV', 'velocity', 'dye'],
+    'simulate.particles': ['p', 'index', 'rand', 'targetSize'],
+}
 
 /** A lone word is an option (`spawn: 'ring'`), never a WGSL body. */
 const BARE_WORD = /^\s*[A-Za-z_]\w*\s*$/
 
 /** All the WGSL text an input node holds (its bodies and kernels), as real multi-line text. */
 export function codeIn(node: InputNode): string {
+    return codePartsIn(node).join('\n')
+}
+
+/** Each piece of WGSL an input node holds on its own: names are scoped to a piece (see `readsIn`). */
+export function codePartsIn(node: InputNode): string[] {
     const parts: string[] = []
     const visit = (value: unknown, key: string, depth: number) => {
         if (depth > 6) return
@@ -99,7 +113,7 @@ export function codeIn(node: InputNode): string {
         }
     }
     for (const [k, v] of Object.entries(node)) visit(v, k, 0)
-    return parts.join('\n')
+    return parts
 }
 
 function nestedNodes(node: InputNode): InputNode[] {
@@ -148,7 +162,8 @@ export function planInputs(inputs: Readonly<Record<string, unknown>> | undefined
         stack.add(node)
         for (const dep of nestedNodes(node)) place(dep, stack)
         // Inputs its WGSL calls by name (`soft(p)` inside a pass) are built first too.
-        const ids = identifiersIn(codeIn(node))
+        const ids = new Set<string>()
+        for (const part of codePartsIn(node)) for (const id of readsIn(part, BODY_PARAMS[node.kind])) ids.add(id)
         for (const [name, dep] of byName) if (dep !== node && ids.has(name)) place(dep, stack)
         stack.delete(node)
         // A nested input's generated name skips every listed one (`inputs` may list an `_in0`).
@@ -204,7 +219,7 @@ export function buildOrder(inputs: readonly PlannedInput[], helpers: string | nu
             const q = byNode.get(dep)
             if (q) visit(q, stack)
         }
-        const {ids} = helperReach(helpers, codeIn(p.node))
+        const {ids} = helperReach(helpers, codePartsIn(p.node), BODY_PARAMS[p.node.kind])
         for (const q of listed) if (q !== p && ids.has(q.name)) visit(q, stack)
         stack.delete(p)
         done.add(p)
@@ -263,6 +278,7 @@ export function inputsCompute(
         } catch (e) {
             authorError(`[shaders] ${component.name}: ${e instanceof Error ? e.message : String(e)}`)
         }
+        const codeNames = new Set([component.helpers ?? '', ...plan.inputs.map((p) => codeIn(p.node))].flatMap((code) => [...identifiersIn(code)]))
         const instances = new Map<string, InputInstance>()
         const lates: LateTexture[] = []
         const reported = new Set<string>()
@@ -312,6 +328,7 @@ export function inputsCompute(
                 frame,
                 lib: plan.lib,
                 helpers: component.helpers,
+                codeNames,
                 siblings: () => instances,
                 source: sourceOf,
                 canvas: () => ({width: params.dimensions.width, height: params.dimensions.height}),

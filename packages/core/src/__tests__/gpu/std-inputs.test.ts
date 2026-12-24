@@ -5,6 +5,8 @@ import {defineShader, wgsl, p, simulate} from '@coreroot/std'
 import {child, blur, bloom, previousFrame, pass, downsample, directionalBlur, text} from '@coreroot/std/inputs'
 import {buildOrder, inputsCompute, planInputs} from '@coreroot/std/inputs/graph'
 import {buffer, events, kernel, struct} from '@coreroot/std/inputs'
+import {rasterize} from '@coreroot/std/inputs/rasterize'
+import {collectAuthorWarnings} from '@coreroot/std/authorWarnings'
 import {canvasTextureSize, floatLiteral} from '@coreroot/std/inputs/common'
 import {structDecls, type BufferHandle} from '@coreroot/std/inputs/compute'
 import {helperReach, rewriteForModule, unboundPropsOf, type ModuleTextureRead} from '@coreroot/std/inputs/module'
@@ -406,7 +408,7 @@ describe('props an input body cannot read', () => {
     })
 
     it('names the prop and where it can be read instead of an unresolved value', () => {
-        expect(() => rewrite('fn _d() -> vec4f { return palette(0.5); }')).toThrow(/'palette' is a gradient prop.*number, colour and position props.*paint, effect or surface body/)
+        expect(() => rewrite('fn _d() -> vec4f { return palette(0.5); }')).toThrow(/'palette' is a gradient prop.*number, colour, position and list props.*paint, effect or surface body/)
         expect(() => rewrite('let c = textureSampleLevel(logoTexture, logoSampler, uv, 0.0);')).toThrow(/'logoTexture' belongs to 'logo', an image prop/)
         expect(() => rewrite('let n = i32(dotsCount);')).toThrow(/a list prop/)
     })
@@ -430,5 +432,20 @@ describe('props an input body cannot read', () => {
         const own = unboundPropsOf(props, 'fn palette(t: f32) -> vec4f { return vec4f(t); }')
         expect(own.find((u) => u.name === 'palette')?.names).not.toContain('palette')
         expect(() => rewriteForModule('let c = palette(0.5);', {propSlots: [], unboundProps: own}, [])).not.toThrow()
+    })
+})
+
+describe('simulate.particles limits', () => {
+    const warned = (make: () => unknown) => collectAuthorWarnings(make).warnings
+
+    it('says so when more particles are asked for than one field holds', () => {
+        expect(warned(() => simulate.particles({count: 2_000_000}))[0]).toMatch(/count 2000000 .*runs 1048576/)
+        expect(warned(() => simulate.particles({count: p('n'), max: 3_000_000}))[0]).toMatch(/max 3000000/)
+        expect(warned(() => simulate.particles({count: 1 << 20}))).toEqual([])
+    })
+
+    it('names an option it does not have', () => {
+        expect(warned(() => simulate.particles({count: 10, sizes: 3} as never))[0]).toMatch(/unknown option 'sizes'/)
+        expect(warned(() => rasterize({kind: 'x'} as never, {samples: 8 as never}))[0]).toMatch(/samples is 1 or 4/)
     })
 })

@@ -20,14 +20,16 @@ import {rawTimestampWrites} from '../../gpu/gpuTimer'
 import {writeBufferDirect} from '../../gpu/queueWrites'
 import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
+import {listCountName, listFieldLane, listFieldName, listPropTransform, listSpecOf, type ResolvedListItem} from '../../utilities/listProps'
 import {transformPosition} from '../../utilities/transformations'
 import {wgslTypeForProp} from '../wgsl'
 import {isResourceProp, resourcePlan, type HostCoords} from '../wgslResources'
 import {libSource, type WgslLibFn} from '../wgslLibrary'
-import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, replaceFreeIdentifiersInCode} from '../wgslSource'
+import {appendCallArgs, blankComments, identifiersIn, parseWgslDecls, readsIn, replaceFreeIdentifiersInCode, replaceMemberValue} from '../wgslSource'
 
 export {appendCallArgs}
 import type {FrameTracker} from './frame'
+import {texelReadWgsl, type TexelRead} from './texelReads'
 import type {InputReadKind, InputTexture} from './types'
 
 // ── Shared per-component context ────────────────────────────────────────────────────────
@@ -43,17 +45,25 @@ const FRAME_STRUCT = `struct _Frame {
 // 14 floats (56 bytes, a multiple of the struct's 8-byte alignment), rounded up to a 16-byte multiple.
 const FRAME_BYTES = 64
 
+/** An empty list slot. */
+const NO_LANE = [0, 0, 0, 0] as const
+
 interface PropSlot {
+    /** What a body calls it: the prop's name, or a list's lane or count (`dots_position`, `dotsCount`). */
     name: string
-    type: 'f32' | 'vec2f' | 'vec3f' | 'vec4f'
+    type: 'f32' | 'vec2f' | 'vec3f' | 'vec4f' | `array<vec4f, ${number}>`
     offset: number
     position: boolean
+    /** Part of a list prop: which prop, and the item field a lane array holds (null for the count). */
+    list?: {prop: string; field: string | null; maxItems: number}
 }
 
 /**
- * A prop a module can't read: an image, video, layer, gradient or list. Those are bound only for
- * the paint, effect and surface bodies (wgslResources.ts); `names` are every identifier a body
- * would use for it there (`logo`, `logoTexture`, `ramp`, `dots_position`, `dotsCount`…).
+ * A prop a module can't read: an image, video, layer or gradient. Those are bound only for the
+ * paint, effect and surface bodies (wgslResources.ts); `names` are every identifier a body would
+ * use for it there (`logo`, `logoTexture`, `ramp`…). A list is here for its bare name, which
+ * holds nothing (its lanes are `dots_position`, its count `dotsCount`), or whole when it doesn't
+ * fit the props uniform.
  */
 export interface UnboundProp {
     name: string
@@ -85,7 +95,35 @@ function alignUp(n: number, a: number): number {
     return Math.ceil(n / a) * a
 }
 
-function layoutProps(props: Readonly<Record<string, PropConfig<unknown>>>): {slots: PropSlot[]; bytes: number} {
+/**
+ * The list props to lay out, in order, while their lanes fit `maxBytes`. Only those `reads` names
+ * a part of (every one, without it): lanes cost up to a kilobyte each in every module's uniform,
+ * and a list only the paint body reads is bound there on its own.
+ */
+function boundLists(props: Readonly<Record<string, PropConfig<unknown>>>, used: number, maxBytes: number, reads?: ReadonlySet<string>): Omit<PropSlot, 'offset'>[] {
+    const out: Omit<PropSlot, 'offset'>[] = []
+    let bytes = used
+    for (const [prop, config] of Object.entries(props)) {
+        if (config.transform !== (listPropTransform as unknown)) continue
+        const spec = listSpecOf(config)
+        if (!spec || !(spec.maxItems > 0)) continue
+        const fields = Object.keys(spec.item)
+        const names = [listCountName(prop), ...fields.map((f) => listFieldName(prop, f))]
+        if (reads && !names.some((n) => reads.has(n))) continue
+        const size = 16 + fields.length * spec.maxItems * 16
+        if (bytes + size > maxBytes) continue
+        bytes += size
+        // A prop spelled like a lane is that prop, as in the paint body
+        const add = (slot: Omit<PropSlot, 'offset'>) => {
+            if (!Object.hasOwn(props, slot.name)) out.push(slot)
+        }
+        for (const field of fields) add({name: listFieldName(prop, field), type: `array<vec4f, ${spec.maxItems}>`, position: false, list: {prop, field, maxItems: spec.maxItems}})
+        add({name: listCountName(prop), type: 'f32', position: false, list: {prop, field: null, maxItems: spec.maxItems}})
+    }
+    return out
+}
+
+function layoutProps(props: Readonly<Record<string, PropConfig<unknown>>>, maxBytes: number, reads?: ReadonlySet<string>): {slots: PropSlot[]; bytes: number} {
     const typed: Omit<PropSlot, 'offset'>[] = []
     for (const [name, config] of Object.entries(props)) {
         const type = wgslTypeForProp(config)
@@ -94,11 +132,19 @@ function layoutProps(props: Readonly<Record<string, PropConfig<unknown>>>): {slo
     }
     // Widest first keeps the packing tight: vec4/vec3 at 16, vec2 at 8, f32 at 4.
     const order = {vec4f: 0, vec3f: 1, vec2f: 2, f32: 3}
-    typed.sort((a, b) => order[a.type] - order[b.type])
+    typed.sort((a, b) => order[a.type as keyof typeof order] - order[b.type as keyof typeof order])
+    // Lists after the plain props, whose layout they leave as it was
+    typed.push(...boundLists(props, typed.length * 16, maxBytes, reads))
     const slots: PropSlot[] = []
     let offset = 0
     for (const t of typed) {
         const align = t.type === 'f32' ? 4 : t.type === 'vec2f' ? 8 : 16
+        if (t.list && t.list.field !== null) {
+            offset = alignUp(offset, 16)
+            slots.push({...t, offset})
+            offset += t.list.maxItems * 16
+            continue
+        }
         offset = alignUp(offset, align)
         slots.push({...t, offset})
         offset += t.type === 'f32' ? 4 : t.type === 'vec2f' ? 8 : t.type === 'vec3f' ? 12 : 16
@@ -120,9 +166,10 @@ function resourceKind(config: PropConfig<unknown>): string {
 
 /**
  * The resource props of a component and the names a slot body reads each by. A name the
- * component's helpers declare (a fn, struct or const of that name) belongs to the helpers.
+ * component's helpers declare (a fn, struct or const of that name) belongs to the helpers, and
+ * one in `bound` (a list's lanes in the props uniform) is read there.
  */
-export function unboundPropsOf(props: Readonly<Record<string, PropConfig<unknown>>>, helpers: string | null = null): UnboundProp[] {
+export function unboundPropsOf(props: Readonly<Record<string, PropConfig<unknown>>>, helpers: string | null = null, bound: ReadonlySet<string> = new Set()): UnboundProp[] {
     const decls = helpers ? parseWgslDecls(helpers) : null
     const own = new Set([...(decls?.fns ?? []), ...(decls?.structs ?? []), ...(decls?.consts ?? [])].map((x) => x.name))
     const out: UnboundProp[] = []
@@ -130,7 +177,7 @@ export function unboundPropsOf(props: Readonly<Record<string, PropConfig<unknown
         if (!isResourceProp(config)) continue
         const plan = resourcePlan(name, config, props as Record<string, PropConfig<unknown>>, NO_COORDS)
         const names = new Set([name, ...(plan?.bindings.map((b) => b.name) ?? []), ...(plan?.callables.map((c) => c.name) ?? [])])
-        const unowned = [...names].filter((n) => !own.has(n))
+        const unowned = [...names].filter((n) => !own.has(n) && !bound.has(n))
         if (unowned.length) out.push({name, kind: resourceKind(config), names: unowned})
     }
     return out
@@ -151,7 +198,9 @@ export function assertPropsBound(code: string, unbound: readonly UnboundProp[]):
             const declared = new RegExp(`(?:\\b(?:let|var(?:\\s*<[^>]*>)?|const|override|fn|struct|alias)\\s+${id}\\b)|(?:(?<![\\w.])${id}\\s*:(?!:))`).test(text)
             if (declared) continue
             const what = id === prop.name ? `'${id}' is ${prop.kind} prop` : `'${id}' belongs to '${prop.name}', ${prop.kind} prop`
-            throw new Error(`${what}, and input bodies (pass, kernel, simulate.*) only get number, colour and position props. Read it in the paint, effect or surface body instead`)
+            if (prop.kind === 'a list' && id === prop.name) throw new Error(`${what}: read its items by field, '${prop.name}_<field>[i]', and their number, '${listCountName(prop.name)}'`)
+            if (prop.kind === 'a list') throw new Error(`${what} too large for the uniform an input body reads its props from: lower its maxItems, or read it in the paint, effect or surface body`)
+            throw new Error(`${what}, and input bodies (pass, kernel, simulate.*) only get number, colour, position and list props. Read it in the paint, effect or surface body instead`)
         }
     }
 }
@@ -165,12 +214,14 @@ export function moduleContext(init: {
     props: Readonly<Record<string, PropConfig<unknown>>>
     lib: readonly WgslLibFn[]
     helpers: string | null
+    /** Every name the component's inputs and helpers use, so only the lists they read are laid out. */
+    reads?: ReadonlySet<string>
     onCleanup: (cb: () => void) => void
 }): ModuleContext {
     const existing = contexts.get(init.params)
     if (existing) return existing
     const {device, params, frame} = init
-    const {slots, bytes} = layoutProps(init.props)
+    const {slots, bytes} = layoutProps(init.props, device.limits?.maxUniformBufferBindingSize ?? 65536, init.reads)
     const frameBuffer = device.createBuffer({size: FRAME_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: `${init.componentName}:frame`})
     const propsBuffer = device.createBuffer({size: bytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: `${init.componentName}:props`})
     const sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge'})
@@ -182,6 +233,23 @@ export function moduleContext(init: {
     const propData = new Float32Array(bytes / 4)
     let writtenFrame = -1
     let propsWritten = false
+    /** The resolved items each list was last packed from: a new array whenever one changed. */
+    const packed = new Map<PropSlot, unknown>()
+    const setList = (slot: PropSlot, list: NonNullable<PropSlot['list']>): boolean => {
+        const raw = params.getCpuValue(list.prop)
+        if (packed.has(slot) && packed.get(slot) === raw) return false
+        packed.set(slot, raw)
+        const items = (Array.isArray(raw) ? raw : []) as ResolvedListItem[]
+        const at = slot.offset / 4
+        if (list.field === null) return setProp(at, items.length)
+        let moved = false
+        for (let i = 0; i < list.maxItems; i++) {
+            const value = items[i]?.[list.field]
+            const lane = value === undefined ? NO_LANE : listFieldLane(value)
+            for (let k = 0; k < 4; k++) if (setProp(at + i * 4 + k, lane[k]!)) moved = true
+        }
+        return moved
+    }
     /** Store one prop component; true when the stored f32 changed. */
     const setProp = (at: number, value: number): boolean => {
         const before = propData[at]
@@ -197,7 +265,7 @@ export function moduleContext(init: {
         lib: init.lib,
         helpers: init.helpers,
         propSlots: slots,
-        unboundProps: unboundPropsOf(init.props, init.helpers),
+        unboundProps: unboundPropsOf(init.props, init.helpers, new Set(slots.filter((s) => s.list).map((s) => s.name))),
         frameBuffer, propsBuffer, sampler,
         writeUniforms() {
             const v = frame.values
@@ -224,6 +292,10 @@ export function moduleContext(init: {
             writeBufferDirect(device, frameBuffer, 0, f, 0, f.length, false)
             let changed = !propsWritten
             for (const slot of slots) {
+                if (slot.list) {
+                    if (setList(slot, slot.list)) changed = true
+                    continue
+                }
                 const raw = params.getCpuValue(slot.name)
                 const at = slot.offset / 4
                 if (typeof raw === 'number') {
@@ -256,8 +328,12 @@ export interface ModuleTextureRead {
     /** The name the code calls: `soft`, or `field.slope` for a named output. */
     readonly call: string
     readonly texture: InputTexture
-    /** `index` reads slot i of row 0 (`clicks(i)`), `texel` the texel under p exactly; default `uv`. */
-    readonly by?: InputReadKind
+    /**
+     * `index` reads slot i of row 0 (`clicks(i)`), `texel` the texel under p exactly; default `uv`.
+     * `cell`, `size` and `smooth` are the reads beside it (`field.cell(c)`, `field.size`): the call
+     * then carries the accessor (`field.cell`), and shares the plain read's binding.
+     */
+    readonly by?: InputReadKind | TexelRead
 }
 
 function sanitize(name: string): string {
@@ -284,14 +360,20 @@ function readIds(reads: readonly ModuleTextureRead[]): Map<ModuleTextureRead, st
 }
 
 /**
- * The component helpers `code` reaches, directly or through other helpers, and every identifier
- * that code and those helpers use. What a module links and what it reads must come from the same
- * reach: a helper that calls an input (`latest()` reading `clicks(0)`) needs that input bound.
+ * The component helpers `code` reaches, directly or through other helpers, and every name that
+ * code and those helpers read from outside themselves (`readsIn`: never a local, a parameter or a
+ * comment). What a module links and what it reads must come from the same reach: a helper that
+ * calls an input (`latest()` reading `clicks(0)`) needs that input bound. Give several bodies as
+ * a list, not joined: a `let mark` in one must not hide the `mark(uv)` another reads.
  */
-export function helperReach(helpers: string | null, code: string): {fns: Set<string>; ids: Set<string>; text: string} {
-    const ids = identifiersIn(code)
+export function helperReach(helpers: string | null, code: string | readonly string[], bound: Iterable<string> = []): {fns: Set<string>; ids: Set<string>; text: string} {
+    const pieces = typeof code === 'string' ? [code] : code
+    const own = [...bound]
+    const ids = new Set<string>()
+    for (const piece of pieces) for (const id of readsIn(piece, own)) ids.add(id)
     const fns = new Set<string>()
-    if (!helpers) return {fns, ids, text: code}
+    const codeText = pieces.join('\n')
+    if (!helpers) return {fns, ids, text: codeText}
     const decls = parseWgslDecls(helpers)
     // Every helper struct and const is pasted into every module, so the types and names they use
     // (a library struct as a field type) are reached whatever the code calls.
@@ -302,13 +384,14 @@ export function helperReach(helpers: string | null, code: string): {fns: Set<str
         const fn = byName.get(name)
         if (!fn || fns.has(name)) return
         fns.add(name)
-        for (const id of identifiersIn(fn.body)) {
+        for (const id of readsIn(fn.body, fn.params.map((p) => p.name))) {
             ids.add(id)
             visit(id)
         }
+        for (const t of [...fn.params.map((p) => p.type), fn.ret ?? '']) for (const id of identifiersIn(t)) ids.add(id)
     }
     for (const id of [...ids]) visit(id)
-    const text = [code, ...decls.fns.filter((f) => fns.has(f.name)).map((f) => f.text)].join('\n')
+    const text = [codeText, ...decls.fns.filter((f) => fns.has(f.name)).map((f) => f.text)].join('\n')
     return {fns, ids, text}
 }
 
@@ -332,7 +415,13 @@ export function rewriteForModule(
     // Named outputs before plain names: `field.slope(` must not become `field(`.
     const sorted = [...reads].sort((a, b) => b.call.length - a.call.length)
     for (const r of sorted) {
-        const re = new RegExp(`(?<![\\w.])${r.call.replace('.', '\\s*\\.\\s*')}\\s*\\(`, 'g')
+        if (r.by === 'size') {
+            // A value, not a call: only where the name is the input's (a local struct has fields too)
+            const [name, ...path] = r.call.split('.')
+            text = replaceMemberValue(text, name!, path.join('.'), `_read_${ids.get(r)}()`)
+            continue
+        }
+        const re = new RegExp(`(?<![\\w.])${r.call.split('.').join('\\s*\\.\\s*')}\\s*\\(`, 'g')
         text = text.replace(re, `_read_${ids.get(r)}(`)
     }
     // After the input calls are rewritten: a sibling input named like a resource prop (`logo(uv)`)
@@ -378,29 +467,47 @@ export const BILINEAR_WGSL = `fn _bilinear(t: texture_2d<f32>, p: vec2f) -> vec4
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }`
 
+/** The first read of each texture: `field(p)`, `field.cell(c)` and `field.size` share one binding. */
+function boundReads(reads: readonly ModuleTextureRead[]): ModuleTextureRead[] {
+    const seen = new Set<InputTexture>()
+    return reads.filter((r) => !seen.has(r.texture) && !!seen.add(r.texture))
+}
+
 /** WGSL for the helpers that sample each input texture a module reads. */
 function readHelpers(reads: readonly ModuleTextureRead[], firstBinding: number): {decls: string; bindings: number} {
     let b = firstBinding
     const parts: string[] = []
     const ids = readIds(reads)
+    const vars = new Map<InputTexture, string>()
+    for (const r of boundReads(reads)) {
+        vars.set(r.texture, `_t_${ids.get(r)}`)
+        parts.push(`@group(0) @binding(${b++}) var _t_${ids.get(r)}: texture_2d<f32>;`)
+    }
     for (const r of reads) {
         const id = ids.get(r)!
-        parts.push(`@group(0) @binding(${b++}) var _t_${id}: texture_2d<f32>;`)
+        const tex = vars.get(r.texture)!
+        if (r.by === 'cell' || r.by === 'size' || r.by === 'smooth') {
+            const read = texelReadWgsl(r.by, {premultiplied: r.texture.premultiplied, unfilterable: isUnfilterable(r.texture), bilinear: '_bilinear'})
+            const [arg, argType] = r.by === 'cell' ? ['at', 'vec2i'] : ['p', 'vec2f']
+            const body = read.body.replace(/\bt\b/g, tex).replace(/\bsamp\b/g, '_samp')
+            parts.push(`fn _read_${id}(${r.by === 'size' ? '' : `${arg}: ${argType}`}) -> ${read.ret} {\n${body}\n}`)
+            continue
+        }
         // 32-bit textures can't use a filtering sampler on every GPU: blend four exact texels.
-        const sample = isUnfilterable(r.texture) ? `_bilinear(_t_${id}, p)` : `textureSampleLevel(_t_${id}, _samp, p, 0.0)`
+        const sample = isUnfilterable(r.texture) ? `_bilinear(${tex}, p)` : `textureSampleLevel(${tex}, _samp, p, 0.0)`
         if (r.by === 'index') {
-            parts.push(`fn _read_${id}(i: i32) -> vec4f { return textureLoad(_t_${id}, vec2i(clamp(i, 0, i32(textureDimensions(_t_${id}).x) - 1), 0), 0); }`)
+            parts.push(`fn _read_${id}(i: i32) -> vec4f { return textureLoad(${tex}, vec2i(clamp(i, 0, i32(textureDimensions(${tex}).x) - 1), 0), 0); }`)
             continue
         }
         if (r.by === 'texel') {
-            parts.push(`fn _read_${id}(p: vec2f) -> vec4f { let s = vec2i(textureDimensions(_t_${id})); return textureLoad(_t_${id}, clamp(vec2i(floor(p * vec2f(s))), vec2i(0), s - vec2i(1)), 0); }`)
+            parts.push(`fn _read_${id}(p: vec2f) -> vec4f { let s = vec2i(textureDimensions(${tex})); return textureLoad(${tex}, clamp(vec2i(floor(p * vec2f(s))), vec2i(0), s - vec2i(1)), 0); }`)
             continue
         }
         parts.push(r.texture.premultiplied
             ? `fn _read_${id}(p: vec2f) -> vec4f { let c = ${sample}; return select(vec4f(c.rgb / c.a, c.a), vec4f(0.0), c.a <= 0.0001); }`
             : `fn _read_${id}(p: vec2f) -> vec4f { return ${sample}; }`)
     }
-    if (reads.some((r) => (r.by ?? 'uv') === 'uv' && isUnfilterable(r.texture))) parts.unshift(BILINEAR_WGSL)
+    if (reads.some((r) => ((r.by ?? 'uv') === 'uv' || r.by === 'smooth') && isUnfilterable(r.texture))) parts.unshift(BILINEAR_WGSL)
     return {decls: parts.join('\n'), bindings: b}
 }
 
@@ -462,7 +569,7 @@ function rawTexture(params: GpuFragmentParams, tex: unknown): GPUTexture | null 
 }
 
 /** The helpers and library source a module's code reaches (transitively), rewritten for compute. */
-function sharedCode(ctx: ModuleContext, code: string, reads: readonly ModuleTextureRead[], names?: ReadonlyMap<string, string>): {lib: string; helpers: string} {
+function sharedCode(ctx: ModuleContext, code: readonly string[], reads: readonly ModuleTextureRead[], names?: ReadonlyMap<string, string>): {lib: string; helpers: string} {
     const {fns: keep, ids: reached} = helperReach(ctx.helpers, code)
     let helperText = ''
     if (ctx.helpers) {
@@ -489,7 +596,7 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     const includeShared = spec.includeShared ?? true
     // Only the helpers and library functions this module's code reaches are pasted in: a fragment-only
     // function (one using `fwidth`, like the anti-aliasing family) would not compile in compute.
-    const shared = includeShared ? sharedCode(ctx, [spec.decls ?? '', spec.entry, ...spec.segments.map((x) => x.text)].join('\n'), spec.textureReads ?? [], spec.helperNames) : {lib: '', helpers: ''}
+    const shared = includeShared ? sharedCode(ctx, [spec.decls ?? '', spec.entry, ...spec.segments.map((x) => x.text)], spec.textureReads ?? [], spec.helperNames) : {lib: '', helpers: ''}
     const {lib, helpers} = shared
     const props = ctx.propSlots.length
         ? `struct _Props {\n${ctx.propSlots.map((s) => `  ${s.name}: ${s.type},`).join('\n')}\n}`
@@ -514,7 +621,8 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
             bindingFor.push({binding: b, get: () => ({buffer: r.buffer()}), identity: r.buffer})
             ownUniforms.push(r.buffer)
         } else if (r.kind === 'storage') {
-            resourceDecls.push(`@group(0) @binding(${b}) var<storage, ${r.access}> ${r.name}: ${r.type};`)
+            // Read access is the default, left unsaid: a grid's own `fn read` hides the word
+            resourceDecls.push(`@group(0) @binding(${b}) var<storage${r.access === 'read' ? '' : `, ${r.access}`}> ${r.name}: ${r.type};`)
             layoutEntries.push({binding: b, visibility: GPUShaderStage.COMPUTE, buffer: {type: r.access === 'read' ? 'read-only-storage' : 'storage'}})
             bindingFor.push({binding: b, get: () => ({buffer: r.buffer()}), identity: r.buffer})
         } else if (r.kind === 'texture') {
@@ -529,7 +637,7 @@ export function createComputeModule(ctx: ModuleContext, spec: ModuleSpec): Compu
     }
     const reads = spec.textureReads ?? []
     const readDecl = readHelpers(reads, binding)
-    for (const r of reads) {
+    for (const r of boundReads(reads)) {
         const b = binding++
         layoutEntries.push({binding: b, visibility: GPUShaderStage.COMPUTE, texture: {sampleType: isUnfilterable(r.texture) ? 'unfilterable-float' : 'float'}})
         bindingFor.push({binding: b, get: () => rawTexture(ctx.params, r.texture.current())?.createView() ?? null, identity: r.texture.current})

@@ -10,7 +10,6 @@
 // omega conjugation, grid fitting, camera rows, low-discrepancy dithers, and exponential
 // decays. GPU parts live in `agentForces`/`agentRender`, dispatch in the `createAgentSystem`
 // harness.
-import {R3_ALPHA} from '../../gpu/scaffolds/agentSystem'
 import {rotateVecCpu} from '../../gpu/kit/sdf3d'
 
 // ── Exponential rates ───────────────────────────────────────────────────────────────────────
@@ -250,6 +249,11 @@ export function cameraRowsYDown(rx: number, ry: number, rz: number): {
 
 // ── Low-discrepancy dither ──────────────────────────────────────────────────────────────
 
+// Each axis steps by its own irrational part of a cell, chosen so no small number of frames comes
+// back near the start. The R3 sequence this used before steps y by 0.671, so close to 2/3 that the
+// lattice came back every third frame, and particles settled into rows a third of a cell apart.
+const SUB_CELL_STEP = [(Math.sqrt(5) - 1) / 2, Math.SQRT2 - 1, Math.sqrt(3) - 1] as const
+
 /**
  * A tiny offset for frame `frameIdx`, within one grid `cell`, that `force.pressure` reads to
  * keep its density grid from lining up with the shape. Increment the frame index each frame.
@@ -260,13 +264,10 @@ export function cameraRowsYDown(rx: number, ry: number, rz: number): {
  * ```
  * @see force
  */
-// The R3 sub-cell dither for a voxel lattice: frame `i`'s offset, scaled by one cell — evenly
-// covers the sub-cell cube over frames, so a grid can never stand in coherent moiré with a
-// boundary. (See `R3_ALPHA` on the harness.)
 export function r3SubCellOffset(frameIdx: number, cell: number): {x: number; y: number; z: number} {
     return {
-        x: ((frameIdx * R3_ALPHA[0]) % 1) * cell,
-        y: ((frameIdx * R3_ALPHA[1]) % 1) * cell,
-        z: ((frameIdx * R3_ALPHA[2]) % 1) * cell,
+        x: ((frameIdx * SUB_CELL_STEP[0]) % 1) * cell,
+        y: ((frameIdx * SUB_CELL_STEP[1]) % 1) * cell,
+        z: ((frameIdx * SUB_CELL_STEP[2]) % 1) * cell,
     }
 }
