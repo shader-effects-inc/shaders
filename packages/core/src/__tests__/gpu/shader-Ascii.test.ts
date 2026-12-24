@@ -120,6 +120,21 @@ describe('Ascii (c) the glyph atlas follows its font', () => {
     let drawnWithFont: boolean[] = []
     let sheetIn = false
     let links: {href: string; on: Record<string, () => void>}[] = []
+    /** The font each glyph was drawn with. */
+    let glyphFonts: string[] = []
+    /** As a canvas has it: a font that isn't valid CSS is ignored, and the one before it stays. */
+    const context = () => {
+        let font = '10px sans-serif'
+        return {
+            get font() { return font },
+            set font(value: string) {
+                const names = value.replace(/^[\d.]+px /, '').replace(/"[^"]*"/g, 'quoted')
+                if (!/(^|[\s,])\d/.test(names) && !names.includes('"')) font = value
+            },
+            clearRect: vi.fn(),
+            fillText: () => { glyphFonts.push(font) },
+        }
+    }
     const stylesheet = (family: string) => links.find((link) => link.href.includes(family))
 
     beforeEach(() => {
@@ -127,9 +142,11 @@ describe('Ascii (c) the glyph atlas follows its font', () => {
         drawnWithFont = []
         sheetIn = false
         links = []
+        glyphFonts = []
+        const canvasContext = context()
         vi.stubGlobal('document', {
             createElement: (tag: string) => tag === 'canvas'
-                ? {width: 0, height: 0, getContext: () => ({font: '', clearRect: vi.fn(), fillText: vi.fn()})}
+                ? {width: 0, height: 0, getContext: () => canvasContext}
                 : {href: '', on: {}, addEventListener(type: string, listener: () => void) { (this.on as Record<string, () => void>)[type] = listener }, remove: vi.fn()},
             head: {appendChild: (link: (typeof links)[number]) => { links.push(link) }},
             querySelector: () => null,
@@ -167,6 +184,18 @@ describe('Ascii (c) the glyph atlas follows its font', () => {
         await vi.advanceTimersByTimeAsync(1000)
         expect(drawnWithFont.length).toBeGreaterThan(0)
         expect(drawnWithFont).not.toContain(true)
+    })
+
+    it.each([
+        ['Press Start 2P', '"Press Start 2P", monospace'],
+        ['Space Mono', '"Space Mono", Space Mono, monospace'],
+        ['serif', '"serif", serif, monospace'],
+        ['Menlo, Consolas', '"Menlo, Consolas", Menlo, Consolas, monospace'],
+    ])('draws its glyphs in %s', async (family, expected) => {
+        mount(family)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(glyphFonts.length).toBeGreaterThan(0)
+        expect(new Set(glyphFonts.map((font) => font.replace(/^[\d.]+px /, '')))).toEqual(new Set([expected]))
     })
 
     it('asks Google for nothing when the font is not one it offers', async () => {

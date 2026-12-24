@@ -61,6 +61,10 @@ const setupGlyphAtlas = (params: GpuFragmentParams): KitTexture => {
         if (!c) return
         c.clearRect(0, 0, ATLAS_TEXTURE_SIZE, ATLAS_TEXTURE_SIZE)
         c.fillStyle = '#ffffff'
+        // Quoted alone first: unquoted, a name with a word that starts with a digit (Press Start 2P)
+        // isn't valid CSS, and a canvas ignores a font it can't read. Unquoted as well for a generic
+        // family or a list of fonts.
+        c.font = `${fontSize}px "${fontFamily}", monospace`
         c.font = `${fontSize}px "${fontFamily}", ${fontFamily}, monospace`
         if (!c.font.includes(fontFamily) && !c.font.includes('IBM') && !c.font.includes('Plex')) {
             c.font = `${fontSize}px ${fontFamily}, monospace`
