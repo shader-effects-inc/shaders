@@ -320,6 +320,8 @@ describe('pass sizes', () => {
 
     it('a size that is no size is ignored with a warning, as every size was before', () => {
         expect(collectAuthorWarnings(() => pass('return vec4f(1.0);', {size: new Array(2)} as never)).result.size).toBeUndefined()
+        const lying = Object.assign([NaN, 4], {[Symbol.iterator]: () => [4, 4].values()})
+        expect(collectAuthorWarnings(() => pass('return vec4f(1.0);', {size: lying} as never)).result.size).toBeUndefined()
         const {result, warnings} = collectAuthorWarnings(() => pass('return vec4f(1.0);', {size: 0.5} as never))
         expect(result.size).toBeUndefined()
         expect(warnings).toEqual([expect.stringMatching(/`size` is \[width, height\]/)])
@@ -394,6 +396,29 @@ describe('runWhen: a grid worked out once', () => {
         expect(all.slice(0, 2)).toEqual(only.slice(0, 2))
         expect(all[2]).toBeGreaterThan(only[2]!)
         expect(all[3]).toBe(0)
+    })
+
+    it('asks each input once a frame, however the grids above it are linked', async () => {
+        // Each grid watches the two before it: walking them all again from each one takes 2^n steps
+        const count = 22
+        const chain = Object.fromEntries(Array.from({length: count}, (_, i) => [`g${i}`, grid({runWhen: i < 2 ? ['k'] : [`g${i - 1}`, `g${i - 2}`]})]))
+        const {steps, values} = await build(chain, {values: {k: 1}, props})
+        expect(frames(steps, 2)).toEqual([true, false])
+        const some = Array.prototype.some
+        let asked = 0
+        Array.prototype.some = function (this: unknown[], ...args: Parameters<typeof some>) {
+            asked++
+            return some.apply(this, args)
+        } as typeof some
+        try {
+            steps()
+        } finally {
+            Array.prototype.some = some
+        }
+        expect(asked).toBeGreaterThanOrEqual(count)
+        expect(asked).toBeLessThan(count * 10)
+        values.k = 2
+        expect(frames(steps, 2)).toEqual([true, false])
     })
 
     it('steps a frame again when it failed', async () => {
@@ -484,5 +509,16 @@ describe('surface built-ins', () => {
         expect(out).not.toContain('_shapeFieldAtFn')
         expect(out).toMatch(/fn shapeFieldAt\(p: vec2f\) -> vec4f/)
         expect(out).toMatch(/\.shapeIs3D/)
+    })
+
+    it("give way to an author's struct of the same name", () => {
+        const Own = defineShader({
+            name: 'OwnStruct', props: {},
+            helpers: wgsl`struct shapeFieldAt { at: vec2f }`,
+            surface: wgsl`let f = shapeFieldAt(shapeUV); return vec4f(f.at, 0.0, 1.0);`,
+        })
+        const out = resolve(Own, {shape: JSON.stringify({type: 'starSDF', sides: 5})})
+        expect(out).not.toContain('_shapeFieldAtFn')
+        expect(out).toMatch(/let f = shapeFieldAt\(/)
     })
 })

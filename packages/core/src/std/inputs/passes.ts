@@ -150,7 +150,7 @@ export function pass(body: WgslBody | string, opts: {scale?: number | readonly [
 /** A pass's fixed size: two whole numbers of pixels. Anything else is ignored with a warning, as
  *  every `size` was before the option existed (a saved component may carry one). */
 function passSize(size: readonly [number, number]): readonly [number, number] | undefined {
-    if (!Array.isArray(size) || size.length !== 2 || !Array.from(size).every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    if (!Array.isArray(size) || size.length !== 2 || ![size[0], size[1]].every((n) => typeof n === 'number' && Number.isFinite(n))) {
         authorWarning('pass: `size` is [width, height] in pixels, ignored; to follow the canvas use `scale` (0.05 to 1)')
         return undefined
     }

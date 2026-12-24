@@ -111,6 +111,25 @@ describe('React late start', () => {
         expect(renderer.initialize).toHaveBeenCalledTimes(1)
         expect((renderer.initialize.mock.calls as unknown[][])[0]![0]).toMatchObject({maxPixelRatio: undefined})
     })
+
+    it('ignores a maxPixelRatio whose render has not been committed', async () => {
+        let seen: (entries: {isIntersecting: boolean}[]) => void = () => {}
+        vi.stubGlobal('IntersectionObserver', class { constructor(cb: typeof seen) { seen = cb } observe() {} disconnect() {} })
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({width: 0, height: 0} as DOMRect)
+        const never = new Promise(() => {})
+        let suspended = false
+        const Child = ({wait}: {wait: boolean}) => {
+            if (wait) { suspended = true; throw never }
+            return null
+        }
+        const shader = (maxPixelRatio: number, wait: boolean) => h(React.Suspense, {fallback: null}, h(Shader, {disableTelemetry: true, maxPixelRatio}, h(Child, {wait})))
+        await act(async () => root.render(shader(1, false)))
+        await act(async () => React.startTransition(() => root.render(shader(2, true))))
+        expect(suspended).toBe(true)
+        rect.mockReturnValue({width: 320, height: 200} as DOMRect)
+        await act(async () => seen([{isIntersecting: true}]))
+        expect((renderer.initialize.mock.calls as unknown[][])[0]![0]).toMatchObject({maxPixelRatio: 1})
+    })
 })
 
 describe('React device-loss recovery', () => {

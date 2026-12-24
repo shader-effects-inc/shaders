@@ -72,9 +72,9 @@ export const Shader: React.FC<ShaderProps> = ({
     onReadyRef.current = onReady;
     const onUnavailableRef = useRef(onUnavailable);
     onUnavailableRef.current = onUnavailable;
-    // Read when the renderer starts, which can be long after the render that asked for it
+    // Read when the renderer starts, which can be long after the render that asked for it. Written
+    // once a value is committed (see the maxPixelRatio effect), never by a render React may discard
     const maxPixelRatioRef = useRef(maxPixelRatio);
-    maxPixelRatioRef.current = maxPixelRatio;
 
     // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
     // renderer has already released everything — a canvas that never drew is transparent —
@@ -446,6 +446,7 @@ export const Shader: React.FC<ShaderProps> = ({
 
     // Resizes the drawing buffer in place; kept by the renderer across re-initializations
     useEffect(() => {
+        maxPixelRatioRef.current = maxPixelRatio;
         rendererRef.current?.setMaxPixelRatio(maxPixelRatio);
     }, [maxPixelRatio]);
 

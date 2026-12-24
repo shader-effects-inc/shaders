@@ -429,8 +429,8 @@ export function lowerWgsl(
     // Helpers: the component's own WGSL functions. Each one that reads a bound name (a prop, a
     // built-in, an input) gets it as an extra trailing parameter, threaded through every call.
     // Only the helpers the body calls hand names in (the ones they call are threaded through them).
-    // `shapeFieldAt` came after `shapeAt`: a helper, library function or input of that name keeps it
-    const fieldAt = !calledNames.has(SHAPE_FIELD_AT) && !Object.hasOwn(libExternals, SHAPE_FIELD_AT) && !helperDecls?.fns.some((f) => f.name === SHAPE_FIELD_AT)
+    // `shapeFieldAt` came after `shapeAt`: a helper, struct, library function or input of that name keeps it
+    const fieldAt = !calledNames.has(SHAPE_FIELD_AT) && !Object.hasOwn(libExternals, SHAPE_FIELD_AT) && ![...helperDecls?.fns ?? [], ...helperDecls?.structs ?? []].some((x) => x.name === SHAPE_FIELD_AT)
     const helpers = helperDecls ? planHelpers(helperDecls, rewriteCalls, bindingsPassed, fieldAt) : null
     const bodyCalls = callsIn(sourceText)
     const reached = helpers ? helpers.fns.filter((f) => bodyCalls.has(f.name)) : []
