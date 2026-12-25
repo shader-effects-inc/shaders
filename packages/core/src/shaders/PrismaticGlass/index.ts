@@ -324,7 +324,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
             const keyRGB = u.keyColor.member('rgb')
             const rimRGB = u.rimColor.member('rgb')
             let wall: Expr = child.member('rgb')
-            if (typeof propValues.caustics !== 'number' || propValues.caustics > 0) {
+            if (typeof propValues.caustics !== 'number' || propValues.caustics > 0 || params.isDriven?.('caustics')) {
                 // Light travels along −key, so the glass lands down-light, further with distance.
                 const landing = mul(neg(key.member('xy')), div(add(u.backdrop, 0.12), neg(key.member('z'))))
                 const cast = causticCast((p) => frame.gradSampler(p).member('x'), {

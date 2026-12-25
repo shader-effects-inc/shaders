@@ -13,6 +13,7 @@ export {defineWgslEnvelope, validateWgslEnvelope, wgslComponentData} from './wgs
 export type {WgslEnvelopeValidation, WgslComponentData} from './wgslEnvelope'
 export {wgslComponentSource} from './source'
 export type {ComponentSourceOptions} from './source'
+export {onAuthorWarning, collectAuthorWarnings} from '../authorWarnings'
 export {STD_GRAPH_LIMITS, StdGraphError} from './types'
 export type {GraphArg, GraphNode, GraphPropKind, GraphPropSpec, StdGraphEnvelope, WgslEnvelope, ShaderEnvelope} from './types'
 

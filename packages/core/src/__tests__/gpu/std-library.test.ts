@@ -352,3 +352,53 @@ describe('wgsl library: erf, gaussianSlab and the 3D distances', () => {
         }
     })
 })
+
+describe('sphereVoronoi', () => {
+    /** The WGSL's own maths, line for line, with any two random numbers per cell. */
+    const fract = (x: number) => x - Math.floor(x)
+    const rand = (a: number, b: number, c: number) => [fract(Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453), fract(Math.sin(a * 269.5 + b * 183.3 + c * 246.1) * 43758.5453)] as const
+    const TAU = Math.PI * 2
+    const layout = (around: number, jitter: number) => {
+        const rings = Math.max(Math.floor(around * 0.5 + 0.5), 2)
+        const cellsIn = (r: number) => Math.max(Math.floor(around * Math.sin((r + 0.5) / rings * Math.PI) + 0.5), 1)
+        const twist = (r: number) => rand(r, cellsIn(r), 17)[0]
+        const site = (r: number, k: number) => {
+            const rnd = rand(k, r, 3).map((v) => (v - 0.5) * jitter * 0.8)
+            const lat = (r + 0.5 + rnd[1]!) / rings * Math.PI
+            const lon = ((k + 0.5 + rnd[0]! + twist(r)) / cellsIn(r) - 0.5) * TAU
+            return [Math.sin(lat) * Math.cos(lon), Math.cos(lat), Math.sin(lat) * Math.sin(lon)]
+        }
+        return {rings, cellsIn, twist, site}
+    }
+    const dist = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!)
+
+    it.each([[4, 1], [5, 0], [9, 1], [24, 0.5]])('%i cells, jitter %f: finds the two nearest centres everywhere, poles included', (around, jitter) => {
+        const {rings, cellsIn, twist, site} = layout(around, jitter)
+        const every: number[][] = []
+        for (let r = 0; r < rings; r++) for (let k = 0; k < cellsIn(r); k++) every.push(site(r, k))
+        for (let i = 0; i < 600; i++) {
+            const y = 1 - 2 * (i + 0.5) / 600
+            const a = i * 2.399963
+            const q = [Math.sqrt(1 - y * y) * Math.cos(a), y, Math.sqrt(1 - y * y) * Math.sin(a)]
+            const found: number[] = []
+            const ring = Math.floor(Math.acos(y) / Math.PI * rings)
+            for (let r = Math.max(0, ring - 2); r <= Math.min(rings - 1, ring + 2); r++) {
+                const n = cellsIn(r)
+                const at = Math.floor((Math.atan2(q[2]!, q[0]!) / TAU + 0.5) * n - twist(r))
+                const span = Math.min(n, 5)
+                for (let b = 0; b < span; b++) {
+                    const c = at + b - (span >> 1)
+                    found.push(dist(q, site(r, c - n * Math.floor(c / n))))
+                }
+            }
+            const near = found.sort((x, z) => x - z)
+            const truth = every.map((s) => dist(q, s)).sort((x, z) => x - z)
+            expect(near[0]).toBeCloseTo(truth[0]!, 9)
+            expect(near[1]).toBeCloseTo(truth[1]!, 9)
+        }
+    })
+
+    it('walks a ring only as far as it has distinct cells', () => {
+        expect(library.sphereVoronoi.code).toMatch(/let span = min\(i32\(n\), 5\)/)
+    })
+})

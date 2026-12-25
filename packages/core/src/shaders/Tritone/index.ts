@@ -51,12 +51,12 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
         },
         blendMid: {
             default: 0.5,
-            description: 'Midpoint position between the three colors',
+            description: 'The brightness (0-1) that gets Color B. Anything 0.25 or more darker turns fully to Color A, 0.25 or more brighter fully to Color C. Brightness is measured in linear light, where mid grey is only about 0.2, so a dark source needs a midpoint around 0.1 to 0.2 to show all three colors',
             ui: {
                 type: ['range', 'map'],
                 min: 0.0,
                 max: 1.0,
-                step: 0.1,
+                step: 0.01,
                 label: 'Midpoint',
                 group: 'Effect'
             }

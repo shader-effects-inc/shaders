@@ -1287,6 +1287,1630 @@
       "types": "./dist/core/std/document/index.d.ts",
       "import": "./dist/core/std/document.js",
       "require": "./dist/core/std/document.js"
+    },
+    "./react/AngularBlur": {
+      "types": "./dist/react/components/AngularBlur.d.ts",
+      "import": "./dist/react/AngularBlur.js"
+    },
+    "./react/Arc": {
+      "types": "./dist/react/components/Arc.d.ts",
+      "import": "./dist/react/Arc.js"
+    },
+    "./react/Ascii": {
+      "types": "./dist/react/components/Ascii.d.ts",
+      "import": "./dist/react/Ascii.js"
+    },
+    "./react/Aurora": {
+      "types": "./dist/react/components/Aurora.d.ts",
+      "import": "./dist/react/Aurora.js"
+    },
+    "./react/BarShift": {
+      "types": "./dist/react/components/BarShift.d.ts",
+      "import": "./dist/react/BarShift.js"
+    },
+    "./react/BarnDoors": {
+      "types": "./dist/react/components/BarnDoors.d.ts",
+      "import": "./dist/react/BarnDoors.js"
+    },
+    "./react/Beam": {
+      "types": "./dist/react/components/Beam.d.ts",
+      "import": "./dist/react/Beam.js"
+    },
+    "./react/Bend": {
+      "types": "./dist/react/components/Bend.d.ts",
+      "import": "./dist/react/Bend.js"
+    },
+    "./react/Blob": {
+      "types": "./dist/react/components/Blob.d.ts",
+      "import": "./dist/react/Blob.js"
+    },
+    "./react/BlockDissolve": {
+      "types": "./dist/react/components/BlockDissolve.d.ts",
+      "import": "./dist/react/BlockDissolve.js"
+    },
+    "./react/BlockNoise": {
+      "types": "./dist/react/components/BlockNoise.d.ts",
+      "import": "./dist/react/BlockNoise.js"
+    },
+    "./react/BlueNoise": {
+      "types": "./dist/react/components/BlueNoise.d.ts",
+      "import": "./dist/react/BlueNoise.js"
+    },
+    "./react/Blur": {
+      "types": "./dist/react/components/Blur.d.ts",
+      "import": "./dist/react/Blur.js"
+    },
+    "./react/Boids": {
+      "types": "./dist/react/components/Boids.d.ts",
+      "import": "./dist/react/Boids.js"
+    },
+    "./react/BokehBlur": {
+      "types": "./dist/react/components/BokehBlur.d.ts",
+      "import": "./dist/react/BokehBlur.js"
+    },
+    "./react/BrickPattern": {
+      "types": "./dist/react/components/BrickPattern.d.ts",
+      "import": "./dist/react/BrickPattern.js"
+    },
+    "./react/BrightnessContrast": {
+      "types": "./dist/react/components/BrightnessContrast.d.ts",
+      "import": "./dist/react/BrightnessContrast.js"
+    },
+    "./react/BrushedMetal": {
+      "types": "./dist/react/components/BrushedMetal.d.ts",
+      "import": "./dist/react/BrushedMetal.js"
+    },
+    "./react/Bulge": {
+      "types": "./dist/react/components/Bulge.d.ts",
+      "import": "./dist/react/Bulge.js"
+    },
+    "./react/CRTScreen": {
+      "types": "./dist/react/components/CRTScreen.d.ts",
+      "import": "./dist/react/CRTScreen.js"
+    },
+    "./react/CarbonFiber": {
+      "types": "./dist/react/components/CarbonFiber.d.ts",
+      "import": "./dist/react/CarbonFiber.js"
+    },
+    "./react/Chalkboard": {
+      "types": "./dist/react/components/Chalkboard.d.ts",
+      "import": "./dist/react/Chalkboard.js"
+    },
+    "./react/ChannelBlur": {
+      "types": "./dist/react/components/ChannelBlur.d.ts",
+      "import": "./dist/react/ChannelBlur.js"
+    },
+    "./react/CheckerWipe": {
+      "types": "./dist/react/components/CheckerWipe.d.ts",
+      "import": "./dist/react/CheckerWipe.js"
+    },
+    "./react/Checkerboard": {
+      "types": "./dist/react/components/Checkerboard.d.ts",
+      "import": "./dist/react/Checkerboard.js"
+    },
+    "./react/Chevron": {
+      "types": "./dist/react/components/Chevron.d.ts",
+      "import": "./dist/react/Chevron.js"
+    },
+    "./react/ChromaFlow": {
+      "types": "./dist/react/components/ChromaFlow.d.ts",
+      "import": "./dist/react/ChromaFlow.js"
+    },
+    "./react/ChromaticAberration": {
+      "types": "./dist/react/components/ChromaticAberration.d.ts",
+      "import": "./dist/react/ChromaticAberration.js"
+    },
+    "./react/Chrome": {
+      "types": "./dist/react/components/Chrome.d.ts",
+      "import": "./dist/react/Chrome.js"
+    },
+    "./react/Circle": {
+      "types": "./dist/react/components/Circle.d.ts",
+      "import": "./dist/react/Circle.js"
+    },
+    "./react/ColorWheel": {
+      "types": "./dist/react/components/ColorWheel.d.ts",
+      "import": "./dist/react/ColorWheel.js"
+    },
+    "./react/CompressionArtifacts": {
+      "types": "./dist/react/components/CompressionArtifacts.d.ts",
+      "import": "./dist/react/CompressionArtifacts.js"
+    },
+    "./react/ConcentricSpin": {
+      "types": "./dist/react/components/ConcentricSpin.d.ts",
+      "import": "./dist/react/ConcentricSpin.js"
+    },
+    "./react/ConicGradient": {
+      "types": "./dist/react/components/ConicGradient.d.ts",
+      "import": "./dist/react/ConicGradient.js"
+    },
+    "./react/ContourLines": {
+      "types": "./dist/react/components/ContourLines.d.ts",
+      "import": "./dist/react/ContourLines.js"
+    },
+    "./react/CornerPin": {
+      "types": "./dist/react/components/CornerPin.d.ts",
+      "import": "./dist/react/CornerPin.js"
+    },
+    "./react/Crescent": {
+      "types": "./dist/react/components/Crescent.d.ts",
+      "import": "./dist/react/Crescent.js"
+    },
+    "./react/Cross": {
+      "types": "./dist/react/components/Cross.d.ts",
+      "import": "./dist/react/Cross.js"
+    },
+    "./react/Crystal": {
+      "types": "./dist/react/components/Crystal.d.ts",
+      "import": "./dist/react/Crystal.js"
+    },
+    "./react/CurlNoise": {
+      "types": "./dist/react/components/CurlNoise.d.ts",
+      "import": "./dist/react/CurlNoise.js"
+    },
+    "./react/CursorRipples": {
+      "types": "./dist/react/components/CursorRipples.d.ts",
+      "import": "./dist/react/CursorRipples.js"
+    },
+    "./react/CursorTrail": {
+      "types": "./dist/react/components/CursorTrail.d.ts",
+      "import": "./dist/react/CursorTrail.js"
+    },
+    "./react/DataMosh": {
+      "types": "./dist/react/components/DataMosh.d.ts",
+      "import": "./dist/react/DataMosh.js"
+    },
+    "./react/DiamondGradient": {
+      "types": "./dist/react/components/DiamondGradient.d.ts",
+      "import": "./dist/react/DiamondGradient.js"
+    },
+    "./react/DiamondWipe": {
+      "types": "./dist/react/components/DiamondWipe.d.ts",
+      "import": "./dist/react/DiamondWipe.js"
+    },
+    "./react/DiffuseBlur": {
+      "types": "./dist/react/components/DiffuseBlur.d.ts",
+      "import": "./dist/react/DiffuseBlur.js"
+    },
+    "./react/DisplacementMap": {
+      "types": "./dist/react/components/DisplacementMap.d.ts",
+      "import": "./dist/react/DisplacementMap.js"
+    },
+    "./react/Dither": {
+      "types": "./dist/react/components/Dither.d.ts",
+      "import": "./dist/react/Dither.js"
+    },
+    "./react/DotGrid": {
+      "types": "./dist/react/components/DotGrid.d.ts",
+      "import": "./dist/react/DotGrid.js"
+    },
+    "./react/DropShadow": {
+      "types": "./dist/react/components/DropShadow.d.ts",
+      "import": "./dist/react/DropShadow.js"
+    },
+    "./react/Duotone": {
+      "types": "./dist/react/components/Duotone.d.ts",
+      "import": "./dist/react/Duotone.js"
+    },
+    "./react/Ellipse": {
+      "types": "./dist/react/components/Ellipse.d.ts",
+      "import": "./dist/react/Ellipse.js"
+    },
+    "./react/Emboss": {
+      "types": "./dist/react/components/Emboss.d.ts",
+      "import": "./dist/react/Emboss.js"
+    },
+    "./react/Engraving": {
+      "types": "./dist/react/components/Engraving.d.ts",
+      "import": "./dist/react/Engraving.js"
+    },
+    "./react/ErosionNoise": {
+      "types": "./dist/react/components/ErosionNoise.d.ts",
+      "import": "./dist/react/ErosionNoise.js"
+    },
+    "./react/Exposure": {
+      "types": "./dist/react/components/Exposure.d.ts",
+      "import": "./dist/react/Exposure.js"
+    },
+    "./react/FallingLines": {
+      "types": "./dist/react/components/FallingLines.d.ts",
+      "import": "./dist/react/FallingLines.js"
+    },
+    "./react/FilmGrain": {
+      "types": "./dist/react/components/FilmGrain.d.ts",
+      "import": "./dist/react/FilmGrain.js"
+    },
+    "./react/FilmStock": {
+      "types": "./dist/react/components/FilmStock.d.ts",
+      "import": "./dist/react/FilmStock.js"
+    },
+    "./react/Flip": {
+      "types": "./dist/react/components/Flip.d.ts",
+      "import": "./dist/react/Flip.js"
+    },
+    "./react/FloatingParticles": {
+      "types": "./dist/react/components/FloatingParticles.d.ts",
+      "import": "./dist/react/FloatingParticles.js"
+    },
+    "./react/FlowField": {
+      "types": "./dist/react/components/FlowField.d.ts",
+      "import": "./dist/react/FlowField.js"
+    },
+    "./react/Flower": {
+      "types": "./dist/react/components/Flower.d.ts",
+      "import": "./dist/react/Flower.js"
+    },
+    "./react/FlowingGradient": {
+      "types": "./dist/react/components/FlowingGradient.d.ts",
+      "import": "./dist/react/FlowingGradient.js"
+    },
+    "./react/FlutedGlass": {
+      "types": "./dist/react/components/FlutedGlass.d.ts",
+      "import": "./dist/react/FlutedGlass.js"
+    },
+    "./react/Fog": {
+      "types": "./dist/react/components/Fog.d.ts",
+      "import": "./dist/react/Fog.js"
+    },
+    "./react/Form3D": {
+      "types": "./dist/react/components/Form3D.d.ts",
+      "import": "./dist/react/Form3D.js"
+    },
+    "./react/FractalNoise": {
+      "types": "./dist/react/components/FractalNoise.d.ts",
+      "import": "./dist/react/FractalNoise.js"
+    },
+    "./react/Frost": {
+      "types": "./dist/react/components/Frost.d.ts",
+      "import": "./dist/react/Frost.js"
+    },
+    "./react/GaborNoise": {
+      "types": "./dist/react/components/GaborNoise.d.ts",
+      "import": "./dist/react/GaborNoise.js"
+    },
+    "./react/Glass": {
+      "types": "./dist/react/components/Glass.d.ts",
+      "import": "./dist/react/Glass.js"
+    },
+    "./react/GlassTiles": {
+      "types": "./dist/react/components/GlassTiles.d.ts",
+      "import": "./dist/react/GlassTiles.js"
+    },
+    "./react/Glitch": {
+      "types": "./dist/react/components/Glitch.d.ts",
+      "import": "./dist/react/Glitch.js"
+    },
+    "./react/Glow": {
+      "types": "./dist/react/components/Glow.d.ts",
+      "import": "./dist/react/Glow.js"
+    },
+    "./react/Godrays": {
+      "types": "./dist/react/components/Godrays.d.ts",
+      "import": "./dist/react/Godrays.js"
+    },
+    "./react/Goo": {
+      "types": "./dist/react/components/Goo.d.ts",
+      "import": "./dist/react/Goo.js"
+    },
+    "./react/GradientMap": {
+      "types": "./dist/react/components/GradientMap.d.ts",
+      "import": "./dist/react/GradientMap.js"
+    },
+    "./react/Grayscale": {
+      "types": "./dist/react/components/Grayscale.d.ts",
+      "import": "./dist/react/Grayscale.js"
+    },
+    "./react/Grid": {
+      "types": "./dist/react/components/Grid.d.ts",
+      "import": "./dist/react/Grid.js"
+    },
+    "./react/GridDistortion": {
+      "types": "./dist/react/components/GridDistortion.d.ts",
+      "import": "./dist/react/GridDistortion.js"
+    },
+    "./react/Group": {
+      "types": "./dist/react/components/Group.d.ts",
+      "import": "./dist/react/Group.js"
+    },
+    "./react/HTMLInCanvas": {
+      "types": "./dist/react/components/HTMLInCanvas.d.ts",
+      "import": "./dist/react/HTMLInCanvas.js"
+    },
+    "./react/DOMTexture": {
+      "types": "./dist/react/components/HTMLInCanvas.d.ts",
+      "import": "./dist/react/HTMLInCanvas.js"
+    },
+    "./react/Halftone": {
+      "types": "./dist/react/components/Halftone.d.ts",
+      "import": "./dist/react/Halftone.js"
+    },
+    "./react/Heart": {
+      "types": "./dist/react/components/Heart.d.ts",
+      "import": "./dist/react/Heart.js"
+    },
+    "./react/Heatmap": {
+      "types": "./dist/react/components/Heatmap.d.ts",
+      "import": "./dist/react/Heatmap.js"
+    },
+    "./react/HexGrid": {
+      "types": "./dist/react/components/HexGrid.d.ts",
+      "import": "./dist/react/HexGrid.js"
+    },
+    "./react/Hologram": {
+      "types": "./dist/react/components/Hologram.d.ts",
+      "import": "./dist/react/Hologram.js"
+    },
+    "./react/Holographic": {
+      "types": "./dist/react/components/Holographic.d.ts",
+      "import": "./dist/react/Holographic.js"
+    },
+    "./react/HueShift": {
+      "types": "./dist/react/components/HueShift.d.ts",
+      "import": "./dist/react/HueShift.js"
+    },
+    "./react/ImageTexture": {
+      "types": "./dist/react/components/ImageTexture.d.ts",
+      "import": "./dist/react/ImageTexture.js"
+    },
+    "./react/InkFlow": {
+      "types": "./dist/react/components/InkFlow.d.ts",
+      "import": "./dist/react/InkFlow.js"
+    },
+    "./react/Invert": {
+      "types": "./dist/react/components/Invert.d.ts",
+      "import": "./dist/react/Invert.js"
+    },
+    "./react/IrisWipe": {
+      "types": "./dist/react/components/IrisWipe.d.ts",
+      "import": "./dist/react/IrisWipe.js"
+    },
+    "./react/Irradiance": {
+      "types": "./dist/react/components/Irradiance.d.ts",
+      "import": "./dist/react/Irradiance.js"
+    },
+    "./react/IsometricCubes": {
+      "types": "./dist/react/components/IsometricCubes.d.ts",
+      "import": "./dist/react/IsometricCubes.js"
+    },
+    "./react/Kaleidoscope": {
+      "types": "./dist/react/components/Kaleidoscope.d.ts",
+      "import": "./dist/react/Kaleidoscope.js"
+    },
+    "./react/KeyFrames": {
+      "types": "./dist/react/components/KeyFrames.d.ts",
+      "import": "./dist/react/KeyFrames.js"
+    },
+    "./react/LensDistortion": {
+      "types": "./dist/react/components/LensDistortion.d.ts",
+      "import": "./dist/react/LensDistortion.js"
+    },
+    "./react/LensFlare": {
+      "types": "./dist/react/components/LensFlare.d.ts",
+      "import": "./dist/react/LensFlare.js"
+    },
+    "./react/LightEdge": {
+      "types": "./dist/react/components/LightEdge.d.ts",
+      "import": "./dist/react/LightEdge.js"
+    },
+    "./react/LightLeak": {
+      "types": "./dist/react/components/LightLeak.d.ts",
+      "import": "./dist/react/LightLeak.js"
+    },
+    "./react/Line": {
+      "types": "./dist/react/components/Line.d.ts",
+      "import": "./dist/react/Line.js"
+    },
+    "./react/LinearBlur": {
+      "types": "./dist/react/components/LinearBlur.d.ts",
+      "import": "./dist/react/LinearBlur.js"
+    },
+    "./react/LinearGradient": {
+      "types": "./dist/react/components/LinearGradient.d.ts",
+      "import": "./dist/react/LinearGradient.js"
+    },
+    "./react/LinearWipe": {
+      "types": "./dist/react/components/LinearWipe.d.ts",
+      "import": "./dist/react/LinearWipe.js"
+    },
+    "./react/LiquidMetal": {
+      "types": "./dist/react/components/LiquidMetal.d.ts",
+      "import": "./dist/react/LiquidMetal.js"
+    },
+    "./react/Liquify": {
+      "types": "./dist/react/components/Liquify.d.ts",
+      "import": "./dist/react/Liquify.js"
+    },
+    "./react/MagneticFilings": {
+      "types": "./dist/react/components/MagneticFilings.d.ts",
+      "import": "./dist/react/MagneticFilings.js"
+    },
+    "./react/Marble": {
+      "types": "./dist/react/components/Marble.d.ts",
+      "import": "./dist/react/Marble.js"
+    },
+    "./react/MeshGradient": {
+      "types": "./dist/react/components/MeshGradient.d.ts",
+      "import": "./dist/react/MeshGradient.js"
+    },
+    "./react/Mirror": {
+      "types": "./dist/react/components/Mirror.d.ts",
+      "import": "./dist/react/Mirror.js"
+    },
+    "./react/MultiPointGradient": {
+      "types": "./dist/react/components/MultiPointGradient.d.ts",
+      "import": "./dist/react/MultiPointGradient.js"
+    },
+    "./react/Nebula": {
+      "types": "./dist/react/components/Nebula.d.ts",
+      "import": "./dist/react/Nebula.js"
+    },
+    "./react/Neon": {
+      "types": "./dist/react/components/Neon.d.ts",
+      "import": "./dist/react/Neon.js"
+    },
+    "./react/NoiseDissolve": {
+      "types": "./dist/react/components/NoiseDissolve.d.ts",
+      "import": "./dist/react/NoiseDissolve.js"
+    },
+    "./react/ObjectTracker": {
+      "types": "./dist/react/components/ObjectTracker.d.ts",
+      "import": "./dist/react/ObjectTracker.js"
+    },
+    "./react/Obsidian": {
+      "types": "./dist/react/components/Obsidian.d.ts",
+      "import": "./dist/react/Obsidian.js"
+    },
+    "./react/PagePeel": {
+      "types": "./dist/react/components/PagePeel.d.ts",
+      "import": "./dist/react/PagePeel.js"
+    },
+    "./react/Paper": {
+      "types": "./dist/react/components/Paper.d.ts",
+      "import": "./dist/react/Paper.js"
+    },
+    "./react/Parallelogram": {
+      "types": "./dist/react/components/Parallelogram.d.ts",
+      "import": "./dist/react/Parallelogram.js"
+    },
+    "./react/ParticleField": {
+      "types": "./dist/react/components/ParticleField.d.ts",
+      "import": "./dist/react/ParticleField.js"
+    },
+    "./react/ParticleFlow": {
+      "types": "./dist/react/components/ParticleFlow.d.ts",
+      "import": "./dist/react/ParticleFlow.js"
+    },
+    "./react/Particles": {
+      "types": "./dist/react/components/Particles.d.ts",
+      "import": "./dist/react/Particles.js"
+    },
+    "./react/PerlinNoise": {
+      "types": "./dist/react/components/PerlinNoise.d.ts",
+      "import": "./dist/react/PerlinNoise.js"
+    },
+    "./react/Perspective": {
+      "types": "./dist/react/components/Perspective.d.ts",
+      "import": "./dist/react/Perspective.js"
+    },
+    "./react/PixelSort": {
+      "types": "./dist/react/components/PixelSort.d.ts",
+      "import": "./dist/react/PixelSort.js"
+    },
+    "./react/PixelThrow": {
+      "types": "./dist/react/components/PixelThrow.d.ts",
+      "import": "./dist/react/PixelThrow.js"
+    },
+    "./react/Pixelate": {
+      "types": "./dist/react/components/Pixelate.d.ts",
+      "import": "./dist/react/Pixelate.js"
+    },
+    "./react/Plasma": {
+      "types": "./dist/react/components/Plasma.d.ts",
+      "import": "./dist/react/Plasma.js"
+    },
+    "./react/Plastic": {
+      "types": "./dist/react/components/Plastic.d.ts",
+      "import": "./dist/react/Plastic.js"
+    },
+    "./react/PolarCoordinates": {
+      "types": "./dist/react/components/PolarCoordinates.d.ts",
+      "import": "./dist/react/PolarCoordinates.js"
+    },
+    "./react/Polygon": {
+      "types": "./dist/react/components/Polygon.d.ts",
+      "import": "./dist/react/Polygon.js"
+    },
+    "./react/Posterize": {
+      "types": "./dist/react/components/Posterize.d.ts",
+      "import": "./dist/react/Posterize.js"
+    },
+    "./react/Prism": {
+      "types": "./dist/react/components/Prism.d.ts",
+      "import": "./dist/react/Prism.js"
+    },
+    "./react/PrismaticGlass": {
+      "types": "./dist/react/components/PrismaticGlass.d.ts",
+      "import": "./dist/react/PrismaticGlass.js"
+    },
+    "./react/ProgressiveBlur": {
+      "types": "./dist/react/components/ProgressiveBlur.d.ts",
+      "import": "./dist/react/ProgressiveBlur.js"
+    },
+    "./react/RadialGradient": {
+      "types": "./dist/react/components/RadialGradient.d.ts",
+      "import": "./dist/react/RadialGradient.js"
+    },
+    "./react/RadialWipe": {
+      "types": "./dist/react/components/RadialWipe.d.ts",
+      "import": "./dist/react/RadialWipe.js"
+    },
+    "./react/RandomBars": {
+      "types": "./dist/react/components/RandomBars.d.ts",
+      "import": "./dist/react/RandomBars.js"
+    },
+    "./react/ReactionDiffusion": {
+      "types": "./dist/react/components/ReactionDiffusion.d.ts",
+      "import": "./dist/react/ReactionDiffusion.js"
+    },
+    "./react/RectangularCoordinates": {
+      "types": "./dist/react/components/RectangularCoordinates.d.ts",
+      "import": "./dist/react/RectangularCoordinates.js"
+    },
+    "./react/ReflectivePlane": {
+      "types": "./dist/react/components/ReflectivePlane.d.ts",
+      "import": "./dist/react/ReflectivePlane.js"
+    },
+    "./react/Repeater": {
+      "types": "./dist/react/components/Repeater.d.ts",
+      "import": "./dist/react/Repeater.js"
+    },
+    "./react/Ring": {
+      "types": "./dist/react/components/Ring.d.ts",
+      "import": "./dist/react/Ring.js"
+    },
+    "./react/RippleWipe": {
+      "types": "./dist/react/components/RippleWipe.d.ts",
+      "import": "./dist/react/RippleWipe.js"
+    },
+    "./react/Ripples": {
+      "types": "./dist/react/components/Ripples.d.ts",
+      "import": "./dist/react/Ripples.js"
+    },
+    "./react/RoundedRect": {
+      "types": "./dist/react/components/RoundedRect.d.ts",
+      "import": "./dist/react/RoundedRect.js"
+    },
+    "./react/Satin": {
+      "types": "./dist/react/components/Satin.d.ts",
+      "import": "./dist/react/Satin.js"
+    },
+    "./react/Saturation": {
+      "types": "./dist/react/components/Saturation.d.ts",
+      "import": "./dist/react/Saturation.js"
+    },
+    "./react/Scratches": {
+      "types": "./dist/react/components/Scratches.d.ts",
+      "import": "./dist/react/Scratches.js"
+    },
+    "./react/Sharpness": {
+      "types": "./dist/react/components/Sharpness.d.ts",
+      "import": "./dist/react/Sharpness.js"
+    },
+    "./react/Shatter": {
+      "types": "./dist/react/components/Shatter.d.ts",
+      "import": "./dist/react/Shatter.js"
+    },
+    "./react/SimplexNoise": {
+      "types": "./dist/react/components/SimplexNoise.d.ts",
+      "import": "./dist/react/SimplexNoise.js"
+    },
+    "./react/SineWave": {
+      "types": "./dist/react/components/SineWave.d.ts",
+      "import": "./dist/react/SineWave.js"
+    },
+    "./react/SliceWipe": {
+      "types": "./dist/react/components/SliceWipe.d.ts",
+      "import": "./dist/react/SliceWipe.js"
+    },
+    "./react/Smoke": {
+      "types": "./dist/react/components/Smoke.d.ts",
+      "import": "./dist/react/Smoke.js"
+    },
+    "./react/SmokeFill": {
+      "types": "./dist/react/components/SmokeFill.d.ts",
+      "import": "./dist/react/SmokeFill.js"
+    },
+    "./react/SmokeFlow": {
+      "types": "./dist/react/components/SmokeFlow.d.ts",
+      "import": "./dist/react/SmokeFlow.js"
+    },
+    "./react/Solarize": {
+      "types": "./dist/react/components/Solarize.d.ts",
+      "import": "./dist/react/Solarize.js"
+    },
+    "./react/SolidColor": {
+      "types": "./dist/react/components/SolidColor.d.ts",
+      "import": "./dist/react/SolidColor.js"
+    },
+    "./react/Sparkle": {
+      "types": "./dist/react/components/Sparkle.d.ts",
+      "import": "./dist/react/Sparkle.js"
+    },
+    "./react/Spherize": {
+      "types": "./dist/react/components/Spherize.d.ts",
+      "import": "./dist/react/Spherize.js"
+    },
+    "./react/Spiral": {
+      "types": "./dist/react/components/Spiral.d.ts",
+      "import": "./dist/react/Spiral.js"
+    },
+    "./react/Star": {
+      "types": "./dist/react/components/Star.d.ts",
+      "import": "./dist/react/Star.js"
+    },
+    "./react/Stone": {
+      "types": "./dist/react/components/Stone.d.ts",
+      "import": "./dist/react/Stone.js"
+    },
+    "./react/Strands": {
+      "types": "./dist/react/components/Strands.d.ts",
+      "import": "./dist/react/Strands.js"
+    },
+    "./react/Stretch": {
+      "types": "./dist/react/components/Stretch.d.ts",
+      "import": "./dist/react/Stretch.js"
+    },
+    "./react/Stripes": {
+      "types": "./dist/react/components/Stripes.d.ts",
+      "import": "./dist/react/Stripes.js"
+    },
+    "./react/StudioBackground": {
+      "types": "./dist/react/components/StudioBackground.d.ts",
+      "import": "./dist/react/StudioBackground.js"
+    },
+    "./react/SunBurst": {
+      "types": "./dist/react/components/SunBurst.d.ts",
+      "import": "./dist/react/SunBurst.js"
+    },
+    "./react/Surface3D": {
+      "types": "./dist/react/components/Surface3D.d.ts",
+      "import": "./dist/react/Surface3D.js"
+    },
+    "./react/Swirl": {
+      "types": "./dist/react/components/Swirl.d.ts",
+      "import": "./dist/react/Swirl.js"
+    },
+    "./react/Teardrop": {
+      "types": "./dist/react/components/Teardrop.d.ts",
+      "import": "./dist/react/Teardrop.js"
+    },
+    "./react/Text": {
+      "types": "./dist/react/components/Text.d.ts",
+      "import": "./dist/react/Text.js"
+    },
+    "./react/ThinFilm": {
+      "types": "./dist/react/components/ThinFilm.d.ts",
+      "import": "./dist/react/ThinFilm.js"
+    },
+    "./react/TiltShift": {
+      "types": "./dist/react/components/TiltShift.d.ts",
+      "import": "./dist/react/TiltShift.js"
+    },
+    "./react/TimeTrail": {
+      "types": "./dist/react/components/TimeTrail.d.ts",
+      "import": "./dist/react/TimeTrail.js"
+    },
+    "./react/Tint": {
+      "types": "./dist/react/components/Tint.d.ts",
+      "import": "./dist/react/Tint.js"
+    },
+    "./react/Trapezoid": {
+      "types": "./dist/react/components/Trapezoid.d.ts",
+      "import": "./dist/react/Trapezoid.js"
+    },
+    "./react/TriangularGrid": {
+      "types": "./dist/react/components/TriangularGrid.d.ts",
+      "import": "./dist/react/TriangularGrid.js"
+    },
+    "./react/Tritone": {
+      "types": "./dist/react/components/Tritone.d.ts",
+      "import": "./dist/react/Tritone.js"
+    },
+    "./react/Truchet": {
+      "types": "./dist/react/components/Truchet.d.ts",
+      "import": "./dist/react/Truchet.js"
+    },
+    "./react/Twirl": {
+      "types": "./dist/react/components/Twirl.d.ts",
+      "import": "./dist/react/Twirl.js"
+    },
+    "./react/VHS": {
+      "types": "./dist/react/components/VHS.d.ts",
+      "import": "./dist/react/VHS.js"
+    },
+    "./react/VenetianBlinds": {
+      "types": "./dist/react/components/VenetianBlinds.d.ts",
+      "import": "./dist/react/VenetianBlinds.js"
+    },
+    "./react/Vesica": {
+      "types": "./dist/react/components/Vesica.d.ts",
+      "import": "./dist/react/Vesica.js"
+    },
+    "./react/Vibrance": {
+      "types": "./dist/react/components/Vibrance.d.ts",
+      "import": "./dist/react/Vibrance.js"
+    },
+    "./react/VideoTexture": {
+      "types": "./dist/react/components/VideoTexture.d.ts",
+      "import": "./dist/react/VideoTexture.js"
+    },
+    "./react/Vignette": {
+      "types": "./dist/react/components/Vignette.d.ts",
+      "import": "./dist/react/Vignette.js"
+    },
+    "./react/Voronoi": {
+      "types": "./dist/react/components/Voronoi.d.ts",
+      "import": "./dist/react/Voronoi.js"
+    },
+    "./react/Voxels": {
+      "types": "./dist/react/components/Voxels.d.ts",
+      "import": "./dist/react/Voxels.js"
+    },
+    "./react/Water": {
+      "types": "./dist/react/components/Water.d.ts",
+      "import": "./dist/react/Water.js"
+    },
+    "./react/Watercolor": {
+      "types": "./dist/react/components/Watercolor.d.ts",
+      "import": "./dist/react/Watercolor.js"
+    },
+    "./react/WaveDistortion": {
+      "types": "./dist/react/components/WaveDistortion.d.ts",
+      "import": "./dist/react/WaveDistortion.js"
+    },
+    "./react/Waveform": {
+      "types": "./dist/react/components/Waveform.d.ts",
+      "import": "./dist/react/Waveform.js"
+    },
+    "./react/WaveletNoise": {
+      "types": "./dist/react/components/WaveletNoise.d.ts",
+      "import": "./dist/react/WaveletNoise.js"
+    },
+    "./react/Weave": {
+      "types": "./dist/react/components/Weave.d.ts",
+      "import": "./dist/react/Weave.js"
+    },
+    "./react/WebcamTexture": {
+      "types": "./dist/react/components/WebcamTexture.d.ts",
+      "import": "./dist/react/WebcamTexture.js"
+    },
+    "./react/Wool": {
+      "types": "./dist/react/components/Wool.d.ts",
+      "import": "./dist/react/Wool.js"
+    },
+    "./react/WorleyNoise": {
+      "types": "./dist/react/components/WorleyNoise.d.ts",
+      "import": "./dist/react/WorleyNoise.js"
+    },
+    "./react/ZoomBlur": {
+      "types": "./dist/react/components/ZoomBlur.d.ts",
+      "import": "./dist/react/ZoomBlur.js"
+    },
+    "./react/Shader": {
+      "types": "./dist/react/engine/Shader.d.ts",
+      "import": "./dist/react/Shader.js"
+    },
+    "./vue/AngularBlur": {
+      "types": "./dist/vue/components/AngularBlur.vue.d.ts",
+      "import": "./dist/vue/AngularBlur.js"
+    },
+    "./vue/Arc": {
+      "types": "./dist/vue/components/Arc.vue.d.ts",
+      "import": "./dist/vue/Arc.js"
+    },
+    "./vue/Ascii": {
+      "types": "./dist/vue/components/Ascii.vue.d.ts",
+      "import": "./dist/vue/Ascii.js"
+    },
+    "./vue/Aurora": {
+      "types": "./dist/vue/components/Aurora.vue.d.ts",
+      "import": "./dist/vue/Aurora.js"
+    },
+    "./vue/BarShift": {
+      "types": "./dist/vue/components/BarShift.vue.d.ts",
+      "import": "./dist/vue/BarShift.js"
+    },
+    "./vue/BarnDoors": {
+      "types": "./dist/vue/components/BarnDoors.vue.d.ts",
+      "import": "./dist/vue/BarnDoors.js"
+    },
+    "./vue/Beam": {
+      "types": "./dist/vue/components/Beam.vue.d.ts",
+      "import": "./dist/vue/Beam.js"
+    },
+    "./vue/Bend": {
+      "types": "./dist/vue/components/Bend.vue.d.ts",
+      "import": "./dist/vue/Bend.js"
+    },
+    "./vue/Blob": {
+      "types": "./dist/vue/components/Blob.vue.d.ts",
+      "import": "./dist/vue/Blob.js"
+    },
+    "./vue/BlockDissolve": {
+      "types": "./dist/vue/components/BlockDissolve.vue.d.ts",
+      "import": "./dist/vue/BlockDissolve.js"
+    },
+    "./vue/BlockNoise": {
+      "types": "./dist/vue/components/BlockNoise.vue.d.ts",
+      "import": "./dist/vue/BlockNoise.js"
+    },
+    "./vue/BlueNoise": {
+      "types": "./dist/vue/components/BlueNoise.vue.d.ts",
+      "import": "./dist/vue/BlueNoise.js"
+    },
+    "./vue/Blur": {
+      "types": "./dist/vue/components/Blur.vue.d.ts",
+      "import": "./dist/vue/Blur.js"
+    },
+    "./vue/Boids": {
+      "types": "./dist/vue/components/Boids.vue.d.ts",
+      "import": "./dist/vue/Boids.js"
+    },
+    "./vue/BokehBlur": {
+      "types": "./dist/vue/components/BokehBlur.vue.d.ts",
+      "import": "./dist/vue/BokehBlur.js"
+    },
+    "./vue/BrickPattern": {
+      "types": "./dist/vue/components/BrickPattern.vue.d.ts",
+      "import": "./dist/vue/BrickPattern.js"
+    },
+    "./vue/BrightnessContrast": {
+      "types": "./dist/vue/components/BrightnessContrast.vue.d.ts",
+      "import": "./dist/vue/BrightnessContrast.js"
+    },
+    "./vue/BrushedMetal": {
+      "types": "./dist/vue/components/BrushedMetal.vue.d.ts",
+      "import": "./dist/vue/BrushedMetal.js"
+    },
+    "./vue/Bulge": {
+      "types": "./dist/vue/components/Bulge.vue.d.ts",
+      "import": "./dist/vue/Bulge.js"
+    },
+    "./vue/CRTScreen": {
+      "types": "./dist/vue/components/CRTScreen.vue.d.ts",
+      "import": "./dist/vue/CRTScreen.js"
+    },
+    "./vue/CarbonFiber": {
+      "types": "./dist/vue/components/CarbonFiber.vue.d.ts",
+      "import": "./dist/vue/CarbonFiber.js"
+    },
+    "./vue/Chalkboard": {
+      "types": "./dist/vue/components/Chalkboard.vue.d.ts",
+      "import": "./dist/vue/Chalkboard.js"
+    },
+    "./vue/ChannelBlur": {
+      "types": "./dist/vue/components/ChannelBlur.vue.d.ts",
+      "import": "./dist/vue/ChannelBlur.js"
+    },
+    "./vue/CheckerWipe": {
+      "types": "./dist/vue/components/CheckerWipe.vue.d.ts",
+      "import": "./dist/vue/CheckerWipe.js"
+    },
+    "./vue/Checkerboard": {
+      "types": "./dist/vue/components/Checkerboard.vue.d.ts",
+      "import": "./dist/vue/Checkerboard.js"
+    },
+    "./vue/Chevron": {
+      "types": "./dist/vue/components/Chevron.vue.d.ts",
+      "import": "./dist/vue/Chevron.js"
+    },
+    "./vue/ChromaFlow": {
+      "types": "./dist/vue/components/ChromaFlow.vue.d.ts",
+      "import": "./dist/vue/ChromaFlow.js"
+    },
+    "./vue/ChromaticAberration": {
+      "types": "./dist/vue/components/ChromaticAberration.vue.d.ts",
+      "import": "./dist/vue/ChromaticAberration.js"
+    },
+    "./vue/Chrome": {
+      "types": "./dist/vue/components/Chrome.vue.d.ts",
+      "import": "./dist/vue/Chrome.js"
+    },
+    "./vue/Circle": {
+      "types": "./dist/vue/components/Circle.vue.d.ts",
+      "import": "./dist/vue/Circle.js"
+    },
+    "./vue/ColorWheel": {
+      "types": "./dist/vue/components/ColorWheel.vue.d.ts",
+      "import": "./dist/vue/ColorWheel.js"
+    },
+    "./vue/CompressionArtifacts": {
+      "types": "./dist/vue/components/CompressionArtifacts.vue.d.ts",
+      "import": "./dist/vue/CompressionArtifacts.js"
+    },
+    "./vue/ConcentricSpin": {
+      "types": "./dist/vue/components/ConcentricSpin.vue.d.ts",
+      "import": "./dist/vue/ConcentricSpin.js"
+    },
+    "./vue/ConicGradient": {
+      "types": "./dist/vue/components/ConicGradient.vue.d.ts",
+      "import": "./dist/vue/ConicGradient.js"
+    },
+    "./vue/ContourLines": {
+      "types": "./dist/vue/components/ContourLines.vue.d.ts",
+      "import": "./dist/vue/ContourLines.js"
+    },
+    "./vue/CornerPin": {
+      "types": "./dist/vue/components/CornerPin.vue.d.ts",
+      "import": "./dist/vue/CornerPin.js"
+    },
+    "./vue/Crescent": {
+      "types": "./dist/vue/components/Crescent.vue.d.ts",
+      "import": "./dist/vue/Crescent.js"
+    },
+    "./vue/Cross": {
+      "types": "./dist/vue/components/Cross.vue.d.ts",
+      "import": "./dist/vue/Cross.js"
+    },
+    "./vue/Crystal": {
+      "types": "./dist/vue/components/Crystal.vue.d.ts",
+      "import": "./dist/vue/Crystal.js"
+    },
+    "./vue/CurlNoise": {
+      "types": "./dist/vue/components/CurlNoise.vue.d.ts",
+      "import": "./dist/vue/CurlNoise.js"
+    },
+    "./vue/CursorRipples": {
+      "types": "./dist/vue/components/CursorRipples.vue.d.ts",
+      "import": "./dist/vue/CursorRipples.js"
+    },
+    "./vue/CursorTrail": {
+      "types": "./dist/vue/components/CursorTrail.vue.d.ts",
+      "import": "./dist/vue/CursorTrail.js"
+    },
+    "./vue/DataMosh": {
+      "types": "./dist/vue/components/DataMosh.vue.d.ts",
+      "import": "./dist/vue/DataMosh.js"
+    },
+    "./vue/DiamondGradient": {
+      "types": "./dist/vue/components/DiamondGradient.vue.d.ts",
+      "import": "./dist/vue/DiamondGradient.js"
+    },
+    "./vue/DiamondWipe": {
+      "types": "./dist/vue/components/DiamondWipe.vue.d.ts",
+      "import": "./dist/vue/DiamondWipe.js"
+    },
+    "./vue/DiffuseBlur": {
+      "types": "./dist/vue/components/DiffuseBlur.vue.d.ts",
+      "import": "./dist/vue/DiffuseBlur.js"
+    },
+    "./vue/DisplacementMap": {
+      "types": "./dist/vue/components/DisplacementMap.vue.d.ts",
+      "import": "./dist/vue/DisplacementMap.js"
+    },
+    "./vue/Dither": {
+      "types": "./dist/vue/components/Dither.vue.d.ts",
+      "import": "./dist/vue/Dither.js"
+    },
+    "./vue/DotGrid": {
+      "types": "./dist/vue/components/DotGrid.vue.d.ts",
+      "import": "./dist/vue/DotGrid.js"
+    },
+    "./vue/DropShadow": {
+      "types": "./dist/vue/components/DropShadow.vue.d.ts",
+      "import": "./dist/vue/DropShadow.js"
+    },
+    "./vue/Duotone": {
+      "types": "./dist/vue/components/Duotone.vue.d.ts",
+      "import": "./dist/vue/Duotone.js"
+    },
+    "./vue/Ellipse": {
+      "types": "./dist/vue/components/Ellipse.vue.d.ts",
+      "import": "./dist/vue/Ellipse.js"
+    },
+    "./vue/Emboss": {
+      "types": "./dist/vue/components/Emboss.vue.d.ts",
+      "import": "./dist/vue/Emboss.js"
+    },
+    "./vue/Engraving": {
+      "types": "./dist/vue/components/Engraving.vue.d.ts",
+      "import": "./dist/vue/Engraving.js"
+    },
+    "./vue/ErosionNoise": {
+      "types": "./dist/vue/components/ErosionNoise.vue.d.ts",
+      "import": "./dist/vue/ErosionNoise.js"
+    },
+    "./vue/Exposure": {
+      "types": "./dist/vue/components/Exposure.vue.d.ts",
+      "import": "./dist/vue/Exposure.js"
+    },
+    "./vue/FallingLines": {
+      "types": "./dist/vue/components/FallingLines.vue.d.ts",
+      "import": "./dist/vue/FallingLines.js"
+    },
+    "./vue/FilmGrain": {
+      "types": "./dist/vue/components/FilmGrain.vue.d.ts",
+      "import": "./dist/vue/FilmGrain.js"
+    },
+    "./vue/FilmStock": {
+      "types": "./dist/vue/components/FilmStock.vue.d.ts",
+      "import": "./dist/vue/FilmStock.js"
+    },
+    "./vue/Flip": {
+      "types": "./dist/vue/components/Flip.vue.d.ts",
+      "import": "./dist/vue/Flip.js"
+    },
+    "./vue/FloatingParticles": {
+      "types": "./dist/vue/components/FloatingParticles.vue.d.ts",
+      "import": "./dist/vue/FloatingParticles.js"
+    },
+    "./vue/FlowField": {
+      "types": "./dist/vue/components/FlowField.vue.d.ts",
+      "import": "./dist/vue/FlowField.js"
+    },
+    "./vue/Flower": {
+      "types": "./dist/vue/components/Flower.vue.d.ts",
+      "import": "./dist/vue/Flower.js"
+    },
+    "./vue/FlowingGradient": {
+      "types": "./dist/vue/components/FlowingGradient.vue.d.ts",
+      "import": "./dist/vue/FlowingGradient.js"
+    },
+    "./vue/FlutedGlass": {
+      "types": "./dist/vue/components/FlutedGlass.vue.d.ts",
+      "import": "./dist/vue/FlutedGlass.js"
+    },
+    "./vue/Fog": {
+      "types": "./dist/vue/components/Fog.vue.d.ts",
+      "import": "./dist/vue/Fog.js"
+    },
+    "./vue/Form3D": {
+      "types": "./dist/vue/components/Form3D.vue.d.ts",
+      "import": "./dist/vue/Form3D.js"
+    },
+    "./vue/FractalNoise": {
+      "types": "./dist/vue/components/FractalNoise.vue.d.ts",
+      "import": "./dist/vue/FractalNoise.js"
+    },
+    "./vue/Frost": {
+      "types": "./dist/vue/components/Frost.vue.d.ts",
+      "import": "./dist/vue/Frost.js"
+    },
+    "./vue/GaborNoise": {
+      "types": "./dist/vue/components/GaborNoise.vue.d.ts",
+      "import": "./dist/vue/GaborNoise.js"
+    },
+    "./vue/Glass": {
+      "types": "./dist/vue/components/Glass.vue.d.ts",
+      "import": "./dist/vue/Glass.js"
+    },
+    "./vue/GlassTiles": {
+      "types": "./dist/vue/components/GlassTiles.vue.d.ts",
+      "import": "./dist/vue/GlassTiles.js"
+    },
+    "./vue/Glitch": {
+      "types": "./dist/vue/components/Glitch.vue.d.ts",
+      "import": "./dist/vue/Glitch.js"
+    },
+    "./vue/Glow": {
+      "types": "./dist/vue/components/Glow.vue.d.ts",
+      "import": "./dist/vue/Glow.js"
+    },
+    "./vue/Godrays": {
+      "types": "./dist/vue/components/Godrays.vue.d.ts",
+      "import": "./dist/vue/Godrays.js"
+    },
+    "./vue/Goo": {
+      "types": "./dist/vue/components/Goo.vue.d.ts",
+      "import": "./dist/vue/Goo.js"
+    },
+    "./vue/GradientMap": {
+      "types": "./dist/vue/components/GradientMap.vue.d.ts",
+      "import": "./dist/vue/GradientMap.js"
+    },
+    "./vue/Grayscale": {
+      "types": "./dist/vue/components/Grayscale.vue.d.ts",
+      "import": "./dist/vue/Grayscale.js"
+    },
+    "./vue/Grid": {
+      "types": "./dist/vue/components/Grid.vue.d.ts",
+      "import": "./dist/vue/Grid.js"
+    },
+    "./vue/GridDistortion": {
+      "types": "./dist/vue/components/GridDistortion.vue.d.ts",
+      "import": "./dist/vue/GridDistortion.js"
+    },
+    "./vue/Group": {
+      "types": "./dist/vue/components/Group.vue.d.ts",
+      "import": "./dist/vue/Group.js"
+    },
+    "./vue/HTMLInCanvas": {
+      "types": "./dist/vue/components/HTMLInCanvas.vue.d.ts",
+      "import": "./dist/vue/HTMLInCanvas.js"
+    },
+    "./vue/DOMTexture": {
+      "types": "./dist/vue/components/HTMLInCanvas.vue.d.ts",
+      "import": "./dist/vue/HTMLInCanvas.js"
+    },
+    "./vue/Halftone": {
+      "types": "./dist/vue/components/Halftone.vue.d.ts",
+      "import": "./dist/vue/Halftone.js"
+    },
+    "./vue/Heart": {
+      "types": "./dist/vue/components/Heart.vue.d.ts",
+      "import": "./dist/vue/Heart.js"
+    },
+    "./vue/Heatmap": {
+      "types": "./dist/vue/components/Heatmap.vue.d.ts",
+      "import": "./dist/vue/Heatmap.js"
+    },
+    "./vue/HexGrid": {
+      "types": "./dist/vue/components/HexGrid.vue.d.ts",
+      "import": "./dist/vue/HexGrid.js"
+    },
+    "./vue/Hologram": {
+      "types": "./dist/vue/components/Hologram.vue.d.ts",
+      "import": "./dist/vue/Hologram.js"
+    },
+    "./vue/Holographic": {
+      "types": "./dist/vue/components/Holographic.vue.d.ts",
+      "import": "./dist/vue/Holographic.js"
+    },
+    "./vue/HueShift": {
+      "types": "./dist/vue/components/HueShift.vue.d.ts",
+      "import": "./dist/vue/HueShift.js"
+    },
+    "./vue/ImageTexture": {
+      "types": "./dist/vue/components/ImageTexture.vue.d.ts",
+      "import": "./dist/vue/ImageTexture.js"
+    },
+    "./vue/InkFlow": {
+      "types": "./dist/vue/components/InkFlow.vue.d.ts",
+      "import": "./dist/vue/InkFlow.js"
+    },
+    "./vue/Invert": {
+      "types": "./dist/vue/components/Invert.vue.d.ts",
+      "import": "./dist/vue/Invert.js"
+    },
+    "./vue/IrisWipe": {
+      "types": "./dist/vue/components/IrisWipe.vue.d.ts",
+      "import": "./dist/vue/IrisWipe.js"
+    },
+    "./vue/Irradiance": {
+      "types": "./dist/vue/components/Irradiance.vue.d.ts",
+      "import": "./dist/vue/Irradiance.js"
+    },
+    "./vue/IsometricCubes": {
+      "types": "./dist/vue/components/IsometricCubes.vue.d.ts",
+      "import": "./dist/vue/IsometricCubes.js"
+    },
+    "./vue/Kaleidoscope": {
+      "types": "./dist/vue/components/Kaleidoscope.vue.d.ts",
+      "import": "./dist/vue/Kaleidoscope.js"
+    },
+    "./vue/KeyFrames": {
+      "types": "./dist/vue/components/KeyFrames.vue.d.ts",
+      "import": "./dist/vue/KeyFrames.js"
+    },
+    "./vue/LensDistortion": {
+      "types": "./dist/vue/components/LensDistortion.vue.d.ts",
+      "import": "./dist/vue/LensDistortion.js"
+    },
+    "./vue/LensFlare": {
+      "types": "./dist/vue/components/LensFlare.vue.d.ts",
+      "import": "./dist/vue/LensFlare.js"
+    },
+    "./vue/LightEdge": {
+      "types": "./dist/vue/components/LightEdge.vue.d.ts",
+      "import": "./dist/vue/LightEdge.js"
+    },
+    "./vue/LightLeak": {
+      "types": "./dist/vue/components/LightLeak.vue.d.ts",
+      "import": "./dist/vue/LightLeak.js"
+    },
+    "./vue/Line": {
+      "types": "./dist/vue/components/Line.vue.d.ts",
+      "import": "./dist/vue/Line.js"
+    },
+    "./vue/LinearBlur": {
+      "types": "./dist/vue/components/LinearBlur.vue.d.ts",
+      "import": "./dist/vue/LinearBlur.js"
+    },
+    "./vue/LinearGradient": {
+      "types": "./dist/vue/components/LinearGradient.vue.d.ts",
+      "import": "./dist/vue/LinearGradient.js"
+    },
+    "./vue/LinearWipe": {
+      "types": "./dist/vue/components/LinearWipe.vue.d.ts",
+      "import": "./dist/vue/LinearWipe.js"
+    },
+    "./vue/LiquidMetal": {
+      "types": "./dist/vue/components/LiquidMetal.vue.d.ts",
+      "import": "./dist/vue/LiquidMetal.js"
+    },
+    "./vue/Liquify": {
+      "types": "./dist/vue/components/Liquify.vue.d.ts",
+      "import": "./dist/vue/Liquify.js"
+    },
+    "./vue/MagneticFilings": {
+      "types": "./dist/vue/components/MagneticFilings.vue.d.ts",
+      "import": "./dist/vue/MagneticFilings.js"
+    },
+    "./vue/Marble": {
+      "types": "./dist/vue/components/Marble.vue.d.ts",
+      "import": "./dist/vue/Marble.js"
+    },
+    "./vue/MeshGradient": {
+      "types": "./dist/vue/components/MeshGradient.vue.d.ts",
+      "import": "./dist/vue/MeshGradient.js"
+    },
+    "./vue/Mirror": {
+      "types": "./dist/vue/components/Mirror.vue.d.ts",
+      "import": "./dist/vue/Mirror.js"
+    },
+    "./vue/MultiPointGradient": {
+      "types": "./dist/vue/components/MultiPointGradient.vue.d.ts",
+      "import": "./dist/vue/MultiPointGradient.js"
+    },
+    "./vue/Nebula": {
+      "types": "./dist/vue/components/Nebula.vue.d.ts",
+      "import": "./dist/vue/Nebula.js"
+    },
+    "./vue/Neon": {
+      "types": "./dist/vue/components/Neon.vue.d.ts",
+      "import": "./dist/vue/Neon.js"
+    },
+    "./vue/NoiseDissolve": {
+      "types": "./dist/vue/components/NoiseDissolve.vue.d.ts",
+      "import": "./dist/vue/NoiseDissolve.js"
+    },
+    "./vue/ObjectTracker": {
+      "types": "./dist/vue/components/ObjectTracker.vue.d.ts",
+      "import": "./dist/vue/ObjectTracker.js"
+    },
+    "./vue/Obsidian": {
+      "types": "./dist/vue/components/Obsidian.vue.d.ts",
+      "import": "./dist/vue/Obsidian.js"
+    },
+    "./vue/PagePeel": {
+      "types": "./dist/vue/components/PagePeel.vue.d.ts",
+      "import": "./dist/vue/PagePeel.js"
+    },
+    "./vue/Paper": {
+      "types": "./dist/vue/components/Paper.vue.d.ts",
+      "import": "./dist/vue/Paper.js"
+    },
+    "./vue/Parallelogram": {
+      "types": "./dist/vue/components/Parallelogram.vue.d.ts",
+      "import": "./dist/vue/Parallelogram.js"
+    },
+    "./vue/ParticleField": {
+      "types": "./dist/vue/components/ParticleField.vue.d.ts",
+      "import": "./dist/vue/ParticleField.js"
+    },
+    "./vue/ParticleFlow": {
+      "types": "./dist/vue/components/ParticleFlow.vue.d.ts",
+      "import": "./dist/vue/ParticleFlow.js"
+    },
+    "./vue/Particles": {
+      "types": "./dist/vue/components/Particles.vue.d.ts",
+      "import": "./dist/vue/Particles.js"
+    },
+    "./vue/PerlinNoise": {
+      "types": "./dist/vue/components/PerlinNoise.vue.d.ts",
+      "import": "./dist/vue/PerlinNoise.js"
+    },
+    "./vue/Perspective": {
+      "types": "./dist/vue/components/Perspective.vue.d.ts",
+      "import": "./dist/vue/Perspective.js"
+    },
+    "./vue/PixelSort": {
+      "types": "./dist/vue/components/PixelSort.vue.d.ts",
+      "import": "./dist/vue/PixelSort.js"
+    },
+    "./vue/PixelThrow": {
+      "types": "./dist/vue/components/PixelThrow.vue.d.ts",
+      "import": "./dist/vue/PixelThrow.js"
+    },
+    "./vue/Pixelate": {
+      "types": "./dist/vue/components/Pixelate.vue.d.ts",
+      "import": "./dist/vue/Pixelate.js"
+    },
+    "./vue/Plasma": {
+      "types": "./dist/vue/components/Plasma.vue.d.ts",
+      "import": "./dist/vue/Plasma.js"
+    },
+    "./vue/Plastic": {
+      "types": "./dist/vue/components/Plastic.vue.d.ts",
+      "import": "./dist/vue/Plastic.js"
+    },
+    "./vue/PolarCoordinates": {
+      "types": "./dist/vue/components/PolarCoordinates.vue.d.ts",
+      "import": "./dist/vue/PolarCoordinates.js"
+    },
+    "./vue/Polygon": {
+      "types": "./dist/vue/components/Polygon.vue.d.ts",
+      "import": "./dist/vue/Polygon.js"
+    },
+    "./vue/Posterize": {
+      "types": "./dist/vue/components/Posterize.vue.d.ts",
+      "import": "./dist/vue/Posterize.js"
+    },
+    "./vue/Prism": {
+      "types": "./dist/vue/components/Prism.vue.d.ts",
+      "import": "./dist/vue/Prism.js"
+    },
+    "./vue/PrismaticGlass": {
+      "types": "./dist/vue/components/PrismaticGlass.vue.d.ts",
+      "import": "./dist/vue/PrismaticGlass.js"
+    },
+    "./vue/ProgressiveBlur": {
+      "types": "./dist/vue/components/ProgressiveBlur.vue.d.ts",
+      "import": "./dist/vue/ProgressiveBlur.js"
+    },
+    "./vue/RadialGradient": {
+      "types": "./dist/vue/components/RadialGradient.vue.d.ts",
+      "import": "./dist/vue/RadialGradient.js"
+    },
+    "./vue/RadialWipe": {
+      "types": "./dist/vue/components/RadialWipe.vue.d.ts",
+      "import": "./dist/vue/RadialWipe.js"
+    },
+    "./vue/RandomBars": {
+      "types": "./dist/vue/components/RandomBars.vue.d.ts",
+      "import": "./dist/vue/RandomBars.js"
+    },
+    "./vue/ReactionDiffusion": {
+      "types": "./dist/vue/components/ReactionDiffusion.vue.d.ts",
+      "import": "./dist/vue/ReactionDiffusion.js"
+    },
+    "./vue/RectangularCoordinates": {
+      "types": "./dist/vue/components/RectangularCoordinates.vue.d.ts",
+      "import": "./dist/vue/RectangularCoordinates.js"
+    },
+    "./vue/ReflectivePlane": {
+      "types": "./dist/vue/components/ReflectivePlane.vue.d.ts",
+      "import": "./dist/vue/ReflectivePlane.js"
+    },
+    "./vue/Repeater": {
+      "types": "./dist/vue/components/Repeater.vue.d.ts",
+      "import": "./dist/vue/Repeater.js"
+    },
+    "./vue/Ring": {
+      "types": "./dist/vue/components/Ring.vue.d.ts",
+      "import": "./dist/vue/Ring.js"
+    },
+    "./vue/RippleWipe": {
+      "types": "./dist/vue/components/RippleWipe.vue.d.ts",
+      "import": "./dist/vue/RippleWipe.js"
+    },
+    "./vue/Ripples": {
+      "types": "./dist/vue/components/Ripples.vue.d.ts",
+      "import": "./dist/vue/Ripples.js"
+    },
+    "./vue/RoundedRect": {
+      "types": "./dist/vue/components/RoundedRect.vue.d.ts",
+      "import": "./dist/vue/RoundedRect.js"
+    },
+    "./vue/Satin": {
+      "types": "./dist/vue/components/Satin.vue.d.ts",
+      "import": "./dist/vue/Satin.js"
+    },
+    "./vue/Saturation": {
+      "types": "./dist/vue/components/Saturation.vue.d.ts",
+      "import": "./dist/vue/Saturation.js"
+    },
+    "./vue/Scratches": {
+      "types": "./dist/vue/components/Scratches.vue.d.ts",
+      "import": "./dist/vue/Scratches.js"
+    },
+    "./vue/Sharpness": {
+      "types": "./dist/vue/components/Sharpness.vue.d.ts",
+      "import": "./dist/vue/Sharpness.js"
+    },
+    "./vue/Shatter": {
+      "types": "./dist/vue/components/Shatter.vue.d.ts",
+      "import": "./dist/vue/Shatter.js"
+    },
+    "./vue/SimplexNoise": {
+      "types": "./dist/vue/components/SimplexNoise.vue.d.ts",
+      "import": "./dist/vue/SimplexNoise.js"
+    },
+    "./vue/SineWave": {
+      "types": "./dist/vue/components/SineWave.vue.d.ts",
+      "import": "./dist/vue/SineWave.js"
+    },
+    "./vue/SliceWipe": {
+      "types": "./dist/vue/components/SliceWipe.vue.d.ts",
+      "import": "./dist/vue/SliceWipe.js"
+    },
+    "./vue/Smoke": {
+      "types": "./dist/vue/components/Smoke.vue.d.ts",
+      "import": "./dist/vue/Smoke.js"
+    },
+    "./vue/SmokeFill": {
+      "types": "./dist/vue/components/SmokeFill.vue.d.ts",
+      "import": "./dist/vue/SmokeFill.js"
+    },
+    "./vue/SmokeFlow": {
+      "types": "./dist/vue/components/SmokeFlow.vue.d.ts",
+      "import": "./dist/vue/SmokeFlow.js"
+    },
+    "./vue/Solarize": {
+      "types": "./dist/vue/components/Solarize.vue.d.ts",
+      "import": "./dist/vue/Solarize.js"
+    },
+    "./vue/SolidColor": {
+      "types": "./dist/vue/components/SolidColor.vue.d.ts",
+      "import": "./dist/vue/SolidColor.js"
+    },
+    "./vue/Sparkle": {
+      "types": "./dist/vue/components/Sparkle.vue.d.ts",
+      "import": "./dist/vue/Sparkle.js"
+    },
+    "./vue/Spherize": {
+      "types": "./dist/vue/components/Spherize.vue.d.ts",
+      "import": "./dist/vue/Spherize.js"
+    },
+    "./vue/Spiral": {
+      "types": "./dist/vue/components/Spiral.vue.d.ts",
+      "import": "./dist/vue/Spiral.js"
+    },
+    "./vue/Star": {
+      "types": "./dist/vue/components/Star.vue.d.ts",
+      "import": "./dist/vue/Star.js"
+    },
+    "./vue/Stone": {
+      "types": "./dist/vue/components/Stone.vue.d.ts",
+      "import": "./dist/vue/Stone.js"
+    },
+    "./vue/Strands": {
+      "types": "./dist/vue/components/Strands.vue.d.ts",
+      "import": "./dist/vue/Strands.js"
+    },
+    "./vue/Stretch": {
+      "types": "./dist/vue/components/Stretch.vue.d.ts",
+      "import": "./dist/vue/Stretch.js"
+    },
+    "./vue/Stripes": {
+      "types": "./dist/vue/components/Stripes.vue.d.ts",
+      "import": "./dist/vue/Stripes.js"
+    },
+    "./vue/StudioBackground": {
+      "types": "./dist/vue/components/StudioBackground.vue.d.ts",
+      "import": "./dist/vue/StudioBackground.js"
+    },
+    "./vue/SunBurst": {
+      "types": "./dist/vue/components/SunBurst.vue.d.ts",
+      "import": "./dist/vue/SunBurst.js"
+    },
+    "./vue/Surface3D": {
+      "types": "./dist/vue/components/Surface3D.vue.d.ts",
+      "import": "./dist/vue/Surface3D.js"
+    },
+    "./vue/Swirl": {
+      "types": "./dist/vue/components/Swirl.vue.d.ts",
+      "import": "./dist/vue/Swirl.js"
+    },
+    "./vue/Teardrop": {
+      "types": "./dist/vue/components/Teardrop.vue.d.ts",
+      "import": "./dist/vue/Teardrop.js"
+    },
+    "./vue/Text": {
+      "types": "./dist/vue/components/Text.vue.d.ts",
+      "import": "./dist/vue/Text.js"
+    },
+    "./vue/ThinFilm": {
+      "types": "./dist/vue/components/ThinFilm.vue.d.ts",
+      "import": "./dist/vue/ThinFilm.js"
+    },
+    "./vue/TiltShift": {
+      "types": "./dist/vue/components/TiltShift.vue.d.ts",
+      "import": "./dist/vue/TiltShift.js"
+    },
+    "./vue/TimeTrail": {
+      "types": "./dist/vue/components/TimeTrail.vue.d.ts",
+      "import": "./dist/vue/TimeTrail.js"
+    },
+    "./vue/Tint": {
+      "types": "./dist/vue/components/Tint.vue.d.ts",
+      "import": "./dist/vue/Tint.js"
+    },
+    "./vue/Trapezoid": {
+      "types": "./dist/vue/components/Trapezoid.vue.d.ts",
+      "import": "./dist/vue/Trapezoid.js"
+    },
+    "./vue/TriangularGrid": {
+      "types": "./dist/vue/components/TriangularGrid.vue.d.ts",
+      "import": "./dist/vue/TriangularGrid.js"
+    },
+    "./vue/Tritone": {
+      "types": "./dist/vue/components/Tritone.vue.d.ts",
+      "import": "./dist/vue/Tritone.js"
+    },
+    "./vue/Truchet": {
+      "types": "./dist/vue/components/Truchet.vue.d.ts",
+      "import": "./dist/vue/Truchet.js"
+    },
+    "./vue/Twirl": {
+      "types": "./dist/vue/components/Twirl.vue.d.ts",
+      "import": "./dist/vue/Twirl.js"
+    },
+    "./vue/VHS": {
+      "types": "./dist/vue/components/VHS.vue.d.ts",
+      "import": "./dist/vue/VHS.js"
+    },
+    "./vue/VenetianBlinds": {
+      "types": "./dist/vue/components/VenetianBlinds.vue.d.ts",
+      "import": "./dist/vue/VenetianBlinds.js"
+    },
+    "./vue/Vesica": {
+      "types": "./dist/vue/components/Vesica.vue.d.ts",
+      "import": "./dist/vue/Vesica.js"
+    },
+    "./vue/Vibrance": {
+      "types": "./dist/vue/components/Vibrance.vue.d.ts",
+      "import": "./dist/vue/Vibrance.js"
+    },
+    "./vue/VideoTexture": {
+      "types": "./dist/vue/components/VideoTexture.vue.d.ts",
+      "import": "./dist/vue/VideoTexture.js"
+    },
+    "./vue/Vignette": {
+      "types": "./dist/vue/components/Vignette.vue.d.ts",
+      "import": "./dist/vue/Vignette.js"
+    },
+    "./vue/Voronoi": {
+      "types": "./dist/vue/components/Voronoi.vue.d.ts",
+      "import": "./dist/vue/Voronoi.js"
+    },
+    "./vue/Voxels": {
+      "types": "./dist/vue/components/Voxels.vue.d.ts",
+      "import": "./dist/vue/Voxels.js"
+    },
+    "./vue/Water": {
+      "types": "./dist/vue/components/Water.vue.d.ts",
+      "import": "./dist/vue/Water.js"
+    },
+    "./vue/Watercolor": {
+      "types": "./dist/vue/components/Watercolor.vue.d.ts",
+      "import": "./dist/vue/Watercolor.js"
+    },
+    "./vue/WaveDistortion": {
+      "types": "./dist/vue/components/WaveDistortion.vue.d.ts",
+      "import": "./dist/vue/WaveDistortion.js"
+    },
+    "./vue/Waveform": {
+      "types": "./dist/vue/components/Waveform.vue.d.ts",
+      "import": "./dist/vue/Waveform.js"
+    },
+    "./vue/WaveletNoise": {
+      "types": "./dist/vue/components/WaveletNoise.vue.d.ts",
+      "import": "./dist/vue/WaveletNoise.js"
+    },
+    "./vue/Weave": {
+      "types": "./dist/vue/components/Weave.vue.d.ts",
+      "import": "./dist/vue/Weave.js"
+    },
+    "./vue/WebcamTexture": {
+      "types": "./dist/vue/components/WebcamTexture.vue.d.ts",
+      "import": "./dist/vue/WebcamTexture.js"
+    },
+    "./vue/Wool": {
+      "types": "./dist/vue/components/Wool.vue.d.ts",
+      "import": "./dist/vue/Wool.js"
+    },
+    "./vue/WorleyNoise": {
+      "types": "./dist/vue/components/WorleyNoise.vue.d.ts",
+      "import": "./dist/vue/WorleyNoise.js"
+    },
+    "./vue/ZoomBlur": {
+      "types": "./dist/vue/components/ZoomBlur.vue.d.ts",
+      "import": "./dist/vue/ZoomBlur.js"
+    },
+    "./vue/Shader": {
+      "types": "./dist/vue/engine/Shader.vue.d.ts",
+      "import": "./dist/vue/Shader.js"
     }
   },
   "typesVersions": {
@@ -1956,6 +3580,1224 @@
       ],
       "core/*": [
         "./dist/core/shaders/*/index.d.ts"
+      ],
+      "react/AngularBlur": [
+        "./dist/react/components/AngularBlur.d.ts"
+      ],
+      "react/Arc": [
+        "./dist/react/components/Arc.d.ts"
+      ],
+      "react/Ascii": [
+        "./dist/react/components/Ascii.d.ts"
+      ],
+      "react/Aurora": [
+        "./dist/react/components/Aurora.d.ts"
+      ],
+      "react/BarShift": [
+        "./dist/react/components/BarShift.d.ts"
+      ],
+      "react/BarnDoors": [
+        "./dist/react/components/BarnDoors.d.ts"
+      ],
+      "react/Beam": [
+        "./dist/react/components/Beam.d.ts"
+      ],
+      "react/Bend": [
+        "./dist/react/components/Bend.d.ts"
+      ],
+      "react/Blob": [
+        "./dist/react/components/Blob.d.ts"
+      ],
+      "react/BlockDissolve": [
+        "./dist/react/components/BlockDissolve.d.ts"
+      ],
+      "react/BlockNoise": [
+        "./dist/react/components/BlockNoise.d.ts"
+      ],
+      "react/BlueNoise": [
+        "./dist/react/components/BlueNoise.d.ts"
+      ],
+      "react/Blur": [
+        "./dist/react/components/Blur.d.ts"
+      ],
+      "react/Boids": [
+        "./dist/react/components/Boids.d.ts"
+      ],
+      "react/BokehBlur": [
+        "./dist/react/components/BokehBlur.d.ts"
+      ],
+      "react/BrickPattern": [
+        "./dist/react/components/BrickPattern.d.ts"
+      ],
+      "react/BrightnessContrast": [
+        "./dist/react/components/BrightnessContrast.d.ts"
+      ],
+      "react/BrushedMetal": [
+        "./dist/react/components/BrushedMetal.d.ts"
+      ],
+      "react/Bulge": [
+        "./dist/react/components/Bulge.d.ts"
+      ],
+      "react/CRTScreen": [
+        "./dist/react/components/CRTScreen.d.ts"
+      ],
+      "react/CarbonFiber": [
+        "./dist/react/components/CarbonFiber.d.ts"
+      ],
+      "react/Chalkboard": [
+        "./dist/react/components/Chalkboard.d.ts"
+      ],
+      "react/ChannelBlur": [
+        "./dist/react/components/ChannelBlur.d.ts"
+      ],
+      "react/CheckerWipe": [
+        "./dist/react/components/CheckerWipe.d.ts"
+      ],
+      "react/Checkerboard": [
+        "./dist/react/components/Checkerboard.d.ts"
+      ],
+      "react/Chevron": [
+        "./dist/react/components/Chevron.d.ts"
+      ],
+      "react/ChromaFlow": [
+        "./dist/react/components/ChromaFlow.d.ts"
+      ],
+      "react/ChromaticAberration": [
+        "./dist/react/components/ChromaticAberration.d.ts"
+      ],
+      "react/Chrome": [
+        "./dist/react/components/Chrome.d.ts"
+      ],
+      "react/Circle": [
+        "./dist/react/components/Circle.d.ts"
+      ],
+      "react/ColorWheel": [
+        "./dist/react/components/ColorWheel.d.ts"
+      ],
+      "react/CompressionArtifacts": [
+        "./dist/react/components/CompressionArtifacts.d.ts"
+      ],
+      "react/ConcentricSpin": [
+        "./dist/react/components/ConcentricSpin.d.ts"
+      ],
+      "react/ConicGradient": [
+        "./dist/react/components/ConicGradient.d.ts"
+      ],
+      "react/ContourLines": [
+        "./dist/react/components/ContourLines.d.ts"
+      ],
+      "react/CornerPin": [
+        "./dist/react/components/CornerPin.d.ts"
+      ],
+      "react/Crescent": [
+        "./dist/react/components/Crescent.d.ts"
+      ],
+      "react/Cross": [
+        "./dist/react/components/Cross.d.ts"
+      ],
+      "react/Crystal": [
+        "./dist/react/components/Crystal.d.ts"
+      ],
+      "react/CurlNoise": [
+        "./dist/react/components/CurlNoise.d.ts"
+      ],
+      "react/CursorRipples": [
+        "./dist/react/components/CursorRipples.d.ts"
+      ],
+      "react/CursorTrail": [
+        "./dist/react/components/CursorTrail.d.ts"
+      ],
+      "react/DataMosh": [
+        "./dist/react/components/DataMosh.d.ts"
+      ],
+      "react/DiamondGradient": [
+        "./dist/react/components/DiamondGradient.d.ts"
+      ],
+      "react/DiamondWipe": [
+        "./dist/react/components/DiamondWipe.d.ts"
+      ],
+      "react/DiffuseBlur": [
+        "./dist/react/components/DiffuseBlur.d.ts"
+      ],
+      "react/DisplacementMap": [
+        "./dist/react/components/DisplacementMap.d.ts"
+      ],
+      "react/Dither": [
+        "./dist/react/components/Dither.d.ts"
+      ],
+      "react/DotGrid": [
+        "./dist/react/components/DotGrid.d.ts"
+      ],
+      "react/DropShadow": [
+        "./dist/react/components/DropShadow.d.ts"
+      ],
+      "react/Duotone": [
+        "./dist/react/components/Duotone.d.ts"
+      ],
+      "react/Ellipse": [
+        "./dist/react/components/Ellipse.d.ts"
+      ],
+      "react/Emboss": [
+        "./dist/react/components/Emboss.d.ts"
+      ],
+      "react/Engraving": [
+        "./dist/react/components/Engraving.d.ts"
+      ],
+      "react/ErosionNoise": [
+        "./dist/react/components/ErosionNoise.d.ts"
+      ],
+      "react/Exposure": [
+        "./dist/react/components/Exposure.d.ts"
+      ],
+      "react/FallingLines": [
+        "./dist/react/components/FallingLines.d.ts"
+      ],
+      "react/FilmGrain": [
+        "./dist/react/components/FilmGrain.d.ts"
+      ],
+      "react/FilmStock": [
+        "./dist/react/components/FilmStock.d.ts"
+      ],
+      "react/Flip": [
+        "./dist/react/components/Flip.d.ts"
+      ],
+      "react/FloatingParticles": [
+        "./dist/react/components/FloatingParticles.d.ts"
+      ],
+      "react/FlowField": [
+        "./dist/react/components/FlowField.d.ts"
+      ],
+      "react/Flower": [
+        "./dist/react/components/Flower.d.ts"
+      ],
+      "react/FlowingGradient": [
+        "./dist/react/components/FlowingGradient.d.ts"
+      ],
+      "react/FlutedGlass": [
+        "./dist/react/components/FlutedGlass.d.ts"
+      ],
+      "react/Fog": [
+        "./dist/react/components/Fog.d.ts"
+      ],
+      "react/Form3D": [
+        "./dist/react/components/Form3D.d.ts"
+      ],
+      "react/FractalNoise": [
+        "./dist/react/components/FractalNoise.d.ts"
+      ],
+      "react/Frost": [
+        "./dist/react/components/Frost.d.ts"
+      ],
+      "react/GaborNoise": [
+        "./dist/react/components/GaborNoise.d.ts"
+      ],
+      "react/Glass": [
+        "./dist/react/components/Glass.d.ts"
+      ],
+      "react/GlassTiles": [
+        "./dist/react/components/GlassTiles.d.ts"
+      ],
+      "react/Glitch": [
+        "./dist/react/components/Glitch.d.ts"
+      ],
+      "react/Glow": [
+        "./dist/react/components/Glow.d.ts"
+      ],
+      "react/Godrays": [
+        "./dist/react/components/Godrays.d.ts"
+      ],
+      "react/Goo": [
+        "./dist/react/components/Goo.d.ts"
+      ],
+      "react/GradientMap": [
+        "./dist/react/components/GradientMap.d.ts"
+      ],
+      "react/Grayscale": [
+        "./dist/react/components/Grayscale.d.ts"
+      ],
+      "react/Grid": [
+        "./dist/react/components/Grid.d.ts"
+      ],
+      "react/GridDistortion": [
+        "./dist/react/components/GridDistortion.d.ts"
+      ],
+      "react/Group": [
+        "./dist/react/components/Group.d.ts"
+      ],
+      "react/HTMLInCanvas": [
+        "./dist/react/components/HTMLInCanvas.d.ts"
+      ],
+      "react/DOMTexture": [
+        "./dist/react/components/HTMLInCanvas.d.ts"
+      ],
+      "react/Halftone": [
+        "./dist/react/components/Halftone.d.ts"
+      ],
+      "react/Heart": [
+        "./dist/react/components/Heart.d.ts"
+      ],
+      "react/Heatmap": [
+        "./dist/react/components/Heatmap.d.ts"
+      ],
+      "react/HexGrid": [
+        "./dist/react/components/HexGrid.d.ts"
+      ],
+      "react/Hologram": [
+        "./dist/react/components/Hologram.d.ts"
+      ],
+      "react/Holographic": [
+        "./dist/react/components/Holographic.d.ts"
+      ],
+      "react/HueShift": [
+        "./dist/react/components/HueShift.d.ts"
+      ],
+      "react/ImageTexture": [
+        "./dist/react/components/ImageTexture.d.ts"
+      ],
+      "react/InkFlow": [
+        "./dist/react/components/InkFlow.d.ts"
+      ],
+      "react/Invert": [
+        "./dist/react/components/Invert.d.ts"
+      ],
+      "react/IrisWipe": [
+        "./dist/react/components/IrisWipe.d.ts"
+      ],
+      "react/Irradiance": [
+        "./dist/react/components/Irradiance.d.ts"
+      ],
+      "react/IsometricCubes": [
+        "./dist/react/components/IsometricCubes.d.ts"
+      ],
+      "react/Kaleidoscope": [
+        "./dist/react/components/Kaleidoscope.d.ts"
+      ],
+      "react/KeyFrames": [
+        "./dist/react/components/KeyFrames.d.ts"
+      ],
+      "react/LensDistortion": [
+        "./dist/react/components/LensDistortion.d.ts"
+      ],
+      "react/LensFlare": [
+        "./dist/react/components/LensFlare.d.ts"
+      ],
+      "react/LightEdge": [
+        "./dist/react/components/LightEdge.d.ts"
+      ],
+      "react/LightLeak": [
+        "./dist/react/components/LightLeak.d.ts"
+      ],
+      "react/Line": [
+        "./dist/react/components/Line.d.ts"
+      ],
+      "react/LinearBlur": [
+        "./dist/react/components/LinearBlur.d.ts"
+      ],
+      "react/LinearGradient": [
+        "./dist/react/components/LinearGradient.d.ts"
+      ],
+      "react/LinearWipe": [
+        "./dist/react/components/LinearWipe.d.ts"
+      ],
+      "react/LiquidMetal": [
+        "./dist/react/components/LiquidMetal.d.ts"
+      ],
+      "react/Liquify": [
+        "./dist/react/components/Liquify.d.ts"
+      ],
+      "react/MagneticFilings": [
+        "./dist/react/components/MagneticFilings.d.ts"
+      ],
+      "react/Marble": [
+        "./dist/react/components/Marble.d.ts"
+      ],
+      "react/MeshGradient": [
+        "./dist/react/components/MeshGradient.d.ts"
+      ],
+      "react/Mirror": [
+        "./dist/react/components/Mirror.d.ts"
+      ],
+      "react/MultiPointGradient": [
+        "./dist/react/components/MultiPointGradient.d.ts"
+      ],
+      "react/Nebula": [
+        "./dist/react/components/Nebula.d.ts"
+      ],
+      "react/Neon": [
+        "./dist/react/components/Neon.d.ts"
+      ],
+      "react/NoiseDissolve": [
+        "./dist/react/components/NoiseDissolve.d.ts"
+      ],
+      "react/ObjectTracker": [
+        "./dist/react/components/ObjectTracker.d.ts"
+      ],
+      "react/Obsidian": [
+        "./dist/react/components/Obsidian.d.ts"
+      ],
+      "react/PagePeel": [
+        "./dist/react/components/PagePeel.d.ts"
+      ],
+      "react/Paper": [
+        "./dist/react/components/Paper.d.ts"
+      ],
+      "react/Parallelogram": [
+        "./dist/react/components/Parallelogram.d.ts"
+      ],
+      "react/ParticleField": [
+        "./dist/react/components/ParticleField.d.ts"
+      ],
+      "react/ParticleFlow": [
+        "./dist/react/components/ParticleFlow.d.ts"
+      ],
+      "react/Particles": [
+        "./dist/react/components/Particles.d.ts"
+      ],
+      "react/PerlinNoise": [
+        "./dist/react/components/PerlinNoise.d.ts"
+      ],
+      "react/Perspective": [
+        "./dist/react/components/Perspective.d.ts"
+      ],
+      "react/PixelSort": [
+        "./dist/react/components/PixelSort.d.ts"
+      ],
+      "react/PixelThrow": [
+        "./dist/react/components/PixelThrow.d.ts"
+      ],
+      "react/Pixelate": [
+        "./dist/react/components/Pixelate.d.ts"
+      ],
+      "react/Plasma": [
+        "./dist/react/components/Plasma.d.ts"
+      ],
+      "react/Plastic": [
+        "./dist/react/components/Plastic.d.ts"
+      ],
+      "react/PolarCoordinates": [
+        "./dist/react/components/PolarCoordinates.d.ts"
+      ],
+      "react/Polygon": [
+        "./dist/react/components/Polygon.d.ts"
+      ],
+      "react/Posterize": [
+        "./dist/react/components/Posterize.d.ts"
+      ],
+      "react/Prism": [
+        "./dist/react/components/Prism.d.ts"
+      ],
+      "react/PrismaticGlass": [
+        "./dist/react/components/PrismaticGlass.d.ts"
+      ],
+      "react/ProgressiveBlur": [
+        "./dist/react/components/ProgressiveBlur.d.ts"
+      ],
+      "react/RadialGradient": [
+        "./dist/react/components/RadialGradient.d.ts"
+      ],
+      "react/RadialWipe": [
+        "./dist/react/components/RadialWipe.d.ts"
+      ],
+      "react/RandomBars": [
+        "./dist/react/components/RandomBars.d.ts"
+      ],
+      "react/ReactionDiffusion": [
+        "./dist/react/components/ReactionDiffusion.d.ts"
+      ],
+      "react/RectangularCoordinates": [
+        "./dist/react/components/RectangularCoordinates.d.ts"
+      ],
+      "react/ReflectivePlane": [
+        "./dist/react/components/ReflectivePlane.d.ts"
+      ],
+      "react/Repeater": [
+        "./dist/react/components/Repeater.d.ts"
+      ],
+      "react/Ring": [
+        "./dist/react/components/Ring.d.ts"
+      ],
+      "react/RippleWipe": [
+        "./dist/react/components/RippleWipe.d.ts"
+      ],
+      "react/Ripples": [
+        "./dist/react/components/Ripples.d.ts"
+      ],
+      "react/RoundedRect": [
+        "./dist/react/components/RoundedRect.d.ts"
+      ],
+      "react/Satin": [
+        "./dist/react/components/Satin.d.ts"
+      ],
+      "react/Saturation": [
+        "./dist/react/components/Saturation.d.ts"
+      ],
+      "react/Scratches": [
+        "./dist/react/components/Scratches.d.ts"
+      ],
+      "react/Sharpness": [
+        "./dist/react/components/Sharpness.d.ts"
+      ],
+      "react/Shatter": [
+        "./dist/react/components/Shatter.d.ts"
+      ],
+      "react/SimplexNoise": [
+        "./dist/react/components/SimplexNoise.d.ts"
+      ],
+      "react/SineWave": [
+        "./dist/react/components/SineWave.d.ts"
+      ],
+      "react/SliceWipe": [
+        "./dist/react/components/SliceWipe.d.ts"
+      ],
+      "react/Smoke": [
+        "./dist/react/components/Smoke.d.ts"
+      ],
+      "react/SmokeFill": [
+        "./dist/react/components/SmokeFill.d.ts"
+      ],
+      "react/SmokeFlow": [
+        "./dist/react/components/SmokeFlow.d.ts"
+      ],
+      "react/Solarize": [
+        "./dist/react/components/Solarize.d.ts"
+      ],
+      "react/SolidColor": [
+        "./dist/react/components/SolidColor.d.ts"
+      ],
+      "react/Sparkle": [
+        "./dist/react/components/Sparkle.d.ts"
+      ],
+      "react/Spherize": [
+        "./dist/react/components/Spherize.d.ts"
+      ],
+      "react/Spiral": [
+        "./dist/react/components/Spiral.d.ts"
+      ],
+      "react/Star": [
+        "./dist/react/components/Star.d.ts"
+      ],
+      "react/Stone": [
+        "./dist/react/components/Stone.d.ts"
+      ],
+      "react/Strands": [
+        "./dist/react/components/Strands.d.ts"
+      ],
+      "react/Stretch": [
+        "./dist/react/components/Stretch.d.ts"
+      ],
+      "react/Stripes": [
+        "./dist/react/components/Stripes.d.ts"
+      ],
+      "react/StudioBackground": [
+        "./dist/react/components/StudioBackground.d.ts"
+      ],
+      "react/SunBurst": [
+        "./dist/react/components/SunBurst.d.ts"
+      ],
+      "react/Surface3D": [
+        "./dist/react/components/Surface3D.d.ts"
+      ],
+      "react/Swirl": [
+        "./dist/react/components/Swirl.d.ts"
+      ],
+      "react/Teardrop": [
+        "./dist/react/components/Teardrop.d.ts"
+      ],
+      "react/Text": [
+        "./dist/react/components/Text.d.ts"
+      ],
+      "react/ThinFilm": [
+        "./dist/react/components/ThinFilm.d.ts"
+      ],
+      "react/TiltShift": [
+        "./dist/react/components/TiltShift.d.ts"
+      ],
+      "react/TimeTrail": [
+        "./dist/react/components/TimeTrail.d.ts"
+      ],
+      "react/Tint": [
+        "./dist/react/components/Tint.d.ts"
+      ],
+      "react/Trapezoid": [
+        "./dist/react/components/Trapezoid.d.ts"
+      ],
+      "react/TriangularGrid": [
+        "./dist/react/components/TriangularGrid.d.ts"
+      ],
+      "react/Tritone": [
+        "./dist/react/components/Tritone.d.ts"
+      ],
+      "react/Truchet": [
+        "./dist/react/components/Truchet.d.ts"
+      ],
+      "react/Twirl": [
+        "./dist/react/components/Twirl.d.ts"
+      ],
+      "react/VHS": [
+        "./dist/react/components/VHS.d.ts"
+      ],
+      "react/VenetianBlinds": [
+        "./dist/react/components/VenetianBlinds.d.ts"
+      ],
+      "react/Vesica": [
+        "./dist/react/components/Vesica.d.ts"
+      ],
+      "react/Vibrance": [
+        "./dist/react/components/Vibrance.d.ts"
+      ],
+      "react/VideoTexture": [
+        "./dist/react/components/VideoTexture.d.ts"
+      ],
+      "react/Vignette": [
+        "./dist/react/components/Vignette.d.ts"
+      ],
+      "react/Voronoi": [
+        "./dist/react/components/Voronoi.d.ts"
+      ],
+      "react/Voxels": [
+        "./dist/react/components/Voxels.d.ts"
+      ],
+      "react/Water": [
+        "./dist/react/components/Water.d.ts"
+      ],
+      "react/Watercolor": [
+        "./dist/react/components/Watercolor.d.ts"
+      ],
+      "react/WaveDistortion": [
+        "./dist/react/components/WaveDistortion.d.ts"
+      ],
+      "react/Waveform": [
+        "./dist/react/components/Waveform.d.ts"
+      ],
+      "react/WaveletNoise": [
+        "./dist/react/components/WaveletNoise.d.ts"
+      ],
+      "react/Weave": [
+        "./dist/react/components/Weave.d.ts"
+      ],
+      "react/WebcamTexture": [
+        "./dist/react/components/WebcamTexture.d.ts"
+      ],
+      "react/Wool": [
+        "./dist/react/components/Wool.d.ts"
+      ],
+      "react/WorleyNoise": [
+        "./dist/react/components/WorleyNoise.d.ts"
+      ],
+      "react/ZoomBlur": [
+        "./dist/react/components/ZoomBlur.d.ts"
+      ],
+      "react/Shader": [
+        "./dist/react/engine/Shader.d.ts"
+      ],
+      "vue/AngularBlur": [
+        "./dist/vue/components/AngularBlur.vue.d.ts"
+      ],
+      "vue/Arc": [
+        "./dist/vue/components/Arc.vue.d.ts"
+      ],
+      "vue/Ascii": [
+        "./dist/vue/components/Ascii.vue.d.ts"
+      ],
+      "vue/Aurora": [
+        "./dist/vue/components/Aurora.vue.d.ts"
+      ],
+      "vue/BarShift": [
+        "./dist/vue/components/BarShift.vue.d.ts"
+      ],
+      "vue/BarnDoors": [
+        "./dist/vue/components/BarnDoors.vue.d.ts"
+      ],
+      "vue/Beam": [
+        "./dist/vue/components/Beam.vue.d.ts"
+      ],
+      "vue/Bend": [
+        "./dist/vue/components/Bend.vue.d.ts"
+      ],
+      "vue/Blob": [
+        "./dist/vue/components/Blob.vue.d.ts"
+      ],
+      "vue/BlockDissolve": [
+        "./dist/vue/components/BlockDissolve.vue.d.ts"
+      ],
+      "vue/BlockNoise": [
+        "./dist/vue/components/BlockNoise.vue.d.ts"
+      ],
+      "vue/BlueNoise": [
+        "./dist/vue/components/BlueNoise.vue.d.ts"
+      ],
+      "vue/Blur": [
+        "./dist/vue/components/Blur.vue.d.ts"
+      ],
+      "vue/Boids": [
+        "./dist/vue/components/Boids.vue.d.ts"
+      ],
+      "vue/BokehBlur": [
+        "./dist/vue/components/BokehBlur.vue.d.ts"
+      ],
+      "vue/BrickPattern": [
+        "./dist/vue/components/BrickPattern.vue.d.ts"
+      ],
+      "vue/BrightnessContrast": [
+        "./dist/vue/components/BrightnessContrast.vue.d.ts"
+      ],
+      "vue/BrushedMetal": [
+        "./dist/vue/components/BrushedMetal.vue.d.ts"
+      ],
+      "vue/Bulge": [
+        "./dist/vue/components/Bulge.vue.d.ts"
+      ],
+      "vue/CRTScreen": [
+        "./dist/vue/components/CRTScreen.vue.d.ts"
+      ],
+      "vue/CarbonFiber": [
+        "./dist/vue/components/CarbonFiber.vue.d.ts"
+      ],
+      "vue/Chalkboard": [
+        "./dist/vue/components/Chalkboard.vue.d.ts"
+      ],
+      "vue/ChannelBlur": [
+        "./dist/vue/components/ChannelBlur.vue.d.ts"
+      ],
+      "vue/CheckerWipe": [
+        "./dist/vue/components/CheckerWipe.vue.d.ts"
+      ],
+      "vue/Checkerboard": [
+        "./dist/vue/components/Checkerboard.vue.d.ts"
+      ],
+      "vue/Chevron": [
+        "./dist/vue/components/Chevron.vue.d.ts"
+      ],
+      "vue/ChromaFlow": [
+        "./dist/vue/components/ChromaFlow.vue.d.ts"
+      ],
+      "vue/ChromaticAberration": [
+        "./dist/vue/components/ChromaticAberration.vue.d.ts"
+      ],
+      "vue/Chrome": [
+        "./dist/vue/components/Chrome.vue.d.ts"
+      ],
+      "vue/Circle": [
+        "./dist/vue/components/Circle.vue.d.ts"
+      ],
+      "vue/ColorWheel": [
+        "./dist/vue/components/ColorWheel.vue.d.ts"
+      ],
+      "vue/CompressionArtifacts": [
+        "./dist/vue/components/CompressionArtifacts.vue.d.ts"
+      ],
+      "vue/ConcentricSpin": [
+        "./dist/vue/components/ConcentricSpin.vue.d.ts"
+      ],
+      "vue/ConicGradient": [
+        "./dist/vue/components/ConicGradient.vue.d.ts"
+      ],
+      "vue/ContourLines": [
+        "./dist/vue/components/ContourLines.vue.d.ts"
+      ],
+      "vue/CornerPin": [
+        "./dist/vue/components/CornerPin.vue.d.ts"
+      ],
+      "vue/Crescent": [
+        "./dist/vue/components/Crescent.vue.d.ts"
+      ],
+      "vue/Cross": [
+        "./dist/vue/components/Cross.vue.d.ts"
+      ],
+      "vue/Crystal": [
+        "./dist/vue/components/Crystal.vue.d.ts"
+      ],
+      "vue/CurlNoise": [
+        "./dist/vue/components/CurlNoise.vue.d.ts"
+      ],
+      "vue/CursorRipples": [
+        "./dist/vue/components/CursorRipples.vue.d.ts"
+      ],
+      "vue/CursorTrail": [
+        "./dist/vue/components/CursorTrail.vue.d.ts"
+      ],
+      "vue/DataMosh": [
+        "./dist/vue/components/DataMosh.vue.d.ts"
+      ],
+      "vue/DiamondGradient": [
+        "./dist/vue/components/DiamondGradient.vue.d.ts"
+      ],
+      "vue/DiamondWipe": [
+        "./dist/vue/components/DiamondWipe.vue.d.ts"
+      ],
+      "vue/DiffuseBlur": [
+        "./dist/vue/components/DiffuseBlur.vue.d.ts"
+      ],
+      "vue/DisplacementMap": [
+        "./dist/vue/components/DisplacementMap.vue.d.ts"
+      ],
+      "vue/Dither": [
+        "./dist/vue/components/Dither.vue.d.ts"
+      ],
+      "vue/DotGrid": [
+        "./dist/vue/components/DotGrid.vue.d.ts"
+      ],
+      "vue/DropShadow": [
+        "./dist/vue/components/DropShadow.vue.d.ts"
+      ],
+      "vue/Duotone": [
+        "./dist/vue/components/Duotone.vue.d.ts"
+      ],
+      "vue/Ellipse": [
+        "./dist/vue/components/Ellipse.vue.d.ts"
+      ],
+      "vue/Emboss": [
+        "./dist/vue/components/Emboss.vue.d.ts"
+      ],
+      "vue/Engraving": [
+        "./dist/vue/components/Engraving.vue.d.ts"
+      ],
+      "vue/ErosionNoise": [
+        "./dist/vue/components/ErosionNoise.vue.d.ts"
+      ],
+      "vue/Exposure": [
+        "./dist/vue/components/Exposure.vue.d.ts"
+      ],
+      "vue/FallingLines": [
+        "./dist/vue/components/FallingLines.vue.d.ts"
+      ],
+      "vue/FilmGrain": [
+        "./dist/vue/components/FilmGrain.vue.d.ts"
+      ],
+      "vue/FilmStock": [
+        "./dist/vue/components/FilmStock.vue.d.ts"
+      ],
+      "vue/Flip": [
+        "./dist/vue/components/Flip.vue.d.ts"
+      ],
+      "vue/FloatingParticles": [
+        "./dist/vue/components/FloatingParticles.vue.d.ts"
+      ],
+      "vue/FlowField": [
+        "./dist/vue/components/FlowField.vue.d.ts"
+      ],
+      "vue/Flower": [
+        "./dist/vue/components/Flower.vue.d.ts"
+      ],
+      "vue/FlowingGradient": [
+        "./dist/vue/components/FlowingGradient.vue.d.ts"
+      ],
+      "vue/FlutedGlass": [
+        "./dist/vue/components/FlutedGlass.vue.d.ts"
+      ],
+      "vue/Fog": [
+        "./dist/vue/components/Fog.vue.d.ts"
+      ],
+      "vue/Form3D": [
+        "./dist/vue/components/Form3D.vue.d.ts"
+      ],
+      "vue/FractalNoise": [
+        "./dist/vue/components/FractalNoise.vue.d.ts"
+      ],
+      "vue/Frost": [
+        "./dist/vue/components/Frost.vue.d.ts"
+      ],
+      "vue/GaborNoise": [
+        "./dist/vue/components/GaborNoise.vue.d.ts"
+      ],
+      "vue/Glass": [
+        "./dist/vue/components/Glass.vue.d.ts"
+      ],
+      "vue/GlassTiles": [
+        "./dist/vue/components/GlassTiles.vue.d.ts"
+      ],
+      "vue/Glitch": [
+        "./dist/vue/components/Glitch.vue.d.ts"
+      ],
+      "vue/Glow": [
+        "./dist/vue/components/Glow.vue.d.ts"
+      ],
+      "vue/Godrays": [
+        "./dist/vue/components/Godrays.vue.d.ts"
+      ],
+      "vue/Goo": [
+        "./dist/vue/components/Goo.vue.d.ts"
+      ],
+      "vue/GradientMap": [
+        "./dist/vue/components/GradientMap.vue.d.ts"
+      ],
+      "vue/Grayscale": [
+        "./dist/vue/components/Grayscale.vue.d.ts"
+      ],
+      "vue/Grid": [
+        "./dist/vue/components/Grid.vue.d.ts"
+      ],
+      "vue/GridDistortion": [
+        "./dist/vue/components/GridDistortion.vue.d.ts"
+      ],
+      "vue/Group": [
+        "./dist/vue/components/Group.vue.d.ts"
+      ],
+      "vue/HTMLInCanvas": [
+        "./dist/vue/components/HTMLInCanvas.vue.d.ts"
+      ],
+      "vue/DOMTexture": [
+        "./dist/vue/components/HTMLInCanvas.vue.d.ts"
+      ],
+      "vue/Halftone": [
+        "./dist/vue/components/Halftone.vue.d.ts"
+      ],
+      "vue/Heart": [
+        "./dist/vue/components/Heart.vue.d.ts"
+      ],
+      "vue/Heatmap": [
+        "./dist/vue/components/Heatmap.vue.d.ts"
+      ],
+      "vue/HexGrid": [
+        "./dist/vue/components/HexGrid.vue.d.ts"
+      ],
+      "vue/Hologram": [
+        "./dist/vue/components/Hologram.vue.d.ts"
+      ],
+      "vue/Holographic": [
+        "./dist/vue/components/Holographic.vue.d.ts"
+      ],
+      "vue/HueShift": [
+        "./dist/vue/components/HueShift.vue.d.ts"
+      ],
+      "vue/ImageTexture": [
+        "./dist/vue/components/ImageTexture.vue.d.ts"
+      ],
+      "vue/InkFlow": [
+        "./dist/vue/components/InkFlow.vue.d.ts"
+      ],
+      "vue/Invert": [
+        "./dist/vue/components/Invert.vue.d.ts"
+      ],
+      "vue/IrisWipe": [
+        "./dist/vue/components/IrisWipe.vue.d.ts"
+      ],
+      "vue/Irradiance": [
+        "./dist/vue/components/Irradiance.vue.d.ts"
+      ],
+      "vue/IsometricCubes": [
+        "./dist/vue/components/IsometricCubes.vue.d.ts"
+      ],
+      "vue/Kaleidoscope": [
+        "./dist/vue/components/Kaleidoscope.vue.d.ts"
+      ],
+      "vue/KeyFrames": [
+        "./dist/vue/components/KeyFrames.vue.d.ts"
+      ],
+      "vue/LensDistortion": [
+        "./dist/vue/components/LensDistortion.vue.d.ts"
+      ],
+      "vue/LensFlare": [
+        "./dist/vue/components/LensFlare.vue.d.ts"
+      ],
+      "vue/LightEdge": [
+        "./dist/vue/components/LightEdge.vue.d.ts"
+      ],
+      "vue/LightLeak": [
+        "./dist/vue/components/LightLeak.vue.d.ts"
+      ],
+      "vue/Line": [
+        "./dist/vue/components/Line.vue.d.ts"
+      ],
+      "vue/LinearBlur": [
+        "./dist/vue/components/LinearBlur.vue.d.ts"
+      ],
+      "vue/LinearGradient": [
+        "./dist/vue/components/LinearGradient.vue.d.ts"
+      ],
+      "vue/LinearWipe": [
+        "./dist/vue/components/LinearWipe.vue.d.ts"
+      ],
+      "vue/LiquidMetal": [
+        "./dist/vue/components/LiquidMetal.vue.d.ts"
+      ],
+      "vue/Liquify": [
+        "./dist/vue/components/Liquify.vue.d.ts"
+      ],
+      "vue/MagneticFilings": [
+        "./dist/vue/components/MagneticFilings.vue.d.ts"
+      ],
+      "vue/Marble": [
+        "./dist/vue/components/Marble.vue.d.ts"
+      ],
+      "vue/MeshGradient": [
+        "./dist/vue/components/MeshGradient.vue.d.ts"
+      ],
+      "vue/Mirror": [
+        "./dist/vue/components/Mirror.vue.d.ts"
+      ],
+      "vue/MultiPointGradient": [
+        "./dist/vue/components/MultiPointGradient.vue.d.ts"
+      ],
+      "vue/Nebula": [
+        "./dist/vue/components/Nebula.vue.d.ts"
+      ],
+      "vue/Neon": [
+        "./dist/vue/components/Neon.vue.d.ts"
+      ],
+      "vue/NoiseDissolve": [
+        "./dist/vue/components/NoiseDissolve.vue.d.ts"
+      ],
+      "vue/ObjectTracker": [
+        "./dist/vue/components/ObjectTracker.vue.d.ts"
+      ],
+      "vue/Obsidian": [
+        "./dist/vue/components/Obsidian.vue.d.ts"
+      ],
+      "vue/PagePeel": [
+        "./dist/vue/components/PagePeel.vue.d.ts"
+      ],
+      "vue/Paper": [
+        "./dist/vue/components/Paper.vue.d.ts"
+      ],
+      "vue/Parallelogram": [
+        "./dist/vue/components/Parallelogram.vue.d.ts"
+      ],
+      "vue/ParticleField": [
+        "./dist/vue/components/ParticleField.vue.d.ts"
+      ],
+      "vue/ParticleFlow": [
+        "./dist/vue/components/ParticleFlow.vue.d.ts"
+      ],
+      "vue/Particles": [
+        "./dist/vue/components/Particles.vue.d.ts"
+      ],
+      "vue/PerlinNoise": [
+        "./dist/vue/components/PerlinNoise.vue.d.ts"
+      ],
+      "vue/Perspective": [
+        "./dist/vue/components/Perspective.vue.d.ts"
+      ],
+      "vue/PixelSort": [
+        "./dist/vue/components/PixelSort.vue.d.ts"
+      ],
+      "vue/PixelThrow": [
+        "./dist/vue/components/PixelThrow.vue.d.ts"
+      ],
+      "vue/Pixelate": [
+        "./dist/vue/components/Pixelate.vue.d.ts"
+      ],
+      "vue/Plasma": [
+        "./dist/vue/components/Plasma.vue.d.ts"
+      ],
+      "vue/Plastic": [
+        "./dist/vue/components/Plastic.vue.d.ts"
+      ],
+      "vue/PolarCoordinates": [
+        "./dist/vue/components/PolarCoordinates.vue.d.ts"
+      ],
+      "vue/Polygon": [
+        "./dist/vue/components/Polygon.vue.d.ts"
+      ],
+      "vue/Posterize": [
+        "./dist/vue/components/Posterize.vue.d.ts"
+      ],
+      "vue/Prism": [
+        "./dist/vue/components/Prism.vue.d.ts"
+      ],
+      "vue/PrismaticGlass": [
+        "./dist/vue/components/PrismaticGlass.vue.d.ts"
+      ],
+      "vue/ProgressiveBlur": [
+        "./dist/vue/components/ProgressiveBlur.vue.d.ts"
+      ],
+      "vue/RadialGradient": [
+        "./dist/vue/components/RadialGradient.vue.d.ts"
+      ],
+      "vue/RadialWipe": [
+        "./dist/vue/components/RadialWipe.vue.d.ts"
+      ],
+      "vue/RandomBars": [
+        "./dist/vue/components/RandomBars.vue.d.ts"
+      ],
+      "vue/ReactionDiffusion": [
+        "./dist/vue/components/ReactionDiffusion.vue.d.ts"
+      ],
+      "vue/RectangularCoordinates": [
+        "./dist/vue/components/RectangularCoordinates.vue.d.ts"
+      ],
+      "vue/ReflectivePlane": [
+        "./dist/vue/components/ReflectivePlane.vue.d.ts"
+      ],
+      "vue/Repeater": [
+        "./dist/vue/components/Repeater.vue.d.ts"
+      ],
+      "vue/Ring": [
+        "./dist/vue/components/Ring.vue.d.ts"
+      ],
+      "vue/RippleWipe": [
+        "./dist/vue/components/RippleWipe.vue.d.ts"
+      ],
+      "vue/Ripples": [
+        "./dist/vue/components/Ripples.vue.d.ts"
+      ],
+      "vue/RoundedRect": [
+        "./dist/vue/components/RoundedRect.vue.d.ts"
+      ],
+      "vue/Satin": [
+        "./dist/vue/components/Satin.vue.d.ts"
+      ],
+      "vue/Saturation": [
+        "./dist/vue/components/Saturation.vue.d.ts"
+      ],
+      "vue/Scratches": [
+        "./dist/vue/components/Scratches.vue.d.ts"
+      ],
+      "vue/Sharpness": [
+        "./dist/vue/components/Sharpness.vue.d.ts"
+      ],
+      "vue/Shatter": [
+        "./dist/vue/components/Shatter.vue.d.ts"
+      ],
+      "vue/SimplexNoise": [
+        "./dist/vue/components/SimplexNoise.vue.d.ts"
+      ],
+      "vue/SineWave": [
+        "./dist/vue/components/SineWave.vue.d.ts"
+      ],
+      "vue/SliceWipe": [
+        "./dist/vue/components/SliceWipe.vue.d.ts"
+      ],
+      "vue/Smoke": [
+        "./dist/vue/components/Smoke.vue.d.ts"
+      ],
+      "vue/SmokeFill": [
+        "./dist/vue/components/SmokeFill.vue.d.ts"
+      ],
+      "vue/SmokeFlow": [
+        "./dist/vue/components/SmokeFlow.vue.d.ts"
+      ],
+      "vue/Solarize": [
+        "./dist/vue/components/Solarize.vue.d.ts"
+      ],
+      "vue/SolidColor": [
+        "./dist/vue/components/SolidColor.vue.d.ts"
+      ],
+      "vue/Sparkle": [
+        "./dist/vue/components/Sparkle.vue.d.ts"
+      ],
+      "vue/Spherize": [
+        "./dist/vue/components/Spherize.vue.d.ts"
+      ],
+      "vue/Spiral": [
+        "./dist/vue/components/Spiral.vue.d.ts"
+      ],
+      "vue/Star": [
+        "./dist/vue/components/Star.vue.d.ts"
+      ],
+      "vue/Stone": [
+        "./dist/vue/components/Stone.vue.d.ts"
+      ],
+      "vue/Strands": [
+        "./dist/vue/components/Strands.vue.d.ts"
+      ],
+      "vue/Stretch": [
+        "./dist/vue/components/Stretch.vue.d.ts"
+      ],
+      "vue/Stripes": [
+        "./dist/vue/components/Stripes.vue.d.ts"
+      ],
+      "vue/StudioBackground": [
+        "./dist/vue/components/StudioBackground.vue.d.ts"
+      ],
+      "vue/SunBurst": [
+        "./dist/vue/components/SunBurst.vue.d.ts"
+      ],
+      "vue/Surface3D": [
+        "./dist/vue/components/Surface3D.vue.d.ts"
+      ],
+      "vue/Swirl": [
+        "./dist/vue/components/Swirl.vue.d.ts"
+      ],
+      "vue/Teardrop": [
+        "./dist/vue/components/Teardrop.vue.d.ts"
+      ],
+      "vue/Text": [
+        "./dist/vue/components/Text.vue.d.ts"
+      ],
+      "vue/ThinFilm": [
+        "./dist/vue/components/ThinFilm.vue.d.ts"
+      ],
+      "vue/TiltShift": [
+        "./dist/vue/components/TiltShift.vue.d.ts"
+      ],
+      "vue/TimeTrail": [
+        "./dist/vue/components/TimeTrail.vue.d.ts"
+      ],
+      "vue/Tint": [
+        "./dist/vue/components/Tint.vue.d.ts"
+      ],
+      "vue/Trapezoid": [
+        "./dist/vue/components/Trapezoid.vue.d.ts"
+      ],
+      "vue/TriangularGrid": [
+        "./dist/vue/components/TriangularGrid.vue.d.ts"
+      ],
+      "vue/Tritone": [
+        "./dist/vue/components/Tritone.vue.d.ts"
+      ],
+      "vue/Truchet": [
+        "./dist/vue/components/Truchet.vue.d.ts"
+      ],
+      "vue/Twirl": [
+        "./dist/vue/components/Twirl.vue.d.ts"
+      ],
+      "vue/VHS": [
+        "./dist/vue/components/VHS.vue.d.ts"
+      ],
+      "vue/VenetianBlinds": [
+        "./dist/vue/components/VenetianBlinds.vue.d.ts"
+      ],
+      "vue/Vesica": [
+        "./dist/vue/components/Vesica.vue.d.ts"
+      ],
+      "vue/Vibrance": [
+        "./dist/vue/components/Vibrance.vue.d.ts"
+      ],
+      "vue/VideoTexture": [
+        "./dist/vue/components/VideoTexture.vue.d.ts"
+      ],
+      "vue/Vignette": [
+        "./dist/vue/components/Vignette.vue.d.ts"
+      ],
+      "vue/Voronoi": [
+        "./dist/vue/components/Voronoi.vue.d.ts"
+      ],
+      "vue/Voxels": [
+        "./dist/vue/components/Voxels.vue.d.ts"
+      ],
+      "vue/Water": [
+        "./dist/vue/components/Water.vue.d.ts"
+      ],
+      "vue/Watercolor": [
+        "./dist/vue/components/Watercolor.vue.d.ts"
+      ],
+      "vue/WaveDistortion": [
+        "./dist/vue/components/WaveDistortion.vue.d.ts"
+      ],
+      "vue/Waveform": [
+        "./dist/vue/components/Waveform.vue.d.ts"
+      ],
+      "vue/WaveletNoise": [
+        "./dist/vue/components/WaveletNoise.vue.d.ts"
+      ],
+      "vue/Weave": [
+        "./dist/vue/components/Weave.vue.d.ts"
+      ],
+      "vue/WebcamTexture": [
+        "./dist/vue/components/WebcamTexture.vue.d.ts"
+      ],
+      "vue/Wool": [
+        "./dist/vue/components/Wool.vue.d.ts"
+      ],
+      "vue/WorleyNoise": [
+        "./dist/vue/components/WorleyNoise.vue.d.ts"
+      ],
+      "vue/ZoomBlur": [
+        "./dist/vue/components/ZoomBlur.vue.d.ts"
+      ],
+      "vue/Shader": [
+        "./dist/vue/engine/Shader.vue.d.ts"
       ]
     }
   },

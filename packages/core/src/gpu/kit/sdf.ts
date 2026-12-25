@@ -529,6 +529,7 @@ function generatedSvgField(params: GpuFragmentParams, shapeSdfUrl: string): SvgS
     if (!(root as {device?: unknown} | undefined)?.device || (!svgUrl && !shapeSdfUrl)) return null
     const field = generateSvgSdfField(root as never, {svgUrl, sdfUrl: shapeSdfUrl}, generatedSvgSdfSize(), decodeSdfBin, SVG_SDF_SIZE, SDF_BIN_BYTES)
     params.onCleanup(() => field.destroy())
+    params.loading?.(field.ready)
     field.ready.then((source) => {
         if (source !== 'svg') debugWarn(`[SDF] Could not generate from the SVG; ${source === 'bin' ? 'using the .bin fallback' : 'no field'}:`, svgUrl)
     })

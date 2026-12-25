@@ -8,6 +8,12 @@ export interface ShaderOptions {
   components?: import('shaders-core').GpuShaderDefinition[]
   colorSpace?: 'p3-linear' | 'srgb'
   toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal'
+  /**
+   * The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+   * to make a full-screen shader much cheaper on a high-density display. It can change while the
+   * shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+   */
+  maxPixelRatio?: number
   disableTelemetry?: boolean
   enablePerformanceTracking?: boolean
   isPreview?: boolean
@@ -145,5 +151,7 @@ export interface ShaderInstance {
   pause(): void
   /** Restart the animation loop after a pause(). */
   resume(): void
+  /** Change {@link ShaderOptions.maxPixelRatio} while running; undefined goes back to the device's own. */
+  setMaxPixelRatio(ratio: number | undefined): void
   destroy(): void
 }

@@ -30,13 +30,9 @@ import {GpuUnavailableError, debugWarn, getWebGPUSupport} from './support'
 // TypeGPU's 'external-omitted' warning is a false positive for our composer: every fragment
 // body's raw WGSL text includes a literal `in.uv` (composer.ts's fragment fn parameter, not a
 // resolver external), which TypeGPU's generic external-resolution pass flags on every fragment
-// pass it composes. Default OFF (this ships into arbitrary consumer builds — unset/unusual
-// `NODE_ENV` should stay silent, not noisy) and only re-enabled when `NODE_ENV` PROVES we're in
-// our own dev/test workflow — the same exact check TypeGPU uses for its own DEV/TEST flags
-// (typegpu/shared/env.js), so this tracks their verbosity rather than fighting it.
-if (process.env.NODE_ENV !== 'development' && process.env.NODE_ENV !== 'test') {
-    warn.disable('external-omitted')
-}
+// pass it composes. Always off: a consumer's own dev build runs with `NODE_ENV=development` too,
+// and there it filled the console with warnings about shaders the developer didn't write.
+warn.disable('external-omitted')
 
 /**
  * Optional GPU features requested when we create our OWN device. `float32-filterable`

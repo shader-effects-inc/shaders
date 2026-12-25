@@ -14,7 +14,7 @@
  * itself and returns straight alpha).
  */
 import {asLocal, call, expr, floatE, vec4} from '../composer'
-import {Expr, formatFloat, type GpuFragmentParams, type KitTexture} from '../contract'
+import {Expr, formatFloat, type EmitContext, type GpuFragmentParams, type KitTexture} from '../contract'
 import {tgpu, d, std} from './index'
 import * as blend from './blend'
 import * as blur from './blur'
@@ -440,14 +440,19 @@ export function scatterGather(args: ScatterGatherArgs): Expr {
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
 /**
- * Gaussian weights for a 13-tap kernel (sigma≈2.5), and the sum they are normalized by. Hand-tabulated
- * rather than `blur.gaussianTapWeights`: the divisor is 6.214 where the tabulated values actually sum
- * to 6.210, so regenerating them would change the shadow's density. Left as-is deliberately.
+ * How far the shadow's blur reaches either side, in blur radii, and the farthest two samples may
+ * sit apart, in pixels. Up to a radius of 12 px that is one sample per radius, 13 in all; a wider
+ * blur takes more. Each sample is also stepped sideways, a quarter of the spacing at a time, so
+ * the other axis's pass sees steps a quarter as wide (3 px at most): without that, samples that
+ * far apart draw the shadow as a grid of squares.
  */
-const WEIGHTS = [0.056, 0.135, 0.278, 0.487, 0.726, 0.923, 1.0, 0.923, 0.726, 0.487, 0.278, 0.135, 0.056]
-const WEIGHT_SUM = 6.214
-export const DROP_SHADOW_TAP_WEIGHTS = WEIGHTS.map((w) => w / WEIGHT_SUM)
-const TAP_HALF = 6
+const SHADOW_REACH = 6
+const SHADOW_MAX_STRIDE = 12
+/**
+ * The blur's total weight. The 13 hand-tabulated weights this replaced (a Gaussian of sigma 2.5
+ * radii) summed to 6.210 and were divided by 6.214; kept, so shadows hold their density.
+ */
+const SHADOW_DENSITY = 6.21 / 6.214
 
 /** The shadow's screen UV: offset the sample by the compass-angle direction × distance (X divided by
  *  aspect so the offset covers equal pixel distance in both axes). Pure. */
@@ -459,12 +464,6 @@ export const dropShadowUV = tgpu.fn([d.vec2f, d.vec2f, d.f32, d.f32], d.vec2f)((
     const ox = std.sin(angleRad) * dist / aspect
     const oy = std.cos(angleRad) * -1.0 * dist
     return d.vec2f(uv.x - ox, uv.y - oy)
-})
-
-/** `uv + (ox, oy) · blurRadius / viewport` — one separable-blur tap offset in UV space. Pure. */
-export const dropShadowTapUV = tgpu.fn([d.vec2f, d.vec2f, d.f32, d.f32, d.f32], d.vec2f)((uv, viewport, blurRadius, ox, oy) => {
-    'use gpu'
-    return d.vec2f(uv.x + ox * blurRadius / viewport.x, uv.y + oy * blurRadius / viewport.y)
 })
 
 /**
@@ -506,32 +505,92 @@ export interface SilhouetteBlurArgs {
 }
 
 /**
- * Two-pass separable Gaussian blur of the child's ALPHA silhouette (the frozen 13-tap table),
+ * Two-pass separable Gaussian blur of the child's ALPHA silhouette,
  * running INLINE in the fragment: horizontal pass at `at` → an intermediate RTT
  * (`convertToTexture` of the pass's Expr) → vertical pass at `uv`. Returns the blurred coverage
  * scalar.
  */
 export function silhouetteBlur(args: SilhouetteBlurArgs): Expr {
     const {at, uv, viewportSize, blurRadius, sample, convertToTexture} = args
-    const tapUV = (base: Expr, ox: number, oy: number): Expr =>
-        call(dropShadowTapUV, 'dropShadowTapUV', [base, viewportSize, blurRadius, floatE(ox), floatE(oy)])
-
     // Pass 1: horizontal Gaussian blur of the child alpha at the offset → an RTT texture.
-    const horizontal = blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(at, i - TAP_HALF, 0),
-        sample,
-        component: 'a',
-    })
+    const horizontal = shadowBlurPass({base: at, vertical: false, viewportSize, blurRadius, sample, component: 'a'})
     const horizontalTexture = convertToTexture(vec4(horizontal, floatE(0), floatE(0), floatE(1)))
 
     // Pass 2: vertical Gaussian blur of the horizontal pass's .r channel.
-    return blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(uv, 0, i - TAP_HALF),
-        sample: (coord) => horizontalTexture.sample(coord),
-        component: 'r',
-    })
+    return shadowBlurPass({base: uv, vertical: true, viewportSize, blurRadius, sample: (coord) => horizontalTexture.sample(coord), component: 'r'})
+}
+
+let shadowPasses = 0
+
+/**
+ * One axis of the shadow's blur, as a real loop whose sample count follows the radius. The body
+ * emits with `branching` set, so `sample` reads at an explicit level: the count can differ per
+ * pixel (a map-driven radius), where an implicit-derivative read is invalid WGSL.
+ *
+ * Samples are taken in pairs either side of the centre, and each pair's Gaussian weight is stepped
+ * from the last with two multiplications, so a sample costs little more than its texture read.
+ */
+function shadowBlurPass(pass: {base: Expr; vertical: boolean; viewportSize: Expr; blurRadius: Expr; sample: (coord: Expr) => Expr; component: 'a' | 'r'}): Expr {
+    const id = shadowPasses++
+    return new Expr((ctx) => ctx.memo(`silhouetteBlur:${id}`, () => {
+        const [base, radius, half, stride, side, texel, falloff, sum, total, i, weight, ratio] =
+            ['shadowUV', 'shadowRadius', 'shadowTaps', 'shadowStride', 'shadowSide', 'shadowTexel', 'shadowFalloff', 'shadowSum', 'shadowTotal', 'tap', 'tapWeight', 'tapRatio']
+                .map((hint) => ctx.freshLocal(hint)) as [string, string, string, string, string, string, string, string, string, string, string, string]
+        ctx.statement(`let ${base} = ${pass.base._emit(ctx)};`)
+        ctx.statement(`let ${radius} = ${pass.blurRadius._emit(ctx)};`)
+        ctx.statement(`let ${texel} = 1.0 / ${pass.viewportSize._emit(ctx)};`)
+        ctx.statement(`let ${half} = i32(clamp(ceil(${radius} * ${formatFloat(SHADOW_REACH / SHADOW_MAX_STRIDE)}), ${formatFloat(SHADOW_REACH)}, 96.0));`)
+        ctx.statement(`let ${stride} = ${radius} * ${formatFloat(SHADOW_REACH)} / f32(${half});`)
+        ctx.statement(`let ${side} = 0.25 * max(${stride} - 1.0, 0.0);`)
+        // Sample `n` weighs exp(-0.08 * (n * REACH / half)^2), so each is the last one times a
+        // ratio that itself shrinks by a constant factor
+        ctx.statement(`let ${falloff} = exp(${formatFloat(-0.08 * SHADOW_REACH * SHADOW_REACH)} / f32(${half} * ${half}));`)
+        const stmts: string[] = []
+        const inLoop: EmitContext = {
+            external: (v, h) => ctx.external(v, h),
+            statement: (w) => stmts.push(w),
+            freshLocal: (h) => ctx.freshLocal(h),
+            memo: (k, f) => ctx.memo(k, f),
+            branching: true,
+        }
+        /** The sample `n` places along the axis, stepped sideways by its place in a cycle of four. */
+        const tap = (n: string): string => {
+            const along = `f32(${n}) * ${stride}`
+            const across = `(f32(${n} & 3) - 1.5) * ${side}`
+            const at = new Expr(() => `(${base} + vec2f(${pass.vertical ? `${across}, ${along}` : `${along}, ${across}`}) * ${texel})`)
+            return pass.sample(at).member(pass.component)._emit(inLoop)
+        }
+        const read = (n: string): {before: string; value: string} => {
+            const value = tap(n)
+            return {before: stmts.splice(0).map((w) => `    ${w}\n`).join(''), value}
+        }
+        const centre = read('0')
+        const pairs = Array.from({length: SHADOW_REACH}, (_, n) => ({n: n + 1, after: read(String(n + 1)), before: read(`(-${n + 1})`)}))
+        const after = read(i)
+        const before = read(`(-${i})`)
+        const weightOf = (n: number): number => Math.exp(-0.08 * n * n)
+        ctx.statement(`var ${sum} = 0.0;`)
+        ctx.statement(`var ${total} = ${formatFloat(1 + 2 * pairs.reduce((all, {n}) => all + weightOf(n), 0))};`)
+        // Up to a radius of 12 px the count is always 13: written out, which runs quicker than a loop
+        ctx.statement([
+            `if (${half} == ${SHADOW_REACH}) {`,
+            ...[centre, ...pairs.flatMap((pair) => [pair.after, pair.before])].map(({before: lines}) => lines).filter(Boolean),
+            `  ${sum} = ${centre.value}${pairs.map((pair) => ` + (${pair.after.value} + ${pair.before.value}) * ${formatFloat(weightOf(pair.n))}`).join('')};`,
+            `} else {`,
+            `${centre.before}  ${sum} = ${centre.value};`,
+            `  ${total} = 1.0;`,
+            `  var ${weight} = 1.0;`,
+            `  var ${ratio} = ${falloff};`,
+            `  for (var ${i} = 1; ${i} <= ${half}; ${i}++) {`,
+            `    ${weight} *= ${ratio};`,
+            `    ${ratio} *= ${falloff} * ${falloff};`,
+            `${after.before}${before.before}    ${sum} += (${after.value} + ${before.value}) * ${weight};`,
+            `    ${total} += 2.0 * ${weight};`,
+            `  }`,
+            `}`,
+        ].join('\n'))
+        return `(${sum} / ${total} * ${formatFloat(SHADOW_DENSITY)})`
+    }))
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════

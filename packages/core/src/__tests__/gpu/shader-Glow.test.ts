@@ -7,7 +7,7 @@ import {createGpuUniformsMap} from '@coreroot/gpu/uniformBridge'
 import type {GpuShaderDefinition, RegistryView, RegistryNode, GpuFragmentParams, Expr} from '@coreroot/gpu/contract'
 import type {NodeMetadata} from '@coreroot/types'
 import Glow from '@coreroot/shaders/Glow/index'
-import {buildGlowPrepassGraph, buildGlowPrepassMapGraph, glowCompose} from '@coreroot/gpu/kit/blur'
+import {buildGlowPrepassGraph, buildGlowPrepassMapGraph, glowCompose, glowStrength} from '@coreroot/gpu/kit/blur'
 
 /**
  * Glow port gate (Phase D3-A). GPU-free: a mock root answers the compute allocations so the
@@ -155,6 +155,16 @@ describe('Glow (b) size=0 bypass + GPU-free fallback', () => {
         expect(finalWgsl).toMatch(/unpremultiplyAlpha/)
         expect(finalWgsl).toMatch(/textureSample\(rtt_0/)
         expect(finalWgsl).not.toMatch(/compute_0/)
+    })
+
+    it('a size a driver moves keeps the pass at 0, where the halo adds nothing', () => {
+        const nodes = tree({size: 0})
+        nodes[1]!.metadata = {renderOrder: 0, maps: {size: {type: 'auto-animate', mode: 'sine', speed: 1, outputMin: 0, outputMax: 40}}} as never
+        const {registry, root} = buildRegistry(nodes)
+        const ir = composeNodeTree(registry, composeOpts(root))
+        expect(ir.computeSteps.length).toBe(1)
+        expect(tgpu.resolve([ir.finalPass.entry], {names: 'strict'})).toMatch(/glowCompose\([^;]*glowStrength\(/)
+        expect([0, 0.5, 1, 40].map((size) => glowStrength(2, size))).toEqual([0, 1, 2, 2])
     })
 
     it('no device (GPU-free) → sharp passthrough, no compute textures', () => {

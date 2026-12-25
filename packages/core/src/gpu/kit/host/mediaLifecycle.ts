@@ -193,6 +193,8 @@ export function createUrlSourceLoader(
     let isLoading = false
     let isDisposed = false
     let lastFailedUrl: string | null = null
+    let firstLoadSettled = (): void => {}
+    params.loading?.(new Promise<void>((resolve) => { firstLoadSettled = resolve }))
 
     const run = (url: string): void => {
         if (!url || url.trim() === '' || isLoading || isDisposed) return
@@ -211,6 +213,7 @@ export function createUrlSourceLoader(
                 // Anything that finished without committing (threw, or bailed on a dispose/stale
                 // check) is a failure. Remembering it is what bounds the per-frame watch below.
                 lastFailedUrl = currentUrl === url ? null : url
+                firstLoadSettled()
             }
         })()
     }
@@ -221,6 +224,7 @@ export function createUrlSourceLoader(
     setTimeout(() => {
         const initialUrl = readUrl()
         if (initialUrl && initialUrl.trim() !== '') run(initialUrl)
+        else firstLoadSettled()
     }, 0)
 
     // Watch the prop each frame. A URL that failed never committed, so `newUrl !== currentUrl` stays
@@ -238,6 +242,7 @@ export function createUrlSourceLoader(
     onCleanup(() => {
         isDisposed = true
         currentUrl = ''
+        firstLoadSettled()
     })
 
     return {

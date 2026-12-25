@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('typegpu', () => ({
+    warn: {disable: () => {}},
     default: {
         initFromDevice: ({device}: {device: unknown}) => ({device}),
         init: async (options: {device?: {requiredLimits?: Record<string, number>}}) => {

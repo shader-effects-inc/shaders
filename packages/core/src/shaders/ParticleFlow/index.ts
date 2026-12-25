@@ -339,7 +339,7 @@ export const componentDefinition: GpuShaderDefinition<ComponentProps> = defineSh
             const render = particleFlowRender(
                 (getCpuValue('shape') as string) || 'streak',
                 (getCpuValue('colorSpace') as number) ?? 2,
-                typeof trailsCpu === 'number' && trailsCpu > 0,
+                (typeof trailsCpu === 'number' && trailsCpu > 0) || !!params.isDriven?.('trails'),
             )
 
             return {

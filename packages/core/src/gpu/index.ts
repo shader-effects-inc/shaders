@@ -134,6 +134,9 @@ const deviceListeners = new WeakMap<GPUDevice, number>()
  */
 const MAX_CONSECUTIVE_RENDER_ERRORS = 5
 
+/** The longest a recompile waits for its layers' images, SVGs and models before it goes on screen. */
+const MAX_LOADING_HOLD_MS = 600
+
 // ═══════════════════════════════════════════════════════════════════════════════════════
 // Registration input
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -169,9 +172,15 @@ interface ScriptSession {
 export interface GpuProfile {
     /** Median GPU time per frame. */
     msPerFrame: number
+    /** The quickest frame. Other GPU work only ever adds time, so when `msPerFrame` moves between
+     *  two runs of the same shader and this doesn't, the difference is noise. */
+    min: number
     /** 90th percentile: the slow frames. */
     p90: number
     max: number
+    /** Median time from a frame's first pass starting to its last pass ending, waits included.
+     *  Far above `msPerFrame` means the GPU was busy with something else between its passes. */
+    spanMs: number
     /** Frames measured. */
     frames: number
     /**
@@ -181,9 +190,9 @@ export interface GpuProfile {
      */
     passes: number
     /**
-     * The most passes any measured frame left past the timer's slots (64). When above 0 the
+     * The most passes any measured frame left past the timer's slots (1024). When above 0 the
      * profile is PARTIAL: at least one sample, and so `msPerFrame`, `p90`, `max` and
-     * `passTimes`, leaves out that frame's passes beyond the first 64.
+     * `passTimes`, leaves out that frame's passes beyond the first 1024.
      */
     untimedPasses: number
     /** Each pass's median GPU time, slowest first. Labels name the component and the pass
@@ -194,6 +203,9 @@ export interface GpuProfile {
     width: number
     height: number
 }
+
+/** Frames a profile draws before it starts measuring. */
+const PROFILE_WARMUP_FRAMES = 4
 
 export interface GpuUniformInput {
     /** Current value (raw, or dimensionally-resolved for shape props). The store transforms it. */
@@ -247,6 +259,13 @@ export interface GpuInitializeOptions {
      * a fraction of its size and stretched back up. The GPU's texture limit always applies.
      */
     capToViewport?: boolean
+    /**
+     * The most device pixels to draw per CSS pixel (the device's own ratio, capped, when unset).
+     * Lower it to make a full-screen shader cheaper on a high-density display: 1 draws a quarter
+     * of the pixels 2 does. It only ever lowers the resolution, and sizes set in px keep their
+     * size. Change it later with `setMaxPixelRatio`.
+     */
+    maxPixelRatio?: number
     /**
      * REJECTED. This renderer is WebGPU-only and throws a descriptive error if a context is
      * passed. Present only to give a clear error, not for use.
@@ -530,6 +549,8 @@ export function shaderRendererGPU() {
     let logicalWidth = 0 // unclamped authored-frame size (px-unit resolution basis)
     let logicalHeight = 0
     let pixelRatio = 1 // the DPR factor we back the canvas at (setResolutionScale / recording adjust it)
+    let maxPixelRatio = Infinity // the host's own ceiling on it (`maxPixelRatio`)
+    let resolutionScale = 1
     let cachedMaxTextureDim = 8192 // WebGPU spec minimum until refined post-init
     let lastRequestedWidth = 0
     let lastRequestedHeight = 0
@@ -2055,6 +2076,17 @@ export function shaderRendererGPU() {
         if (borrowed && !borrowedReady) pending.push(borrowed.ready.then((ok) => {
             if (!ok) bc.unshared = true
         }))
+        // Swapping in a layer whose image, SVG or model is still loading would blink it out, so
+        // the composition on screen draws on meanwhile. A first build has nothing to keep, nor has
+        // a root whose layers are only now arriving (it is always in the set itself)
+        const shown = boundComposition
+        if (bc.ir.loading.length && shown?.compiled && !shown.broken && shown.ir.composedNodeIds.size > 1) {
+            let timer: ReturnType<typeof setTimeout> | undefined
+            pending.push(Promise.race([
+                Promise.allSettled(bc.ir.loading),
+                new Promise((resolve) => { timer = setTimeout(resolve, MAX_LOADING_HOLD_MS) }),
+            ]).then(() => clearTimeout(timer)))
+        }
         if (!pending.length) {
             bc.compiled = true
             return
@@ -2393,6 +2425,14 @@ export function shaderRendererGPU() {
             if (u.compileTimeWhen && u._lastCompiledValue === undefined) u._lastCompiledValue = u.value
         }
 
+        // Moved under another parent without being removed first: the old one no longer has it
+        // (removing that parent would take this layer down with it)
+        const movedFrom = nodes.get(id)?.parentId
+        if (movedFrom !== undefined && movedFrom !== parentId) {
+            const formerSiblings = parentToChildren.get(movedFrom)
+            formerSiblings?.delete(id)
+            if (formerSiblings?.size === 0) parentToChildren.delete(movedFrom)
+        }
         nodes.set(id, node)
         if (node.metadata.opacity === 0) fadingNodes.add(id)
         frameListsStale = true
@@ -2913,6 +2953,31 @@ export function shaderRendererGPU() {
         return Math.min(deviceRatio, maxPixelRatioForDevice())
     }
 
+    /** The ratio to draw at now. `basePixelRatio` stays the reference px sizes resolve against, so
+     *  drawing fewer pixels doesn't change what they look like. */
+    const wantedPixelRatio = (): number =>
+        Math.max(0.01, Math.min(basePixelRatio(), maxPixelRatio) * resolutionScale)
+
+    /** Recordings under way: each draws at its own ratio, and a change meanwhile waits for the last to end. */
+    let recordings = 0
+    /** Moves each time the renderer starts, so a capture that outlives its session restores nothing. */
+    let recordingSession = 0
+
+    const applyPixelRatio = (): void => {
+        if (recordings > 0) return
+        const targetRatio = wantedPixelRatio()
+        if (Math.abs(pixelRatio - targetRatio) < 0.001) return
+        pixelRatio = targetRatio
+        const logicalW = logicalWidth || currentWidth
+        const logicalH = logicalHeight || currentHeight
+        if (logicalW <= 0 || logicalH <= 0) return
+        const {width, height} = clampToTextureCap(logicalW, logicalH)
+        applyRendererDimensions(width, height, logicalW, logicalH)
+    }
+
+    const usablePixelRatio = (ratio: number | undefined): number =>
+        typeof ratio === 'number' && ratio > 0 ? Math.max(0.1, ratio) : Infinity
+
     /** Apply a concrete backing-buffer size to the canvas, RTT textures and every node. */
     const applyRendererDimensions = (width: number, height: number, rawWidth: number, rawHeight: number): void => {
         // `windowResizeHandler` deliberately defeats updateRendererDimensions' request dedupe so the
@@ -3413,6 +3478,15 @@ export function shaderRendererGPU() {
         } catch (error) {
             frameOutcome = FRAME_WORKED
             restedFrames = 0
+            // Drawing an author-written component threw over and over (an input the GPU refuses to
+            // bind, say). A fixed body can still save it, so only this composition stops: the
+            // renderer lives on and draws the next one.
+            const drawn = frameRenderComp as BuiltComposition | null
+            if (drawn?.ir.usesCustomWgsl && !isGpuUnavailableError(error) && consecutiveRenderErrors + 1 >= MAX_CONSECUTIVE_RENDER_ERRORS) {
+                consecutiveRenderErrors = 0
+                if (!drawn.broken) markBroken(drawn, error instanceof Error ? error.message : String(error))
+                return
+            }
             noteRenderFailure(error)
             return
         } finally {
@@ -3681,6 +3755,7 @@ export function shaderRendererGPU() {
         const frames = Math.max(1, Math.min(240, Math.round(options?.frames ?? 30)))
         const timer = (gpuTimer ??= createGpuFrameTimer(root))
         const samples: number[] = []
+        const spans: number[] = []
         const perLabel = new Map<string, number[]>()
         const perLabelCount = new Map<string, number>()
         let passes = 0
@@ -3689,7 +3764,9 @@ export function shaderRendererGPU() {
         if (wasAnimating) stopAnimation()
         profiling = true
         try {
-            for (let i = 0; i < frames; i++) {
+            // The first frames run slow for reasons that aren't the shader's (a GPU clock still
+            // ramping up, one-time passes), so they draw but don't count
+            for (let i = -Math.min(PROFILE_WARMUP_FRAMES, frames); i < frames; i++) {
                 if (!canRender() || timer !== gpuTimer) break
                 timer.begin()
                 lastRenderTime = 0
@@ -3701,8 +3778,9 @@ export function shaderRendererGPU() {
                 }
                 // A renderer torn down mid-profile destroys the query set under the read.
                 const frame = await timer.read().catch(() => null)
-                if (!frame) continue
+                if (!frame || i < 0) continue
                 samples.push(frame.ms)
+                spans.push(frame.spanMs)
                 // Frames can differ in pass count (a dirty mesh field adds passes for a frame):
                 // keep the largest, and the most any sample left untimed, so one partial sample
                 // marks the whole profile partial
@@ -3726,8 +3804,10 @@ export function shaderRendererGPU() {
         const round = (ms: number) => Math.round(ms * 100) / 100
         return {
             msPerFrame: round(at(0.5)),
+            min: round(sorted[0]),
             p90: round(at(0.9)),
             max: round(sorted[sorted.length - 1]),
+            spanMs: round([...spans].sort((a, b) => a - b)[Math.floor(spans.length / 2)]),
             frames: samples.length,
             passes,
             untimedPasses,
@@ -4142,12 +4222,14 @@ export function shaderRendererGPU() {
             observeElement: shouldObserveElement = true,
             timeOrigin: initialTimeOrigin,
             capToViewport: shouldCapToViewport = true,
+            maxPixelRatio: initialMaxPixelRatio,
         } = options
 
         if (initialTimeOrigin != null) sharedTimeOrigin = initialTimeOrigin
         enablePerformanceTracking = enableTracking
         forceFullFrameRate = forceFullFps
         capToViewport = shouldCapToViewport
+        if (initialMaxPixelRatio !== undefined) maxPixelRatio = usablePixelRatio(initialMaxPixelRatio)
         rendererColorSpace = colorSpace
         rendererToneMapping = toneMapping
         // Re-arm the layout triggers a prior cleanup() detached (toneMapping cycles re-init
@@ -4185,7 +4267,10 @@ export function shaderRendererGPU() {
             attachUncapturedErrorHandler(root.device)
 
             // DPR is our own factor (no setPixelRatio).
-            pixelRatio = basePixelRatio()
+            resolutionScale = 1
+            recordings = 0
+            recordingSession++
+            pixelRatio = wantedPixelRatio()
 
             // Refine the real max texture dimension.
             const lim = root.device.limits?.maxTextureDimension2D
@@ -4512,6 +4597,7 @@ export function shaderRendererGPU() {
 
         beginRecordingResolution: (targetWidth: number, targetHeight: number, ratio: number): (() => void) => {
             if (!root || targetWidth <= 0 || targetHeight <= 0) return () => {}
+            const session = recordingSession
             const prevRatio = pixelRatio
             const prevWidth = currentWidth
             const prevHeight = currentHeight
@@ -4521,28 +4607,35 @@ export function shaderRendererGPU() {
             const prevLastRequestedHeight = lastRequestedHeight
 
             pixelRatio = ratio
+            recordings++
             applyRendererDimensions(targetWidth, targetHeight, targetWidth, targetHeight)
 
+            let ended = false
             return () => {
+                // The renderer was cleaned up and started again since: its size is the new session's
+                if (session !== recordingSession) return
+                if (!ended) recordings = Math.max(0, recordings - 1)
+                ended = true
                 if (!root) return
                 pixelRatio = prevRatio
                 applyRendererDimensions(prevWidth, prevHeight, prevLogicalWidth, prevLogicalHeight)
                 lastRequestedWidth = prevLastRequestedWidth
                 lastRequestedHeight = prevLastRequestedHeight
+                applyPixelRatio()
             }
         },
 
         setResolutionScale: (scale: number): void => {
             if (!root) return
-            const clampedScale = Math.max(0.05, Math.min(scale, 1))
-            const targetRatio = Math.max(0.01, basePixelRatio() * clampedScale)
-            if (Math.abs(pixelRatio - targetRatio) < 0.001) return
-            pixelRatio = targetRatio
-            const logicalW = logicalWidth || currentWidth
-            const logicalH = logicalHeight || currentHeight
-            if (logicalW <= 0 || logicalH <= 0) return
-            const {width, height} = clampToTextureCap(logicalW, logicalH)
-            applyRendererDimensions(width, height, logicalW, logicalH)
+            resolutionScale = Math.max(0.05, Math.min(scale, 1))
+            applyPixelRatio()
+        },
+
+        /** Change `maxPixelRatio` while running (undefined goes back to the device's own). Resizes
+         *  the drawing buffer; nothing recompiles. */
+        setMaxPixelRatio: (ratio: number | undefined): void => {
+            maxPixelRatio = usablePixelRatio(ratio)
+            if (root) applyPixelRatio()
         },
 
         /**

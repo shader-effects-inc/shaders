@@ -248,7 +248,9 @@ export function validateWgslEnvelope(envelope: unknown): WgslEnvelopeValidation 
         // What the body reads from outside: a local it declares itself (`let shapeDistance = …`) is
         // its own: it needs no shape, and a local `child` reads no layer.
         const free = freeIdentifiersIn(env.body)
-        const shapeNames = ['shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt']
+        const shapeNames = ['shapeDistance', 'shapeSlope', 'shapeUV', 'shapeDepth', 'shapeField', 'shapeAt', 'shapeFieldAt', 'shapeDepthSlope', 'shapeIs3D']
+            // The last three are newer: a prop saved with one of those names is that prop
+            .filter((name) => !Object.hasOwn(props, name))
         if (!hasShape && shapeNames.some((name) => free.has(name))) {
             throw new StdGraphError(`the body reads the shape (${shapeNames.join(' / ')}) but there is no shape: add a prop "shape" of kind "shape"`)
         }

@@ -5,10 +5,11 @@
  */
 import type {WgslBody} from '../wgsl'
 import {appendCallArgs, createComputeModule, FRAME_FIELDS, helperReach, rewriteForModule, type ModuleTextureRead} from './module'
-import {inputReuse} from './reuse'
-import {bodyText, canvasTexture, finiteOption, moduleFor, siblingReads, texelPrelude, uniformBlock} from './common'
+import {inputReuse, propSnapshot} from './reuse'
+import {bodyText, canvasTexture, finiteOption, moduleFor, siblingReads, texelPrelude, uniformBlock, warnUnknownOptions} from './common'
 import {bufferOf, structDecls, type BufferHandle} from './compute'
-import {identifiersIn} from '../wgslSource'
+import {authorWarning} from '../authorWarnings'
+import {readsIn} from '../wgslSource'
 import {
     scalarValue,
     withBuilder,
@@ -23,9 +24,14 @@ export type PassFormat = 'rgba16float' | 'rgba8unorm' | 'r32float'
 export interface PassInput extends InputNode {
     readonly kind: 'pass'
     readonly body: string
-    readonly scale: number
+    readonly scale: number | readonly [number, number]
+    /** A fixed size in pixels, whatever the canvas. */
+    readonly size?: readonly [number, number]
     readonly format: PassFormat
 }
+
+/** The longest side of a pass with a fixed `size`. */
+const MAX_PASS_SIDE = 4096
 
 /**
  * Your own WGSL, rendered into a texture before the body runs, read by name: `clouds(uv)`. It
@@ -34,35 +40,53 @@ export interface PassInput extends InputNode {
  * buffer, or an input that can't say when it changes, runs every frame. The body is like a `paint:` body (it gets `uv`, `time`, props, other inputs,
  * library functions, and returns a `vec4f`), but it runs in a compute pass: no `dpdx`, `fwidth`
  * or `discard`, and `textureSample` becomes `textureSampleLevel` for you. Reading `child` gives
- * the layer inside at this `uv`. Only number, colour and position props are bound: feed an image
+ * the layer inside at this `uv`. Number, colour, position and list props are bound: feed an image
  * or layer in as another input (`downsample(p('map'), {scale: 1})`) and read that by name.
  *
  * `scale` renders at a fraction of the canvas (0.5 is a quarter of the pixels). Use it for
  * expensive work that is smooth anyway: volumetric clouds, a soft height field. `targetSize`
  * (vec2f) is this pass's own size in pixels; use it, not `viewport`, for anything measured in
- * pixels here (one pixel is `1.0 / targetSize.y` in uv).
+ * pixels here (one pixel is `1.0 / targetSize.y` in uv). `scale: [x, y]` sets each axis on its
+ * own: `[1, 0.1]` keeps every column and a tenth of the rows, for the wide half of a separable
+ * blur or a scan along x.
+ *
+ * `size: [w, h]` fixes the size in pixels instead (1 to 4096 a side), whatever the canvas: a
+ * lookup table, a small field, or `[1, 1]` for values worked out once per frame rather than once
+ * per pixel (an orbit's position, a fitted camera). Read one exactly with `name.cell(vec2i(0))`.
  *
  * @example
  * ```ts
  * inputs: {clouds: pass(wgsl`return marchClouds(uv, time);`, {scale: 0.5})},
  * paint: wgsl`return clouds(uv);`,
  * ```
+ * @example
+ * ```ts
+ * // Once per frame, not once per pixel.
+ * inputs: {sun: pass(wgsl`return vec4f(solveOrbit(time), 0.0, 1.0);`, {size: [1, 1]})},
+ * paint: wgsl`return shade(uv, sun.cell(vec2i(0)).xy);`,
+ * ```
  * @see downsample, previousFrame
  */
-export function pass(body: WgslBody | string, opts: {scale?: number; format?: PassFormat} = {}): PassInput {
+export function pass(body: WgslBody | string, opts: {scale?: number | readonly [number, number]; size?: readonly [number, number]; format?: PassFormat} = {}): PassInput {
+    warnUnknownOptions('pass', opts, ['scale', 'size', 'format'])
     const text = bodyText(body)
-    const scale = Math.min(1, Math.max(0.05, finiteOption(opts.scale, 1, 'pass: scale')))
+    const axis = (n: number | undefined) => Math.min(1, Math.max(0.05, finiteOption(n, 1, 'pass: scale')))
+    const scale = Array.isArray(opts.scale) ? ([axis(opts.scale[0]), axis(opts.scale[1])] as const) : axis(opts.scale as number | undefined)
+    const size = opts.size === undefined ? undefined : passSize(opts.size)
+    if (size && opts.scale !== undefined) authorWarning('pass: `size` fixes the size in pixels, so `scale` is ignored')
     const format = opts.format ?? 'rgba16float'
     // Comments don't count: `// no child needed` must not ask for a nested layer.
-    const readsChild = identifiersIn(text).has('child')
+    // Nor does a local of that name.
+    const readsChild = readsIn(text).has('child')
     const node = {
         kind: 'pass' as const, body: text, scale, format,
+        ...(size ? {size} : {}),
         // A 32-bit pass can't go through a filtering sampler: reads load its texels exactly.
         ...(format === 'r32float' ? {unfilterable: true} : {}),
         ...(readsChild ? {readsChild: true} : {}),
     }
     return withBuilder(node, (ctx) => {
-        const target = canvasTexture(ctx, {scale, format, label: `${ctx.name} (pass)`})
+        const target = canvasTexture(ctx, {scale, ...(size ? {fixed: {width: size[0], height: size[1]}} : {}), format, label: `${ctx.name} (pass)`})
         const reads: ModuleTextureRead[] = siblingReads(ctx, text)
         let prelude = ''
         if (readsChild) {
@@ -93,10 +117,9 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
             workgroup: [8, 8],
         })
         const step = module.step(() => [target.width(), target.height()])
-        // What the body (and the helpers it reaches) can read, for the reuse key. A name it only
-        // happens to share (a local called `time`) just costs a skip it could have had.
+        // What the body and the helpers it reaches read, for the reuse key
         const frameRead = FRAME_FIELDS.filter((name) => ids.has(name))
-        const propsRead = mod.propSlots.filter((slot) => ids.has(slot.name)).map((slot) => slot.name)
+        const propsRead = [...new Set(mod.propSlots.filter((slot) => ids.has(slot.name)).map((slot) => slot.list?.prop ?? slot.name))]
         const textures = reads.map((r) => r.texture)
         const reuse = inputReuse()
         let runs = 0
@@ -124,15 +147,15 @@ export function pass(body: WgslBody | string, opts: {scale?: number; format?: Pa
     })
 }
 
-/**
- * A prop's value as plain numbers, read the way the uniform writer reads it. A colour or position
- * comes as a live view of its field (which refers back to itself), so it is copied component by
- * component, never serialised as an object.
- */
-function propSnapshot(raw: unknown): number | number[] {
-    if (typeof raw === 'number') return raw
-    const view = raw as {x?: number; y?: number; z?: number; w?: number} | undefined
-    return [view?.x ?? 0, view?.y ?? 0, view?.z ?? 0, view?.w ?? 0]
+/** A pass's fixed size: two whole numbers of pixels. Anything else is ignored with a warning, as
+ *  every `size` was before the option existed (a saved component may carry one). */
+function passSize(size: readonly [number, number]): readonly [number, number] | undefined {
+    if (!Array.isArray(size) || size.length !== 2 || ![size[0], size[1]].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        authorWarning('pass: `size` is [width, height] in pixels, ignored; to follow the canvas use `scale` (0.05 to 1)')
+        return undefined
+    }
+    const side = (n: number) => Math.max(1, Math.min(MAX_PASS_SIDE, Math.round(n)))
+    return [side(size[0]), side(size[1])]
 }
 
 export interface DownsampleInput extends InputNode {
@@ -158,6 +181,7 @@ export interface DownsampleInput extends InputNode {
  * @see blur, pass
  */
 export function downsample(source: InputSource, opts: {scale: number}): DownsampleInput {
+    warnUnknownOptions('downsample', opts, ['scale'])
     const scale = Math.min(1, Math.max(0.02, finiteOption(opts.scale, 1, 'downsample: scale')))
     const node = {kind: 'downsample' as const, source, scale}
     return withBuilder(node, (ctx) => {
@@ -238,6 +262,7 @@ export interface DirectionalBlurInput extends InputNode {
  * @see blur
  */
 export function directionalBlur(source: InputSource, opts: {angle: ScalarArg; length: ScalarArg}): DirectionalBlurInput {
+    warnUnknownOptions('directionalBlur', opts, ['angle', 'length'])
     const node = {kind: 'directionalBlur' as const, source, angle: opts.angle, length: opts.length}
     return withBuilder(node, (ctx) => {
         const input = ctx.source(source)

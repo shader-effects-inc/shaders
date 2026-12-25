@@ -3,6 +3,7 @@ import {tgpu, d} from '@coreroot/gpu/kit'
 import {createUniformStore, type UniformStore} from '@coreroot/gpu/uniformStore'
 import {SystemUniforms} from '@coreroot/gpu/kit/coords'
 import {composeNodeTree, collectStructuralHashInputs, expr, vec4, call} from '@coreroot/gpu/composer'
+import {definePointwiseFilter} from '@coreroot/gpu/scaffolds/pointwiseFilter'
 import {structuralHash} from '@coreroot/gpu/pipelineCache'
 import type {
     GpuShaderDefinition,
@@ -248,7 +249,44 @@ describe('composer (e) map driver override', () => {
         expect(finalWgsl).toMatch(/_map_speed_outputMin/)
         // The map source was RTT'd and sampled for the driving channel.
         expect(ir.rttPasses.length).toBeGreaterThanOrEqual(1)
+        // A profile says which layer the pass draws, and what for
+        expect(ir.rttPasses[0].label).toBe('Generator (for Generator.speed)')
         expect(finalWgsl).toMatchSnapshot()
+    })
+})
+
+describe('composer (e2) a filter resting at its identity', () => {
+    // At amount 0 the filter does nothing, so it is left out, unless something moves the amount.
+    const Tint = definePointwiseFilter({
+        name: 'Tint',
+        props: {amount: {default: 0}} as never,
+        body: {fn: filterBody, hint: 'filterBody'},
+        args: ({uniforms}) => [uniforms.amount],
+        identity: {props: ['amount'], when: (v) => v.amount === 0},
+    })
+    const compose = (driver?: Record<string, unknown>): string => resolveFinal(buildRegistry([
+        {id: 'root', def: RootContainer, parentId: null},
+        {id: 'g', def: Generator, parentId: 'root', metadata: {renderOrder: 0}},
+        {
+            id: 'f',
+            def: Tint,
+            parentId: 'root',
+            metadata: {renderOrder: 1, ...(driver ? {maps: {amount: driver} as never} : {})},
+            fields: [{name: '_smoothed_amount', initial: 0}],
+        },
+    ]).registry)
+
+    it('is left out with nothing driving it', () => {
+        expect(compose()).not.toMatch(/filterBody/)
+    })
+
+    it('stays in while the mouse or an auto-animation drives it', () => {
+        expect(compose({type: 'mouse', axis: 'x', outputMin: 0, outputMax: 1})).toMatch(/filterBody/)
+        expect(compose({type: 'auto-animate', mode: 'loop', outputMin: 0, outputMax: 1})).toMatch(/filterBody/)
+    })
+
+    it('is left out when its map names a layer that does not exist', () => {
+        expect(compose({type: 'map', source: 'gone', channel: 'luminance'})).not.toMatch(/filterBody/)
     })
 })
 

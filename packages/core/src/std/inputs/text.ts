@@ -13,6 +13,7 @@ import type {PropRef} from '../values'
 import {loadGoogleFont} from '../../utilities/fonts'
 import {bumpMeasureGeneration, measureTextBlock, supportsCanvasLetterSpacing, type TextTransformMode} from '../../utilities/textMeasure'
 import {TYPOGRAPHY_FIELDS, type TypographyDefaults, type TypographyField} from '../../utilities/typography'
+import {warnUnknownOptions} from './common'
 import {createStorageTexture, destroyTexture} from './module'
 import {createTextField} from './textField'
 
@@ -38,6 +39,27 @@ function parseFont(font: string | undefined): {fontFamily?: string; fontWeight?:
     if (!font) return {}
     const m = /^\s*(?:(\d{3})\s+)?["']?([^,"']+)/.exec(font)
     return m ? {fontWeight: m[1] ? Number(m[1]) : undefined, fontFamily: m[2]!.trim()} : {}
+}
+
+/**
+ * Where each visible letter of a line starts when the whole line is drawn in one go, with the
+ * letter's own metrics. A letter's start is the width of the line up to and including it, less
+ * its own advance: the width of the text before it alone would leave out the kerning between it
+ * and the letter before (the A of "TA" starts left of where the T's advance ends). Letter spacing
+ * cancels, as both widths end with the same trailing unit. Stops after `max` letters: each one
+ * measures the line so far.
+ */
+export function letterStarts<M extends {width: number}>(line: string, measure: (text: string) => M, max = Infinity): {letter: string; start: number; box: M}[] {
+    const out: {letter: string; start: number; box: M}[] = []
+    let prefix = ''
+    for (const letter of Array.from(line)) {
+        if (out.length >= max) break
+        prefix += letter
+        if (!letter.trim()) continue
+        const box = measure(letter)
+        out.push({letter, start: prefix === letter ? 0 : measure(prefix).width - box.width, box})
+    }
+    return out
 }
 
 /**
@@ -108,6 +130,7 @@ export function text(source: string | PropRef, opts: {
     /** Add `.letters(i)`: each letter's centre and half size (true = 64 slots, or a count up to 256). */
     letters?: boolean | number
 } = {}): TextInput {
+    warnUnknownOptions('text', opts, ['font', 'size', 'align', 'position', 'tracking', 'typography', 'distance', 'letters'])
     const parsed = parseFont(opts.font)
     const typography = opts.typography === false ? []
         : Array.isArray(opts.typography) ? TYPOGRAPHY_FIELDS.filter((f) => (opts.typography as readonly string[]).includes(f))
@@ -166,20 +189,21 @@ export function text(source: string | PropRef, opts: {
         const read = <T>(field: TypographyField, fallback: T): T => {
             if (!node.typography.includes(field) || !ctx.props[field]) return fallback
             const v = ctx.params.getCpuValue(field)
+            // In a WGSL component a select's live value is its option's index (selectIndex, so a
+            // body can compare it as a number): the canvas wants the option itself (`'left'`). Only
+            // an all-text select is an index: one with number options (weights) keeps its value
+            if (typeof v === 'number') {
+                const options = (ctx.props[field].ui as {options?: readonly {value: unknown}[]} | undefined)?.options
+                if (options?.length && options.every((o) => typeof o.value === 'string')) return (options[v]?.value ?? fallback) as T
+            }
             return (v ?? fallback) as T
         }
         /** Each visible letter's ink box, from the same context the line was just drawn with. */
         const measureLetters = (g: OffscreenCanvasRenderingContext2D, line: string, x: number, baseline: number) => {
-            const chars = Array.from(line)
             const t = g.getTransform()
-            let prefix = ''
-            for (const ch of chars) {
-                const before = prefix ? g.measureText(prefix).width : 0
-                prefix += ch
-                if (!ch.trim() || letterCount >= slots) continue
-                const mm = g.measureText(ch)
-                const x0 = x + before - mm.actualBoundingBoxLeft
-                const x1 = x + before + mm.actualBoundingBoxRight
+            for (const {start, box: mm} of letterStarts(line, (s) => g.measureText(s), slots - letterCount)) {
+                const x0 = x + start - mm.actualBoundingBoxLeft
+                const x1 = x + start + mm.actualBoundingBoxRight
                 const y0 = baseline - mm.actualBoundingBoxAscent
                 const y1 = baseline + mm.actualBoundingBoxDescent
                 // The letter's centre through the drawing transform (translate + rotate) into canvas px.

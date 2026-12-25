@@ -561,7 +561,7 @@ function validatePropNames(name: string, props: Record<string, unknown>): void {
             throw new Error(`defineShader("${name}"): prop '${prop}' is not a valid identifier (letters, digits and _ only, not starting with a digit)`)
         }
         if (LAYER_PROP_NAMES.has(prop)) {
-            throw new Error(`defineShader("${name}"): '${prop}' is a layer prop every component already has (blend mode, opacity, layout, …) — rename the shader prop`)
+            throw new Error(`defineShader("${name}"): '${prop}' is a layer prop every component already has (blend mode, opacity, layout, …) — rename the shader prop${prop === 'flow' ? " (say 'drift', 'pan' or 'flowSpeed')" : ''}`)
         }
         if (SYNTHETIC_PROP_NAMES.has(prop) || SYNTHETIC_PROP_PREFIXES.some((prefix) => prop.startsWith(prefix))) {
             throw new Error(`defineShader("${name}"): '${prop}' collides with a field the renderer manages itself — rename the shader prop`)

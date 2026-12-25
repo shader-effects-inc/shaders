@@ -263,9 +263,14 @@ export interface StdGeneratorDefinition<T extends ComponentProps> extends StdDef
  * A material on a shape: `surface:` holds a `wgsl` body that shades whichever shape the user
  * picks with the `shape` prop: a flat shape, an SVG, or a 3D shape.
  *
- * The body reads `shape` (the signed distance at this pixel, negative inside), `shapeUV` (the
- * shape's own 0–1 square), `shapeDepth` and `shapeField`, plus `child` / `childTexture` when it
- * shades the layer inside. The `shape`, `center`, `scale`, `rotation` and `origin` props are
+ * The body reads `shapeDistance` (the signed distance at this pixel, negative inside),
+ * `shapeSlope` (its slope), `shapeUV` (the shape's own 0–1 square), `shapeDepth` (how far away a
+ * 3D shape's surface is) with its slope `shapeDepthSlope` (`vec2f`, zero on a flat shape),
+ * `shapeIs3D` (1 on a 3D shape, 0 on a flat one) and `shapeField`, plus `child` / `childTexture`
+ * when it shades the layer inside. `shapeAt(p)` is the distance at any point of `shapeUV` space,
+ * and `shapeFieldAt(p)` the whole field there (`vec4f`: `.x` the distance in `shapeUV` units,
+ * not divided by the scale, `.w` the depth): `.x > 0.0` means `p` misses the shape, and its depth
+ * is then only a filler. The `shape`, `center`, `scale`, `rotation` and `origin` props are
  * added when not declared.
  */
 export interface StdSurfaceDefinition<T extends ComponentProps> extends StdDefinitionBase<T> {

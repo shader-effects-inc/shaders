@@ -2304,6 +2304,14 @@ export const glowCompose = tgpu.fn([d.vec4f, d.vec4f, d.f32], d.vec4f)(
     },
 ).$name('glowCompose')
 
+/** The halo's strength for a size a driver moves: none at 0, all of it from one pixel up. */
+export const glowStrength = tgpu.fn([d.f32, d.f32], d.f32)(
+    (intensity, size) => {
+        'use gpu'
+        return intensity * std.clamp(size, 0.0, 1.0)
+    },
+).$name('glowStrength')
+
 /** Glow's combined bright-extract + blur-map fill pre-pass (uniform static size). GPU-free. */
 export const buildGlowPrepassGraph = (computeWidth: number, computeHeight: number) =>
     buildBloomExtractGraph(computeWidth, computeHeight, 'glowExtractAndFill')
