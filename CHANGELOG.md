@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.2.1
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.2.0...v5.2.1)
+
+### Features
+
+- Steadier shader swaps, smoother 3D edges and shadows, run-once grids, one import path per component ([#52](https://github.com/shader-effects-inc/shaders/pull/52))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.2.0
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.1.2...v5.2.0)
