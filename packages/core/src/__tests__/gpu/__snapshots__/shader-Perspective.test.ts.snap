@@ -236,7 +236,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  let crUV_0 = perspectiveUV(uniforms.n_p.center, uniforms.n_p.pan, uniforms.n_p.tilt, uniforms.n_p.fov, uniforms.n_p.zoom, uniforms.n_p.offset, uv);
+  let perspectiveUV_s0 = perspectiveUV(uniforms.n_p.center, uniforms.n_p.pan, uniforms.n_p.tilt, uniforms.n_p.fov, uniforms.n_p.zoom, uniforms.n_p.offset, uv);
+  let crUV_0 = perspectiveUV_s0;
   let crSize_1 = vec2f(textureDimensions(rtt_0));
   let crPosX_2 = catmullRomAxisPositions(crUV_0.x, crSize_1.x);
   let crPosY_3 = catmullRomAxisPositions(crUV_0.y, crSize_1.y);
@@ -253,7 +254,7 @@ struct final_Input {
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.y, crPosY_3.z)) * (crWx_4.y * crWy_5.z);
   crOut_6 += textureSample(rtt_0, linearClamp, vec2f(crPosX_2.z, crPosY_3.z)) * (crWx_4.z * crWy_5.z);
   crOut_6 = max(crOut_6, vec4f(0.0, 0.0, 0.0, 0.0));
-  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask(perspectiveUV(uniforms.n_p.center, uniforms.n_p.pan, uniforms.n_p.tilt, uniforms.n_p.fov, uniforms.n_p.zoom, uniforms.n_p.offset, uv))))), uniforms.n_p._opacity);
+  var composed_7 = blend_normal(vec4f(1.0, 1.0, 1.0, 0.0), unpremultiplyAlpha(vec4f(crOut_6.rgb, (crOut_6.a * edgeTransparentMask(perspectiveUV_s0)))), uniforms.n_p._opacity);
   return vec4f(linearToSrgb(tone_linear(composed_7.rgb)), composed_7.a);
 }"
 `;

@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('typegpu', () => ({
+    warn: {disable: () => {}},
     default: {
         // Passthrough root — the fan-out keys on `root.device`, which must be the injected device.
         initFromDevice: ({device}: {device: GPUDevice}) => ({device}),

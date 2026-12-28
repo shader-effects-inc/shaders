@@ -1,74 +1,17 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Emboss (a) flat analytic circle over an RTT child > RTTs the child, samples the analytic circle, and shades the relief (unpremultiplied) > final-pass 1`] = `
-"fn embossHeight(s: f32, depth: f32, transitionW: f32, volumetric: f32) -> f32 {
-  let vol = (depth * clamp(((s * -1f) / 0.18f), 0f, 1f));
-  let flat = (depth * smoothstep(transitionW, (transitionW * -1f), s));
-  return select(flat, vol, (volumetric > 0.5f));
-}
-
-fn embossEdgeLighting(sdfR: f32, sdfL: f32, sdfU: f32, sdfD: f32, depth: f32, lightAngle: f32, lightIntensity: f32, volumetric: f32) -> vec2f {
-  const eps = 3e-3;
-  const tw = 3e-3;
-  let hR = embossHeight(sdfR, depth, tw, volumetric);
-  let hL = embossHeight(sdfL, depth, tw, volumetric);
-  let hU = embossHeight(sdfU, depth, tw, volumetric);
-  let hD = embossHeight(sdfD, depth, tw, volumetric);
-  let dhx = ((hR - hL) / (eps * 2f));
-  let dhy = ((hU - hD) / (eps * 2f));
-  let nLen = sqrt((((dhx * dhx) + (dhy * dhy)) + 1f));
-  let nx = ((dhx * -1f) / nLen);
-  let ny = ((dhy * -1f) / nLen);
-  let nz = (1f / nLen);
-  let lx = cos((lightAngle * 0.017453292519943295f));
-  let ly = sin((lightAngle * 0.017453292519943295f));
-  let lxn = (lx * 0.8192319205190405f);
-  let lyn = (ly * 0.8192319205190405f);
-  const lzn = 0.5734623443633283;
-  let NdotL = (((nx * lxn) + (ny * lyn)) + (nz * lzn));
-  let edgeLighting = ((NdotL - lzn) * lightIntensity);
-  let highlight = max(edgeLighting, 0f);
-  let edgeShadow = max((edgeLighting * -1f), 0f);
-  return vec2f(highlight, edgeShadow);
-}
-
-fn embossComposite(childColor: vec4f, sdfC: f32, sdfR: f32, sdfL: f32, sdfU: f32, sdfD: f32, h1raw: f32, h2raw: f32, depth: f32, lightAngle: f32, lightIntensity: f32, shadowIntensity: f32, volumetric: f32) -> vec4f {
-  const tw = 3e-3;
-  let light = embossEdgeLighting(sdfR, sdfL, sdfU, sdfD, depth, lightAngle, lightIntensity, volumetric);
-  let highlight = light.x;
-  let edgeShadow = light.y;
-  let hC = embossHeight(sdfC, depth, tw, volumetric);
-  let absDepth = max(abs(depth), 1e-4f);
-  let shadowTw = (absDepth * 0.06f);
-  let h1 = embossHeight(h1raw, depth, shadowTw, volumetric);
-  let h2 = embossHeight(h2raw, depth, shadowTw, volumetric);
-  let diff1 = ((h1 - hC) / absDepth);
-  let diff2 = ((h2 - hC) / absDepth);
-  let castShadow = ((smoothstep(0f, 0.5f, diff1) * 0.55f) + (smoothstep(0f, 0.5f, diff2) * 0.45f));
-  let totalShadow = (clamp((edgeShadow + castShadow), 0f, 1f) * shadowIntensity);
-  let childRgb = vec3f(childColor.x, childColor.y, childColor.z);
-  let highlightRgb = vec3f(highlight, highlight, highlight);
-  let finalRgb = clamp(((childRgb * (1f - totalShadow)) + highlightRgb), vec3f(), vec3f(1));
-  return vec4f(finalRgb.x, finalRgb.y, finalRgb.z, childColor.w);
-}
-
-fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn embossWarpUV(uv: vec2f, center: vec2f, sdfC: f32, depth: f32) -> vec2f {
-  const tw = 3e-3;
-  let inside = smoothstep(tw, (tw * -1f), sdfC);
-  let dispScale = (1f - ((depth * 0.05f) * inside));
+"fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
   let centerX = center.x;
   let centerY = (1f - center.y);
-  return vec2f((centerX + ((uv.x - centerX) * dispScale)), (centerY + ((uv.y - centerY) * dispScale)));
+  let dxAc = ((uv.x - centerX) * aspect);
+  let dy = (uv.y - centerY);
+  let rotRad = (rotation * 0.017453292519943295f);
+  let cosR = cos(rotRad);
+  let sinR = sin(rotRad);
+  let rdx = ((dxAc * cosR) + (dy * sinR));
+  let rdy = ((dy * cosR) - (dxAc * sinR));
+  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
 }
 
 struct padded {
@@ -145,17 +88,74 @@ fn analyticSdf_circleSDF(uv: vec2f, r: f32, n: f32, round_1: f32, inner: f32, ro
   return vec4f(dist, 0f, 0f, 1f);
 }
 
-fn sdfSpaceUV(center: vec2f, scale: f32, rotation: f32, uv: vec2f, aspect: f32) -> vec2f {
+fn embossHeight(s: f32, depth: f32, transitionW: f32, volumetric: f32) -> f32 {
+  let vol = (depth * clamp(((s * -1f) / 0.18f), 0f, 1f));
+  let flat = (depth * smoothstep(transitionW, (transitionW * -1f), s));
+  return select(flat, vol, (volumetric > 0.5f));
+}
+
+fn embossEdgeLighting(sdfR: f32, sdfL: f32, sdfU: f32, sdfD: f32, depth: f32, lightAngle: f32, lightIntensity: f32, volumetric: f32) -> vec2f {
+  const eps = 3e-3;
+  const tw = 3e-3;
+  let hR = embossHeight(sdfR, depth, tw, volumetric);
+  let hL = embossHeight(sdfL, depth, tw, volumetric);
+  let hU = embossHeight(sdfU, depth, tw, volumetric);
+  let hD = embossHeight(sdfD, depth, tw, volumetric);
+  let dhx = ((hR - hL) / (eps * 2f));
+  let dhy = ((hU - hD) / (eps * 2f));
+  let nLen = sqrt((((dhx * dhx) + (dhy * dhy)) + 1f));
+  let nx = ((dhx * -1f) / nLen);
+  let ny = ((dhy * -1f) / nLen);
+  let nz = (1f / nLen);
+  let lx = cos((lightAngle * 0.017453292519943295f));
+  let ly = sin((lightAngle * 0.017453292519943295f));
+  let lxn = (lx * 0.8192319205190405f);
+  let lyn = (ly * 0.8192319205190405f);
+  const lzn = 0.5734623443633283;
+  let NdotL = (((nx * lxn) + (ny * lyn)) + (nz * lzn));
+  let edgeLighting = ((NdotL - lzn) * lightIntensity);
+  let highlight = max(edgeLighting, 0f);
+  let edgeShadow = max((edgeLighting * -1f), 0f);
+  return vec2f(highlight, edgeShadow);
+}
+
+fn embossComposite(childColor: vec4f, sdfC: f32, sdfR: f32, sdfL: f32, sdfU: f32, sdfD: f32, h1raw: f32, h2raw: f32, depth: f32, lightAngle: f32, lightIntensity: f32, shadowIntensity: f32, volumetric: f32) -> vec4f {
+  const tw = 3e-3;
+  let light = embossEdgeLighting(sdfR, sdfL, sdfU, sdfD, depth, lightAngle, lightIntensity, volumetric);
+  let highlight = light.x;
+  let edgeShadow = light.y;
+  let hC = embossHeight(sdfC, depth, tw, volumetric);
+  let absDepth = max(abs(depth), 1e-4f);
+  let shadowTw = (absDepth * 0.06f);
+  let h1 = embossHeight(h1raw, depth, shadowTw, volumetric);
+  let h2 = embossHeight(h2raw, depth, shadowTw, volumetric);
+  let diff1 = ((h1 - hC) / absDepth);
+  let diff2 = ((h2 - hC) / absDepth);
+  let castShadow = ((smoothstep(0f, 0.5f, diff1) * 0.55f) + (smoothstep(0f, 0.5f, diff2) * 0.45f));
+  let totalShadow = (clamp((edgeShadow + castShadow), 0f, 1f) * shadowIntensity);
+  let childRgb = vec3f(childColor.x, childColor.y, childColor.z);
+  let highlightRgb = vec3f(highlight, highlight, highlight);
+  let finalRgb = clamp(((childRgb * (1f - totalShadow)) + highlightRgb), vec3f(), vec3f(1));
+  return vec4f(finalRgb.x, finalRgb.y, finalRgb.z, childColor.w);
+}
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn embossWarpUV(uv: vec2f, center: vec2f, sdfC: f32, depth: f32) -> vec2f {
+  const tw = 3e-3;
+  let inside = smoothstep(tw, (tw * -1f), sdfC);
+  let dispScale = (1f - ((depth * 0.05f) * inside));
   let centerX = center.x;
   let centerY = (1f - center.y);
-  let dxAc = ((uv.x - centerX) * aspect);
-  let dy = (uv.y - centerY);
-  let rotRad = (rotation * 0.017453292519943295f);
-  let cosR = cos(rotRad);
-  let sinR = sin(rotRad);
-  let rdx = ((dxAc * cosR) + (dy * sinR));
-  let rdy = ((dy * cosR) - (dxAc * sinR));
-  return vec2f(((rdx / scale) + 0.5f), ((rdy / scale) + 0.5f));
+  return vec2f((centerX + ((uv.x - centerX) * dispScale)), (centerY + ((uv.y - centerY) * dispScale)));
 }
 
 fn offsetUV(uv: vec2f, ox: f32, oy: f32) -> vec2f {
@@ -187,7 +187,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = embossComposite(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, embossWarpUV(uv, uniforms.n_e.center, (analyticSdf_circleSDF(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, uniforms.n_e.depth))), (analyticSdf_circleSDF(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), 0.003, 0.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), -0.003, 0.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), 0.0, 0.003), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), 0.0, -0.003), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(embossTraceUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), uniforms.n_e.lightAngle, uniforms.n_e.depth, 0.5), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(embossTraceUV(sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect), uniforms.n_e.lightAngle, uniforms.n_e.depth, 1.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, uniforms.n_e.depth, uniforms.n_e.lightAngle, uniforms.n_e.lightIntensity, uniforms.n_e.shadowIntensity, 0.0);
+  let sdfSpaceUV_s0 = sdfSpaceUV(uniforms.n_e.center, uniforms.n_e.scale, uniforms.n_e.rotation, uv, uniforms._sys.aspect);
+  let analyticSdf_circleSDF_s1 = analyticSdf_circleSDF(sdfSpaceUV_s0, uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture);
+  var composed_0 = embossComposite(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, embossWarpUV(uv, uniforms.n_e.center, analyticSdf_circleSDF_s1.r, uniforms.n_e.depth))), analyticSdf_circleSDF_s1.r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, 0.003, 0.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, -0.003, 0.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, 0.0, 0.003), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(offsetUV(sdfSpaceUV_s0, 0.0, -0.003), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(embossTraceUV(sdfSpaceUV_s0, uniforms.n_e.lightAngle, uniforms.n_e.depth, 0.5), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, (analyticSdf_circleSDF(embossTraceUV(sdfSpaceUV_s0, uniforms.n_e.lightAngle, uniforms.n_e.depth, 1.0), uniforms.n_e._saRadius, uniforms.n_e._saSides, uniforms.n_e._saRounding, uniforms.n_e._saInnerRatio, uniforms.n_e._saRotation, uniforms.n_e._saHeight, uniforms.n_e._saOffset, uniforms.n_e._saAperture)).r, uniforms.n_e.depth, uniforms.n_e.lightAngle, uniforms.n_e.lightIntensity, uniforms.n_e.shadowIntensity, 0.0);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

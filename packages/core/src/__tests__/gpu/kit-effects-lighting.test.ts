@@ -89,6 +89,11 @@ describe('kit/effects (2b) glass refraction/tint/specular/fresnel golden', () =>
         }
     })
 
+    it('glassFrost — clear at 0, eased to fully frosted by half a step of blur', () => {
+        const at = (blur: number) => (glass.glassFrost(d.vec4f(1, 0, 0, 1), d.vec4f(0, 0, 1, 1), blur) as unknown as {x: number}).x
+        expect([0, 0.25, 0.5, 20].map(at)).toEqual([1, 0.5, 0, 0])
+    })
+
     it('glassTint — mix-based tint + optional luminosity preservation', () => {
         const w = [0.299, 0.587, 0.114]
         const dot3 = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

@@ -1,7 +1,17 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Chalkboard (a) RTT stylization filter path > RTTs the child, samples Sobel taps, unpremultiplies, composes the chalk drawing > final-pass 1`] = `
-"fn chalkHatchLine(P: vec2f, hatchScale: f32, shade: f32, sa: f32, ca: f32, thr: f32) -> f32 {
+"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn chalkHatchLine(P: vec2f, hatchScale: f32, shade: f32, sa: f32, ca: f32, thr: f32) -> f32 {
   let ry = ((P.x * sa) + (P.y * ca));
   let hl = (abs((fract((ry / hatchScale)) - 0.5f)) * 2f);
   let line = (1f - smoothstep(0f, 0.35f, hl));
@@ -64,16 +74,6 @@ fn chalkboardCompose(sobelA: vec4f, sobelB: vec4f, uv: vec2f, viewport: vec2f, m
 fn chalkLuma(color: vec4f) -> f32 {
   return dot(vec3f(color.x, color.y, color.z), vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
 }
-
-fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
 
 fn chalkOffsetUV(uv: vec2f, viewport: vec2f, edgeThickness: f32, ox: f32, oy: f32) -> vec2f {
   let texelX = (1f / viewport.x);
@@ -141,7 +141,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = chalkboardCompose(vec4f(chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 0.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, 0.0))))), vec4f(chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, 0.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, 1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 0.0, 1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, 1.0))))), uv, uniforms._sys.viewportSize, vec4f(chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv))), (unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv))).a, 0.0, 0.0), vec4f(uniforms.n_cb.edgeSensitivity, uniforms.n_cb.hatchScale, uniforms.n_cb.shading, uniforms.n_cb.grain), uniforms.n_cb.boardColor, uniforms.n_cb.chalkColor);
+  let unpremultiplyAlpha_s0 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, uv));
+  var composed_0 = chalkboardCompose(vec4f(chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 0.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, -1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, 0.0))))), vec4f(chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, 0.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, -1.0, 1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 0.0, 1.0)))), chalkLuma(unpremultiplyAlpha(textureSample(rtt_0, linearClamp, chalkOffsetUV(uv, uniforms._sys.viewportSize, uniforms.n_cb.edgeThickness, 1.0, 1.0))))), uv, uniforms._sys.viewportSize, vec4f(chalkLuma(unpremultiplyAlpha_s0), unpremultiplyAlpha_s0.a, 0.0, 0.0), vec4f(uniforms.n_cb.edgeSensitivity, uniforms.n_cb.hatchScale, uniforms.n_cb.shading, uniforms.n_cb.grain), uniforms.n_cb.boardColor, uniforms.n_cb.chalkColor);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

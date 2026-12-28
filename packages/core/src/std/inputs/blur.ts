@@ -11,7 +11,7 @@ import {
     type InputTexture,
     type ScalarArg,
 } from './types'
-import {canvasToSource} from './common'
+import {canvasToSource, warnUnknownOptions} from './common'
 import {inputReuse} from './reuse'
 
 export interface BlurInput extends InputNode {
@@ -35,6 +35,7 @@ export interface BlurInput extends InputNode {
  * @see bloom, downsample, child
  */
 export function blur(source: InputSource, opts: {radius: ScalarArg}): BlurInput {
+    warnUnknownOptions('blur', opts, ['radius'])
     const node = {kind: 'blur' as const, source, radius: opts.radius}
     return withBuilder(node, (ctx) => {
         const input = ctx.source(source)

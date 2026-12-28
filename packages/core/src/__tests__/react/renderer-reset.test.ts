@@ -18,7 +18,7 @@ const renderer = {
     initialize: vi.fn(async () => { initialized = true }),
     isInitialized: () => initialized,
     getFailureReason: () => null,
-    setOnReady: () => {}, setOnUnavailable: () => {},
+    setOnReady: () => {}, setOnUnavailable: () => {}, setMaxPixelRatio: () => {},
     cleanup: () => { nodes.clear(); initialized = false; onDeviceLost = null },
     setOnDeviceLost: (cb: ((reason: string) => void) | null) => { onDeviceLost = cb },
     getCustomWgslNodeIds: () => [] as string[],
@@ -94,6 +94,41 @@ describe('React renderer reset', () => {
         expectLayers(7)
         await act(async () => root.render(composition({} , 7)))
         expectLayers(7)
+    })
+})
+
+describe('React late start', () => {
+    it('starts with the maxPixelRatio of now, not the one it was mounted with', async () => {
+        let seen: (entries: {isIntersecting: boolean}[]) => void = () => {}
+        vi.stubGlobal('IntersectionObserver', class { constructor(cb: typeof seen) { seen = cb } observe() {} disconnect() {} })
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({width: 0, height: 0} as DOMRect)
+        const shader = (maxPixelRatio?: number) => h(Shader, {disableTelemetry: true, maxPixelRatio})
+        await act(async () => root.render(shader(1)))
+        await act(async () => root.render(shader()))
+        expect(renderer.initialize).not.toHaveBeenCalled()
+        rect.mockReturnValue({width: 320, height: 200} as DOMRect)
+        await act(async () => seen([{isIntersecting: true}]))
+        expect(renderer.initialize).toHaveBeenCalledTimes(1)
+        expect((renderer.initialize.mock.calls as unknown[][])[0]![0]).toMatchObject({maxPixelRatio: undefined})
+    })
+
+    it('ignores a maxPixelRatio whose render has not been committed', async () => {
+        let seen: (entries: {isIntersecting: boolean}[]) => void = () => {}
+        vi.stubGlobal('IntersectionObserver', class { constructor(cb: typeof seen) { seen = cb } observe() {} disconnect() {} })
+        const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({width: 0, height: 0} as DOMRect)
+        const never = new Promise(() => {})
+        let suspended = false
+        const Child = ({wait}: {wait: boolean}) => {
+            if (wait) { suspended = true; throw never }
+            return null
+        }
+        const shader = (maxPixelRatio: number, wait: boolean) => h(React.Suspense, {fallback: null}, h(Shader, {disableTelemetry: true, maxPixelRatio}, h(Child, {wait})))
+        await act(async () => root.render(shader(1, false)))
+        await act(async () => React.startTransition(() => root.render(shader(2, true))))
+        expect(suspended).toBe(true)
+        rect.mockReturnValue({width: 320, height: 200} as DOMRect)
+        await act(async () => seen([{isIntersecting: true}]))
+        expect((renderer.initialize.mock.calls as unknown[][])[0]![0]).toMatchObject({maxPixelRatio: 1})
     })
 })
 

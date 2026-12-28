@@ -125,7 +125,8 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let fallingField_0 = fallingLinesField(uv, uniforms._sys.viewportSize, uniforms.n_fl.angle, uniforms.n_fl.density, uniforms.n_fl.speedVariance, uniforms.n_fl.trailLength, uniforms.n_fl.strokeWidth, uniforms.n_fl.rounding, uniforms.n_fl.balance, uniforms.n_fl._animTime);
-  var composed_1 = vec4f((mixColors(uniforms.n_fl.colorB, uniforms.n_fl.colorA, fallingField_0.y)).rgb, ((mixColors(uniforms.n_fl.colorB, uniforms.n_fl.colorA, fallingField_0.y)).a * fallingField_0.x));
+  let mixColors_s0 = mixColors(uniforms.n_fl.colorB, uniforms.n_fl.colorA, fallingField_0.y);
+  var composed_1 = vec4f(mixColors_s0.rgb, (mixColors_s0.a * fallingField_0.x));
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;

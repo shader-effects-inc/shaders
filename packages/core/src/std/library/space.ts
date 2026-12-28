@@ -216,3 +216,59 @@ fn voronoiCell(p: vec2f, seed: f32) -> VoronoiCell {
 }
 `,
 })
+
+export const sphereVoronoi = libFn({
+    name: 'sphereVoronoi',
+    family: 'space',
+    signature: 'sphereVoronoi(dir: vec3f, cells: f32, jitter: f32) -> SphereVoronoi { f1: f32, f2: f32, id: f32, center: vec3f }',
+    doc: 'Voronoi cells wrapped around a sphere, evenly sized with no pinching at the poles: for scales, cracks, craters, spikes or spots on a ball. dir is the point on the sphere (any length), cells about how many fit around the equator, jitter 0..1 how irregular they are. f1 is the distance to the nearest cell centre and f2 to the second nearest, both in cell widths (f2 - f1 is 0 on a border, so 1.0 - smoothstep(0.0, 0.1, r.f2 - r.f1) draws cracks); id is a whole number per cell (hash11(r.id) for a random value) and center its unit direction.',
+    deps: [hash33],
+    // Latitude rings of near-square cells, each ring turned by its own amount. A ring near a pole
+    // holds one to three cells, where the neighbours to either side wrap onto the same site:
+    // counting one site twice would make f2 = f1 over a whole cell, so a ring is only walked as
+    // far as it has distinct cells. Rings of the two poles' far side are never reached (cells >= 4).
+    code: `
+struct SphereVoronoi { f1: f32, f2: f32, id: f32, center: vec3f }
+fn sphereVoronoi(dir: vec3f, cells: f32, jitter: f32) -> SphereVoronoi {
+    let around = clamp(floor(cells + 0.5), 4.0, 512.0);
+    let rings = max(floor(around * 0.5 + 0.5), 2.0);
+    let q = normalize(dir);
+    let polar = acos(clamp(q.y, -1.0, 1.0));
+    let turn = atan2(q.z, q.x) / 6.28318531 + 0.5;
+    let ring = floor(polar / 3.14159265 * rings);
+    let j = clamp(jitter, 0.0, 1.0) * 0.8;
+    var d1 = 1e9;
+    var d2 = 1e9;
+    var id = 0.0;
+    var center = q;
+    for (var a = -2; a <= 2; a++) {
+        let r = ring + f32(a);
+        if (r < 0.0 || r >= rings) { continue; }
+        let n = max(floor(around * sin((r + 0.5) / rings * 3.14159265) + 0.5), 1.0);
+        let twist = hash33(vec3f(r, n, 17.0)).x;
+        let at = floor(turn * n - twist);
+        let span = min(i32(n), 5);
+        for (var b = 0; b < span; b++) {
+            let c = at + f32(b - span / 2);
+            let k = c - n * floor(c / n);
+            let rnd = (hash33(vec3f(k, r, 3.0)).xy - 0.5) * j;
+            let lat = (r + 0.5 + rnd.y) / rings * 3.14159265;
+            let lon = ((k + 0.5 + rnd.x + twist) / n - 0.5) * 6.28318531;
+            let site = vec3f(sin(lat) * cos(lon), cos(lat), sin(lat) * sin(lon));
+            let e = q - site;
+            let dd = dot(e, e);
+            if (dd < d1) {
+                d2 = d1;
+                d1 = dd;
+                id = r * 512.0 + k;
+                center = site;
+            } else if (dd < d2) {
+                d2 = dd;
+            }
+        }
+    }
+    let scale = around / 6.28318531;
+    return SphereVoronoi(sqrt(d1) * scale, sqrt(d2) * scale, id, center);
+}
+`,
+})

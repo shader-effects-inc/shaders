@@ -207,7 +207,8 @@ scope.run(() => {
 
 onBeforeUnmount(() => {
   scope.stop()
-  parentRegister!(instanceId, null, null, null, null, null)
+  // With this instance's uniforms, so a newer instance of the same layer is left alone
+  parentRegister!(instanceId, null, null, null, uniforms, null)
 })
 </script>
 

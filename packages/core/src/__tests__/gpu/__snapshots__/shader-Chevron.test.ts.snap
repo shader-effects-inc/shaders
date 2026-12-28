@@ -1,17 +1,28 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Chevron > final pass calls chevronMask, reads _animTime (fwidth) + mixColors, no RTT > final-pass 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
-  return (((a * wA) + (b * wB)) / sw);
+"fn aspectOf(viewport: vec2f) -> f32 {
+  return (viewport.x / max(viewport.y, 1e-6f));
 }
 
-fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
-  let weightA = (colorA.w * (1f - t));
-  let weightB = (colorB.w * t);
-  let totalWeight = (weightA + weightB);
-  let safeWeight = max(totalWeight, 1e-3f);
-  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
-  return vec4f(rgb, totalWeight);
+fn canvasCentredDelta(uv: vec2f, aspect: f32) -> vec2f {
+  return vec2f(((uv.x * aspect) - (aspect * 0.5f)), (uv.y - 0.5f));
+}
+
+fn rotate2(p: vec2f, cosA: f32, sinA: f32) -> vec2f {
+  return vec2f(((p.x * cosA) - (p.y * sinA)), ((p.x * sinA) + (p.y * cosA)));
+}
+
+fn chevronMask(uv: vec2f, viewport: vec2f, count: f32, angle: f32, balance: f32, softness: f32, offset: f32, animTime: f32) -> f32 {
+  let angleRad = (angle * 0.017453292519943295f);
+  let cosA = cos(angleRad);
+  let sinA = sin(angleRad);
+  let rot = rotate2(canvasCentredDelta(uv, aspectOf(viewport)), cosA, -(sinA));
+  let zigzag = (abs((fract((rot.y * count)) - 0.5f)) * 2f);
+  let stripeCoord = ((((rot.x * count) + (zigzag * 0.5f)) + animTime) + offset);
+  let pattern = fract(stripeCoord);
+  let fw = fwidth(stripeCoord);
+  return smoothstep(((balance - softness) - fw), ((balance + softness) + fw), pattern);
 }
 
 struct padded {
@@ -52,28 +63,17 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-fn aspectOf(viewport: vec2f) -> f32 {
-  return (viewport.x / max(viewport.y, 1e-6f));
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+  return (((a * wA) + (b * wB)) / sw);
 }
 
-fn canvasCentredDelta(uv: vec2f, aspect: f32) -> vec2f {
-  return vec2f(((uv.x * aspect) - (aspect * 0.5f)), (uv.y - 0.5f));
-}
-
-fn rotate2(p: vec2f, cosA: f32, sinA: f32) -> vec2f {
-  return vec2f(((p.x * cosA) - (p.y * sinA)), ((p.x * sinA) + (p.y * cosA)));
-}
-
-fn chevronMask(uv: vec2f, viewport: vec2f, count: f32, angle: f32, balance: f32, softness: f32, offset: f32, animTime: f32) -> f32 {
-  let angleRad = (angle * 0.017453292519943295f);
-  let cosA = cos(angleRad);
-  let sinA = sin(angleRad);
-  let rot = rotate2(canvasCentredDelta(uv, aspectOf(viewport)), cosA, -(sinA));
-  let zigzag = (abs((fract((rot.y * count)) - 0.5f)) * 2f);
-  let stripeCoord = ((((rot.x * count) + (zigzag * 0.5f)) + animTime) + offset);
-  let pattern = fract(stripeCoord);
-  let fw = fwidth(stripeCoord);
-  return smoothstep(((balance - softness) - fw), ((balance + softness) + fw), pattern);
+fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
+  let weightA = (colorA.w * (1f - t));
+  let weightB = (colorB.w * t);
+  let totalWeight = (weightA + weightB);
+  let safeWeight = max(totalWeight, 1e-3f);
+  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
+  return vec4f(rgb, totalWeight);
 }
 
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -93,7 +93,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f((mixColors(uniforms.n_ch.colorA, uniforms.n_ch.colorB, chevronMask(uv, uniforms._sys.viewportSize, uniforms.n_ch.count, uniforms.n_ch.angle, uniforms.n_ch.balance, uniforms.n_ch.softness, uniforms.n_ch.offset, uniforms.n_ch._animTime))).rgb, mix(uniforms.n_ch.colorA.a, uniforms.n_ch.colorB.a, chevronMask(uv, uniforms._sys.viewportSize, uniforms.n_ch.count, uniforms.n_ch.angle, uniforms.n_ch.balance, uniforms.n_ch.softness, uniforms.n_ch.offset, uniforms.n_ch._animTime)));
+  let chevronMask_s0 = chevronMask(uv, uniforms._sys.viewportSize, uniforms.n_ch.count, uniforms.n_ch.angle, uniforms.n_ch.balance, uniforms.n_ch.softness, uniforms.n_ch.offset, uniforms.n_ch._animTime);
+  var composed_0 = vec4f((mixColors(uniforms.n_ch.colorA, uniforms.n_ch.colorB, chevronMask_s0)).rgb, mix(uniforms.n_ch.colorA.a, uniforms.n_ch.colorB.a, chevronMask_s0));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

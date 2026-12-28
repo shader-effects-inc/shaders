@@ -458,6 +458,28 @@ async function updatePackageExports() {
     }
   }
 
+  // One component on its own (`shaders/react/Satin`), for a bundle that can't tree-shake the
+  // whole index away. Only the components and the root: everything else stays internal.
+  const componentSubpaths: Record<string, string[]> = {}
+  for (const [binding, typesExtension] of [['react', '.d.ts'], ['vue', '.vue.d.ts']] as const) {
+    const bindingDir = path.join(distDir, binding)
+    for (const shader of shaderDirs) {
+      for (const name of [shader, ...(deprecatedNamesMap[shader] ?? [])]) {
+        // A former name without a file of its own is an alias inside the index: point at the real one
+        const file = await fs.pathExists(path.join(bindingDir, `${name}.js`)) ? name : shader
+        if (!await fs.pathExists(path.join(bindingDir, `${file}.js`))) continue
+        const types = `./dist/${binding}/components/${file}${typesExtension}`
+        pkg.exports[`./${binding}/${name}`] = { types, import: `./dist/${binding}/${file}.js` }
+        componentSubpaths[`${binding}/${name}`] = [types]
+      }
+    }
+    if (await fs.pathExists(path.join(bindingDir, 'Shader.js'))) {
+      const types = `./dist/${binding}/engine/Shader${typesExtension}`
+      pkg.exports[`./${binding}/Shader`] = { types, import: `./dist/${binding}/Shader.js` }
+      componentSubpaths[`${binding}/Shader`] = [types]
+    }
+  }
+
   // Add core main export
   pkg.exports['./core'] = {
     types: './dist/core/index.d.ts',
@@ -561,6 +583,8 @@ async function updatePackageExports() {
 
   // Also add the wildcard pattern for any shaders not explicitly listed
   typesVersions['core/*'] = ['./dist/core/shaders/*/index.d.ts']
+
+  Object.assign(typesVersions, componentSubpaths)
 
   pkg.typesVersions = { '*': typesVersions }
 

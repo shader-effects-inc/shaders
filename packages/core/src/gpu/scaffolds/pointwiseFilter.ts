@@ -32,7 +32,7 @@
  * `colorSpace` at builder level, which a body fn cannot do).
  */
 import type {ComponentProps} from '../../types'
-import {call, ZERO} from '../composer'
+import {asLocal, call, ZERO} from '../composer'
 import type {Expr, GpuFragmentParams, GpuShaderDefinition} from '../contract'
 
 /**
@@ -48,23 +48,16 @@ export interface FilterBody {
 /**
  * A filter's identity (no-op) condition, driving both the `compileTimeWhen` recompose and the
  * bypass. Declare the identity here rather than hand-rolling the `if` in a fragment: the scaffold
- * applies the right bypass for its alpha convention and adds the map-driver guard below.
+ * applies the right bypass for its alpha convention and adds the driver guard below.
  *
- * MAP-DRIVER GUARD (why `props` is required): `propValues` carries a prop's BASE CPU value and is
- * deliberately driver-unaware (`composer.ts propValuesFor` reads the handle mirror). A prop with a
- * MAP driver varies per pixel around that base, so bypassing on the base value would make the map
- * dead. The scaffold therefore refuses the bypass when any listed prop is map-driven
- * (`getMapInfo(prop) !== null`).
- *
- * KNOWN GAP: mouse/auto
- * drivers are NOT detectable from a fragment builder. A prop whose base value is the identity but
- * which is mouse/auto-driven still gets bypassed, so the driver appears dead until the base value
- * changes. This predates the scaffold (Saturation/HueShift/Sharpness shipped with it); the fix is
- * to expose driver presence on `GpuFragmentParams`, at which point this one method covers all
- * consumers at once.
+ * DRIVER GUARD (why `props` is required): `propValues` carries a prop's BASE CPU value and is
+ * deliberately driver-unaware (`composer.ts propValuesFor` reads the handle mirror). A driven prop
+ * (a map, the mouse, an auto-animation) moves away from that base, so bypassing on the base value
+ * would leave the driver nothing to drive. The scaffold therefore refuses the bypass when any
+ * listed prop is driven (`isDriven(prop)`).
  */
 export interface FilterIdentity {
-    /** Every prop `when` reads. A map driver on any of them disables the bypass. */
+    /** Every prop `when` reads. A driver on any of them disables the bypass. */
     props: string[]
     /** True when the filter is a provable no-op at these CPU values. */
     when: (propValues: Record<string, unknown>) => boolean
@@ -120,9 +113,12 @@ export function definePointwiseFilter<T extends ComponentProps = ComponentProps>
             if (missingChildMessage) console.error(missingChildMessage)
             return ZERO
         }
-        const params = rawParams as FilterParams
         // Compile-time bypass: a pointwise filter's child is straight-alpha, so it passes through raw.
-        if (isFilterIdentity(identity, params)) return params.childNode
+        if (isFilterIdentity(identity, rawParams)) return rawParams.childNode
+        // `compose` goes on to read the body's result and the child again, often several times
+        // (Tritone: three factors and the alpha). An Expr re-emits its whole subtree at every use,
+        // and the child's subtree is every layer beneath: hoisted, they are evaluated once.
+        const params = (compose ? {...rawParams, childNode: asLocal(rawParams.childNode, 'child')} : rawParams) as FilterParams
         setup?.(params)
         let result: Expr
         if (build) {
@@ -131,20 +127,20 @@ export function definePointwiseFilter<T extends ComponentProps = ComponentProps>
             const {fn, hint} = typeof body === 'function' ? body!(params.propValues) : body!
             result = call(fn, hint, [params.childNode, ...(args?.(params) ?? [])])
         }
-        return compose ? compose(result, params) : result
+        return compose ? compose(asLocal(result, 'filtered'), params) : result
     }
 
     return {...meta, requiresChild: true, fragment}
 }
 
 /**
- * Shared identity test for both filter scaffolds: the declared condition AND no map driver on any
+ * Shared identity test for both filter scaffolds: the declared condition AND no driver on any
  * prop it reads (see {@link FilterIdentity}).
  */
 export function isFilterIdentity(identity: FilterIdentity | undefined, params: GpuFragmentParams): boolean {
     if (!identity) return false
     for (const prop of identity.props) {
-        if (params.getMapInfo?.(prop)) return false
+        if (params.isDriven?.(prop) || params.getMapInfo?.(prop)) return false
     }
     return identity.when(params.propValues)
 }

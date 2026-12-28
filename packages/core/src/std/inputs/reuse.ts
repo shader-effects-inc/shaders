@@ -17,6 +17,26 @@ export interface InputReuse {
     reset(): void
 }
 
+/**
+ * A prop's value as plain numbers, read the way the uniform writer reads it. A colour or position
+ * comes as a live view of its field (which refers back to itself), so it is copied component by
+ * component, never serialised as an object.
+ */
+export function propSnapshot(raw: unknown): unknown {
+    if (typeof raw === 'number' || typeof raw === 'string') return raw
+    // A list's resolved items are plain records of numbers
+    if (Array.isArray(raw)) return raw
+    if (typeof raw === 'object' && raw !== null && !('x' in raw)) {
+        try {
+            return JSON.stringify(raw)
+        } catch {
+            return null
+        }
+    }
+    const view = raw as {x?: number; y?: number; z?: number; w?: number} | undefined
+    return [view?.x ?? 0, view?.y ?? 0, view?.z ?? 0, view?.w ?? 0]
+}
+
 export function inputReuse(): InputReuse {
     let last: string | null = null
     let lastTextures: unknown[] = []

@@ -66,7 +66,7 @@ function shared<P extends object, V>(build: (params: P) => V): (params: P) => V 
 export function bleedWarp(slots: {amount: PropRef}): GatherStage {
     return shared((params) => {
         const amount = (params.propValues[slots.amount.name] as number) ?? 0
-        if (amount === 0) return params.ctx.uv
+        if (amount === 0 && !params.isDriven?.(slots.amount.name)) return params.ctx.uv
         return asLocal(call(stylizePaints.watercolorUvBase, 'watercolorUvBase', [
             params.ctx.uv, params.ctx.logicalViewportSize, uniformOf(slots.amount, params), params.ctx.time,
         ]), 'wcUvBase')
@@ -143,7 +143,7 @@ export function kuwahara(slots: {at: GatherStage; radius: PropRef}): KuwaharaBru
 export function paperGrain(slots: {amount: PropRef}): GatherStage {
     return (params) => {
         const amount = (params.propValues[slots.amount.name] as number) ?? 0
-        return amount === 0 ? floatE(0) : call(stylizePaints.watercolorGrain, 'watercolorGrain', [params.ctx.uv, params.ctx.viewportSize])
+        return amount === 0 && !params.isDriven?.(slots.amount.name) ? floatE(0) : call(stylizePaints.watercolorGrain, 'watercolorGrain', [params.ctx.uv, params.ctx.viewportSize])
     }
 }
 
@@ -183,7 +183,7 @@ export function wash(slots: {
 
             // strength=0 → compose mixes entirely back to the original, so skip the gather outright.
             const strength = (params.propValues[slots.strength.name] as number) ?? 1
-            if (strength === 0) return original
+            if (strength === 0 && !params.isDriven?.(slots.strength.name)) return original
 
             const {quadrants: [q0, q1, q2, q3], invN} = slots.brush(params)
             const grain = slots.grain(params)

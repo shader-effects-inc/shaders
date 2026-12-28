@@ -1,7 +1,11 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Smoke (a) Stable-Fluids compute generator → age-colored fragment > registers a compute texture (no RTT); ordered dispatch = splat..10×jacobi..output (20 steps) > final-pass 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+"@group(1) @binding(0) var compute_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
   return (((a * wA) + (b * wB)) / sw);
 }
 
@@ -61,10 +65,6 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-@group(1) @binding(0) var compute_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -82,7 +82,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  var composed_0 = vec4f((mixColors(uniforms.n_smoke.colorA, uniforms.n_smoke.colorB, (textureSample(compute_0, linearClamp, uv)).y)).rgb, ((mixColors(uniforms.n_smoke.colorA, uniforms.n_smoke.colorB, (textureSample(compute_0, linearClamp, uv)).y)).a * (textureSample(compute_0, linearClamp, uv)).x));
+  let tap_s0 = textureSample(compute_0, linearClamp, uv);
+  let mixColors_s1 = mixColors(uniforms.n_smoke.colorA, uniforms.n_smoke.colorB, tap_s0.y);
+  var composed_0 = vec4f(mixColors_s1.rgb, (mixColors_s1.a * tap_s0.x));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

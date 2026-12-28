@@ -94,6 +94,18 @@ describe('animated time — field registration (buildFieldInits)', () => {
         expect((field!.schema as {type?: string})?.type).toBe('f32')
     })
 
+    it('keeps a layer registered again under another parent out of the old one', () => {
+        const r = shaderRendererGPU()
+        r.__testing.setTestReady({width: 100, height: 100})
+        r.registerNode('root', Root.fragment, null, meta(), {}, Root)
+        r.registerNode('group', Root.fragment, 'root', meta(), {}, Root)
+        r.registerNode('t', TimeShader.fragment, 'group', meta(), {speed: u(2)} as never, TimeShader)
+        r.registerNode('t', TimeShader.fragment, 'root', meta(), {speed: u(2)} as never, TimeShader)
+        r.removeNode('group')
+        expect(r.__testing.buildFieldInits('t')).toBeTruthy()
+        expect(r.__testing.getParentToChildren().has('group')).toBe(false)
+    })
+
     it('does NOT register `_animTime` for a shader that does not declare animatedTime', () => {
         const r = shaderRendererGPU()
         r.__testing.setTestReady({width: 100, height: 100})

@@ -1803,12 +1803,41 @@ export function buildFieldSampleGraphArgs() {
         return d.vec2f(dadpx * (activeResF / spanX) * insideX, dadpy * (activeResF / spanY) * insideY)
     }).$name('fieldDepthSlopeArg')
 
+    // Coverage near a 3D shape's outline: 0 on it, 1 from `width` inside. The field can't be ramped
+    // by its own value there: inside it holds the solid's thickness, which leaps from zero within a
+    // fraction of a pixel. A miss does hold the exact distance to the outline, so a disc of that
+    // radius around it is empty. The gap between this pixel and the nearest such disc, over a ring
+    // of texels just far enough out, is how deep inside the pixel sits.
+    const fieldEdgeArg = tgpu.fn(
+        [d.vec2f, d.texture2d(d.f32), d.f32, d.f32, d.f32, d.f32, d.f32, d.f32],
+        d.f32,
+    )((uv, field, originX, originY, spanX, spanY, activeResF, width) => {
+        'use gpu'
+        const texelX = spanX / activeResF
+        const texelY = spanY / activeResF
+        const texel = std.max(texelX, texelY)
+        const reach = std.max(texel * 2.0, width + texel)
+        const maxT = activeResF - 1.0
+        let depth = d.f32(width)
+        for (let i = 0; i < 8; i++) {
+            const angle = d.f32(i) * 0.78539816
+            const px = std.clamp(std.floor((uv.x + std.cos(angle) * reach - originX) / texelX), d.f32(0), maxT)
+            const py = std.clamp(std.floor((uv.y + std.sin(angle) * reach - originY) / texelY), d.f32(0), maxT)
+            const miss = std.textureLoad(field, d.vec2u(d.u32(px), d.u32(py)), 0).r
+            if (miss > 0.0) {
+                const toTexel = d.vec2f(originX + (px + 0.5) * texelX - uv.x, originY + (py + 0.5) * texelY - uv.y)
+                depth = std.min(depth, std.length(toTexel) - miss)
+            }
+        }
+        return std.smoothstep(0.0, 1.0, std.clamp(depth / width, 0.0, 1.0))
+    }).$name('fieldEdgeArg')
+
     const texelSpanFn = tgpu.fn([d.f32, d.f32, d.f32], d.f32)((spanX, spanY, activeResF) => {
         'use gpu'
         return std.max(spanX, spanY) / activeResF
     }).$name('fieldTexelSpan')
 
-    return {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, texelSpanFn}
+    return {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, fieldEdgeArg, texelSpanFn}
 }
 
 /**
@@ -1855,6 +1884,9 @@ export interface VolumetricFieldSamplers {
     /** The marched depth's analytic gradient, `(uv) => vec2(∂depth/∂u, ∂depth/∂v)` (C1 B-spline;
      *  unreliable within ~2 texels of the silhouette — fade by `volumetricFieldTexelSpan`). */
     volumetricFieldDepthSlope: (uv: Expr) => Expr
+    /** Anti-aliased coverage at the outline, `(uv, width) => 0..1`: 0 on it, 1 from `width` (field
+     *  UV) inside. Only meaningful at a point inside the shape. */
+    volumetricFieldEdge: (uv: Expr, width: Expr) => Expr
 }
 
 /**
@@ -1864,7 +1896,7 @@ export interface VolumetricFieldSamplers {
  * the effect samples. See `createVolumetricFieldComputeNode` for the compute side that fills them.
  */
 export function buildVolumetricFieldSampler(field: KitTexture, p: VolumetricFieldSampleParams): VolumetricFieldSamplers {
-    const {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, texelSpanFn} = buildFieldSampleGraphArgs()
+    const {fieldSampleArg, fieldSampleGradArg, fieldSampleFastArg, fieldSampleTexelArg, fieldDepthSlopeArg, fieldEdgeArg, texelSpanFn} = buildFieldSampleGraphArgs()
     const acc = field.accessor()
     const argsFor = (uv: Expr): Expr[] => [uv, acc, p.originX, p.originY, p.spanX, p.spanY, p.activeResF, p.rBound]
     return {
@@ -1874,6 +1906,7 @@ export function buildVolumetricFieldSampler(field: KitTexture, p: VolumetricFiel
         volumetricFieldSamplerTexel: (uv: Expr) => call(fieldSampleTexelArg, 'vfSampleTexel', argsFor(uv)),
         volumetricFieldTexelSpan: call(texelSpanFn, 'vfTexelSpan', [p.spanX, p.spanY, p.activeResF]),
         volumetricFieldDepthSlope: (uv: Expr) => call(fieldDepthSlopeArg, 'vfDepthSlope', [uv, acc, p.originX, p.originY, p.spanX, p.spanY, p.activeResF]),
+        volumetricFieldEdge: (uv: Expr, width: Expr) => call(fieldEdgeArg, 'vfEdge', [uv, acc, p.originX, p.originY, p.spanX, p.spanY, p.activeResF, width]),
     }
 }
 
@@ -1921,6 +1954,8 @@ export interface ShapeFieldSamplerResult {
     depthSlope?: (uv: Expr) => Expr
     /** Volumetric path only: one field texel, in field UV. */
     texelSpan?: Expr
+    /** Volumetric path only: anti-aliased coverage at the outline (see `volumetricFieldEdge`). */
+    edgeCoverage?: (uv: Expr, width: Expr) => Expr
 }
 
 /**
@@ -1987,6 +2022,7 @@ export function resolveShapeFieldSampler(
             bakedGradients: baked,
             depthSlope: s.volumetricFieldDepthSlope,
             texelSpan: s.volumetricFieldTexelSpan,
+            edgeCoverage: s.volumetricFieldEdge,
             portable: {
                 key: 'volumetric',
                 args: [
@@ -2794,6 +2830,7 @@ export function createVolumetricFieldComputeNode(
             patternMode,
             onCleanup: params.onCleanup,
         })
+        params.loading?.(producer.ready)
         source = {
             fieldTexture: tex,
             maxRes,

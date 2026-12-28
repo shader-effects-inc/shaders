@@ -7,7 +7,7 @@ import {createGpuUniformsMap} from '@coreroot/gpu/uniformBridge'
 import type {GpuShaderDefinition, RegistryView, RegistryNode, GpuFragmentParams, Expr} from '@coreroot/gpu/contract'
 import type {NodeMetadata} from '@coreroot/types'
 import Glow from '@coreroot/shaders/Glow/index'
-import {buildGlowPrepassGraph, buildGlowPrepassMapGraph, glowCompose} from '@coreroot/gpu/kit/blur'
+import {buildGlowPrepassGraph, buildGlowPrepassMapGraph, glowCompose, glowStrength} from '@coreroot/gpu/kit/blur'
 
 /**
  * Glow port gate (Phase D3-A). GPU-free: a mock root answers the compute allocations so the
@@ -27,6 +27,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -124,10 +125,10 @@ describe('Glow (a) compute → RTT input → bloom composite', () => {
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the params write, the pre-pass and the two variable-blur passes (4 steps)', () => {
+    it('getComputeNodes returns the params write, the pre-pass and the blur (3 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
     })
 
     it('bindInputs resolves the child RTT key and builds the pre-pass bind group', () => {
@@ -156,6 +157,16 @@ describe('Glow (b) size=0 bypass + GPU-free fallback', () => {
         expect(finalWgsl).not.toMatch(/compute_0/)
     })
 
+    it('a size a driver moves keeps the pass at 0, where the halo adds nothing', () => {
+        const nodes = tree({size: 0})
+        nodes[1]!.metadata = {renderOrder: 0, maps: {size: {type: 'auto-animate', mode: 'sine', speed: 1, outputMin: 0, outputMax: 40}}} as never
+        const {registry, root} = buildRegistry(nodes)
+        const ir = composeNodeTree(registry, composeOpts(root))
+        expect(ir.computeSteps.length).toBe(1)
+        expect(tgpu.resolve([ir.finalPass.entry], {names: 'strict'})).toMatch(/glowCompose\([^;]*glowStrength\(/)
+        expect([0, 0.5, 1, 40].map((size) => glowStrength(2, size))).toEqual([0, 1, 2, 2])
+    })
+
     it('no device (GPU-free) → sharp passthrough, no compute textures', () => {
         const {registry} = buildRegistry(tree())
         const ir = composeNodeTree(registry, {flipY: false})
@@ -167,13 +178,13 @@ describe('Glow (b) size=0 bypass + GPU-free fallback', () => {
 })
 
 describe('Glow (c) pre-pass kernel resolves (D3 rules)', () => {
-    it('extract+fill kernel resolves with a sampled textureLoad + TWO storage textureStores', () => {
+    it('extract kernel resolves with a sampled textureLoad + ONE storage textureStore', () => {
         const {layout, kernel} = buildGlowPrepassGraph(1024, 640)
         const wgsl = tgpu.resolve([layout, kernel], {names: 'strict'})
         expect(wgsl).toMatch(/glowExtractAndFill/)
         expect(wgsl).toMatch(/textureLoad/)
-        // both the bright buffer and the blur map are written
-        expect((wgsl.match(/textureStore/g) ?? []).length).toBeGreaterThanOrEqual(2)
+        // The bright buffer only: one radius for the frame is the fixed blur's, set on the CPU
+        expect((wgsl.match(/textureStore/g) ?? []).length).toBe(1)
         expect(wgsl).toMatchSnapshot('extractAndFill')
     })
 })
@@ -224,7 +235,7 @@ describe('Glow (c3) size map driver activates the variable pre-pass path', () =>
     it('a `map` driver on size binds child + map source; a map keeps the pass even when base size is 0', () => {
         const {result, steps, requested} = invokeCompute(true, 0)
         expect(result).not.toBeNull() // size=0 bypass does NOT apply to the map path
-        expect(steps).toBe(4) // params write + pre-pass + variable H + variable V
+        expect(steps).toBe(3) // params write + pre-pass + the per-pixel blur
         expect(new Set(requested).size).toBe(2) // child RTT + map source both resolved
         expect(requested).toContain('src')
     })

@@ -445,9 +445,15 @@ describe('uvRemapShader (6) selectMap', () => {
     })
 
     it('emits the same coordinate-select expression on both paths', () => {
-        const select = /mix\(uv, \(testReflectUV\([^)]*\)\)\.xy, \(testReflectUV\([^)]*\)\)\.z\)/
-        expect(resolveDistortion(Scaffolded, {edges: 'mirror'}, true)).toMatch(select)
-        expect(resolveDistortion(Scaffolded, {edges: 'mirror'}, false)).toMatch(select)
+        // The map reads two members off one reflect call: the pass writes the call once
+        // (EmitContext.share) and both members read the local.
+        const select = /let (testReflectUV_s\d+) = testReflectUV\([^)]*\);[\s\S]*mix\(uv, \1\.xy, \1\.z\)/
+        for (const fragmentPath of [true, false]) {
+            const wgsl = resolveDistortion(Scaffolded, {edges: 'mirror'}, fragmentPath)
+            const main = wgsl.slice(wgsl.lastIndexOf('@fragment'))
+            expect(main).toMatch(select)
+            expect(main.match(/testReflectUV\(/g)).toHaveLength(1)
+        }
     })
 })
 

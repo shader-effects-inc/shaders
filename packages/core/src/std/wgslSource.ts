@@ -519,6 +519,55 @@ export function freeIdentifiersInCode(source: string): Set<string> {
     return new Set(freeRefsInCode(source, []).map((r) => r.name))
 }
 
+/** A call of `name(` or of a member, `name.out(`: the head name is group 1. */
+const HEAD_CALL = /(?<![\w.])([A-Za-z_]\w*)\s*(?:\.\s*[A-Za-z_]\w*\s*)*\(/g
+
+/**
+ * The names a piece of WGSL uses that are not its own: what deciding "does this code read the
+ * input (or helper, or library function) called X" must go by. A body's or a function's own
+ * locals and parameters don't count, nor do comments. A call does, always: a local can't be
+ * called, so `mark(uv)` reads the input `mark` even where a `let mark` is in scope, and so does
+ * `field.slope(uv)`. Types a signature, a struct field or a const names count too. `bound` are
+ * names already in scope for the whole piece (the parameters the engine gives a body).
+ *
+ * Pass one body or one block of declarations at a time: joined, one body's locals would hide the
+ * names the next one reads.
+ */
+export function readsIn(source: string, bound: Iterable<string> = []): Set<string> {
+    const text = blankComments(source)
+    const out = new Set(freeRefsInCode(source, bound).map((r) => r.name))
+    for (const m of text.matchAll(HEAD_CALL)) if (!isMemberAt(text, m.index ?? 0)) out.add(m[1]!)
+    let decls: WgslDecls | null = null
+    try {
+        decls = parseWgslDecls(source)
+    } catch {
+        return out
+    }
+    const types = [
+        ...decls.fns.flatMap((f) => [...f.params.map((p) => p.type), f.ret ?? '']),
+        ...decls.structs.flatMap((s) => s.fields.map((f) => f.type)),
+        ...decls.consts.flatMap((c) => [c.type ?? '', c.value]),
+    ]
+    for (const t of types) for (const id of identifiersIn(t)) out.add(id)
+    return out
+}
+
+/**
+ * Replace each read of the value `name.member` (not a call, and not on a local or parameter
+ * called `name`) with `replacement`: how `field.size` becomes WGSL. `member` may be a path (`slope.size`).
+ */
+export function replaceMemberValue(source: string, name: string, member: string, replacement: string): string {
+    const text = blankComments(source)
+    const after = new RegExp(`^${member.split('.').map((m) => `\\s*\\.\\s*${m}`).join('')}\\b(?!\\s*\\()`)
+    const hits: {index: number; length: number; replacement: string}[] = []
+    for (const r of freeRefsInCode(source, [])) {
+        if (r.name !== name) continue
+        const m = after.exec(text.slice(r.index + name.length))
+        if (m) hits.push({index: r.index, length: name.length + m[0].length, replacement})
+    }
+    return spliceAt(source, hits)
+}
+
 /** Replace each free use of a name in `values` (see `freeIdentifierRefs`) with its value. */
 export function replaceFreeIdentifiers(source: string, values: ReadonlyMap<string, string>, bound: Iterable<string> = []): string {
     const hits = freeIdentifierRefs(source, bound).filter((r) => values.has(r.name))

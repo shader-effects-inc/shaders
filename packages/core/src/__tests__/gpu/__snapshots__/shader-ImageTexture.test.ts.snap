@@ -32,6 +32,16 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn mediaSampleUV(uv: vec2f, uvScale: vec2f) -> vec2f {
+  let centeredUV = (uv - vec2f(0.5));
+  let scaledUV = vec2f((centeredUV.x / uvScale.x), (centeredUV.y / uvScale.y));
+  return (scaledUV + vec2f(0.5));
+}
+
+fn scaleFill() -> vec2f {
+  return vec2f(1);
+}
+
 fn srgbToLinear(color: vec3f) -> vec3f {
   let hi = pow(((color + vec3f(0.054999999701976776)) / vec3f(1.0549999475479126)), vec3f(2.4000000953674316));
   let lo = (color / vec3f(12.920000076293945));
@@ -49,16 +59,6 @@ fn mediaAlphaCut(color: vec4f, uv: vec2f) -> vec4f {
 @group(1) @binding(0) var media_0: texture_2d<f32>;
 
 @group(2) @binding(0) var linearClamp: sampler;
-
-fn mediaSampleUV(uv: vec2f, uvScale: vec2f) -> vec2f {
-  let centeredUV = (uv - vec2f(0.5));
-  let scaledUV = vec2f((centeredUV.x / uvScale.x), (centeredUV.y / uvScale.y));
-  return (scaledUV + vec2f(0.5));
-}
-
-fn scaleFill() -> vec2f {
-  return vec2f(1);
-}
 
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
@@ -78,7 +78,8 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   _ = uniforms._sys.time;
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = mediaAlphaCut(textureSample(media_0, linearClamp, mediaSampleUV(uv, scaleFill())), mediaSampleUV(uv, scaleFill()));
+  let mediaSampleUV_s0 = mediaSampleUV(uv, scaleFill());
+  var composed_0 = mediaAlphaCut(textureSample(media_0, linearClamp, mediaSampleUV_s0), mediaSampleUV_s0);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

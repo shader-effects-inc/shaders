@@ -52,6 +52,9 @@ export interface SurfaceFrame {
     depthSlope?: (uv: Expr) => Expr
     /** 3D shapes only: one field texel, in placement units. */
     texelSpan?: Expr
+    /** 3D shapes only: how much of a pixel inside the shape its outline leaves covered, 0 on the
+     *  outline to 1 from `width` (placement units) inside. `silhouette` applies it. */
+    edgeCoverage?: (uv: Expr, width: Expr) => Expr
 }
 
 // Maintainer notes on ShapedSurfaceSpec: `bakedGradients` routing is `ShapeFieldSamplerOptions` in
@@ -135,14 +138,14 @@ export function shapedSurface(spec: ShapedSurfaceSpec): ShapedSurfaceEffect {
         }
 
         // Sampler routing — the SAME pattern mode as the pre-march, by construction.
-        const {sampler, gradSampler, texelSampler, volumetric, bakedGradients, portable, depthSlope, texelSpan} = resolveShapeFieldSampler(params, {
+        const {sampler, gradSampler, texelSampler, volumetric, bakedGradients, portable, depthSlope, texelSpan, edgeCoverage} = resolveShapeFieldSampler(params, {
             patternMode: pattern,
             gradSampler: spec.gradSampler ?? 'fast',
             bakedGradients: spec.bakedGradients ?? 'none',
         })
 
         const frame: SurfaceFrame = {
-            sampler, gradSampler, texelSampler, volumetric, bakedGradients, portable, depthSlope, texelSpan,
+            sampler, gradSampler, texelSampler, volumetric, bakedGradients, portable, depthSlope, texelSpan, edgeCoverage,
             volFlag: floatE(volumetric ? 1 : 0),
             childTexture,
         }

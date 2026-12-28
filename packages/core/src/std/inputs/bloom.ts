@@ -4,7 +4,7 @@
  */
 import {blur as blurKit} from '../../gpu/kit/index'
 import {createComputeModule} from './module'
-import {canvasTexture, canvasToSource, moduleFor, texelPrelude, uniformBlock} from './common'
+import {canvasTexture, canvasToSource, moduleFor, texelPrelude, uniformBlock, warnUnknownOptions} from './common'
 import {inputReuse} from './reuse'
 import {scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 
@@ -28,6 +28,7 @@ export interface BloomInput extends InputNode {
  * @see blur
  */
 export function bloom(source: InputSource, opts: {threshold?: ScalarArg; radius?: ScalarArg} = {}): BloomInput {
+    warnUnknownOptions('bloom', opts, ['threshold', 'radius'])
     const node = {kind: 'bloom' as const, source, threshold: opts.threshold ?? 0.7, radius: opts.radius ?? 30}
     return withBuilder(node, (ctx) => {
         const input = ctx.source(source)

@@ -319,10 +319,27 @@ export function runFrameSequence(seq: FrameSequence): void {
 export interface FrameLoop {
     /** Start the loop (idempotent). No-op if already running. */
     start(): void
-    /** Stop the loop and cancel any pending frame. */
+    /** Stop the loop and cancel any pending frame (and any park). */
     stop(): void
-    /** Whether the loop is currently running. */
+    /** Whether the loop is currently running. Stays true while it is parked. */
     readonly running: boolean
+    /**
+     * Stop asking for frames until `wake()`, or until `ms` from now, whichever comes first; the
+     * loop then ticks again as usual. For a loop whose frames have nothing to do: the browser
+     * stops scheduling frames for it altogether, where a tick that returns early still costs a
+     * frame callback (and the browser's own frame work) 60 times a second. No-op when the loop
+     * is stopped or already parked.
+     *
+     * With `check`, the park ends by running `tick` straight from the timer instead of asking
+     * for a frame first: a tick that finds nothing to do parks again and the browser never ran a
+     * frame for it, and one that draws is shown at the next refresh. A hidden page still waits
+     * for a real frame (it gets none until it is shown, so a hidden loop does no work).
+     */
+    park(ms: number, check?: boolean): void
+    /** End a park now: the next frame ticks. No-op unless parked. */
+    wake(): void
+    /** Whether the loop is parked. */
+    readonly parked: boolean
 }
 
 /**
@@ -332,7 +349,9 @@ export interface FrameLoop {
  * at `start()`, never at import.
  */
 export function createFrameLoop(tick: (frameTime: number) => void): FrameLoop {
+    let on = false
     let rafId: number | null = null
+    let parkTimer: ReturnType<typeof setTimeout> | null = null
     const raf = (cb: FrameRequestCallback): number =>
         typeof requestAnimationFrame === 'function' ? requestAnimationFrame(cb) : (setTimeout(() => cb(performance.now()), 16) as unknown as number)
     const cancel = (id: number): void => {
@@ -340,23 +359,60 @@ export function createFrameLoop(tick: (frameTime: number) => void): FrameLoop {
         else clearTimeout(id as unknown as ReturnType<typeof setTimeout>)
     }
     const step = (frameTime: number): void => {
+        rafId = null
         tick(frameTime)
-        // Re-check running: `tick` (or a device-loss hook) may have called stop().
-        if (rafId !== null) rafId = raf(step)
+        // `tick` (or a device-loss hook) may have stopped the loop, parked it, or parked and
+        // woken it (which asked for the next frame already)
+        if (on && rafId === null && parkTimer === null) rafId = raf(step)
+    }
+    const unpark = (): void => {
+        parkTimer = null
+        if (on && rafId === null) rafId = raf(step)
+    }
+    /** A park's timer ran out: tick now, without a frame from the browser (see `park`). */
+    const check = (): void => {
+        if (typeof document !== 'undefined' && document.hidden) {
+            unpark()
+            return
+        }
+        parkTimer = null
+        if (on && rafId === null) step(performance.now())
     }
     return {
         start(): void {
-            if (rafId !== null) return
+            if (on) return
+            on = true
             rafId = raf(step)
         },
         stop(): void {
+            on = false
             if (rafId !== null) {
                 cancel(rafId)
                 rafId = null
             }
+            if (parkTimer !== null) {
+                clearTimeout(parkTimer)
+                parkTimer = null
+            }
         },
         get running(): boolean {
-            return rafId !== null
+            return on
+        },
+        park(ms: number, checkOnTimer = false): void {
+            if (!on || parkTimer !== null) return
+            if (rafId !== null) {
+                cancel(rafId)
+                rafId = null
+            }
+            parkTimer = setTimeout(checkOnTimer ? check : unpark, Math.max(0, ms))
+        },
+        wake(): void {
+            if (parkTimer === null) return
+            clearTimeout(parkTimer)
+            unpark()
+        },
+        get parked(): boolean {
+            return parkTimer !== null
         },
     }
 }

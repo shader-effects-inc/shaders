@@ -28,6 +28,10 @@ interface Props {
   // Keep the drawing buffer no larger than the browser window (the default). Hosts that
   // show the canvas through their own zoom and manage resolution pass false.
   capToViewport?: boolean | null
+  // The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+  // to make a full-screen shader much cheaper on a high-density display. It can change while the
+  // shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+  maxPixelRatio?: number
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -126,12 +130,24 @@ provide('shaderParentId', rootId.value)
 // Provide the reset signal so children can watch for renderer resets
 provide('shaderRendererResetSignal', rendererResetSignal)
 
+// Which component instance each layer id is registered by (known by its uniform map), and under
+// which parent. A layer moved to another parent is a new instance of the same id, and Vue can
+// mount it before it unmounts the old one: the old one's unmount must not take the layer down.
+const layerOwners = new Map<string, {uniforms: unknown; parentId: string | null}>()
+
 // Provide all registration and update functions for child components
 provide('shaderNodeRegister', (id: string, fragmentNodeFunc: any, parentId: string | null, metadata: any, uniforms: any = null, componentDefinition: any = null, domElement: HTMLElement | undefined = undefined) => {
+  const owner = layerOwners.get(id)
   // If fragmentNodeFunc is null, the component is being unmounted, so remove it
   if (fragmentNodeFunc === null) {
+    if (uniforms && owner && owner.uniforms !== uniforms) return
+    layerOwners.delete(id)
     rendererInstance.value.removeNode(id)
   } else {
+    // Under a new parent: taken out of the old one first, which would otherwise still count it
+    // as its child (and remove it when it goes)
+    if (owner && owner.parentId !== parentId) rendererInstance.value.removeNode(id)
+    layerOwners.set(id, {uniforms, parentId})
     rendererInstance.value.registerNode(id, fragmentNodeFunc, parentId, metadata, uniforms, componentDefinition, domElement)
   }
 })
@@ -164,6 +180,7 @@ const initializeRenderer = async () => {
         enablePerformanceTracking: props.enablePerformanceTracking,
         colorSpace: props.colorSpace,
         toneMapping: props.toneMapping,
+        maxPixelRatio: props.maxPixelRatio,
         capToViewport: resolveCapToViewport(),
         ...(sharedGpu ? {gpu: sharedGpu} : {}),
         ...(sharedTimeOrigin != null ? {timeOrigin: sharedTimeOrigin} : {})
@@ -323,6 +340,11 @@ let isFirstRun = true
 // shows stats for); no re-init needed
 watch(() => props.enablePerformanceTracking, (enabled) => {
   rendererInstance.value?.setPerformanceTracking?.(!!enabled)
+})
+
+// Resizes the drawing buffer in place; kept by the renderer across re-initializations
+watch(() => props.maxPixelRatio, (ratio) => {
+  rendererInstance.value?.setMaxPixelRatio(ratio)
 })
 
 watch(() => props.colorSpace, (newColorSpace) => {
@@ -657,6 +679,15 @@ const captureFrameBitmap = async (quality = 0.92, transparent = false): Promise<
   return await createImageBitmap(blob)
 }
 
+// Layers the crash guard switched off (see core gpu/recovery.ts). The rest of the shader draws
+// without them, so the renderer itself has nothing to report: without this the frame is missing a
+// layer (or black) and nothing says why.
+const switchedOffError = (): string | null => {
+  const off = rendererInstance.value.crashGuard.disabledLayers().filter((layer) => layerOwners.has(layer.id))
+  if (!off.length) return null
+  return `${off.map((layer) => `"${layer.name}"`).join(', ')} was switched off after a GPU error (its WGSL failed validation, or the GPU was lost while drawing it). It draws nothing until its code changes or the shader is mounted again.`
+}
+
 // Expose capture + recording helpers to parent components
 defineExpose({
   captureImage,
@@ -677,7 +708,7 @@ defineExpose({
   /** Drive the pointer from a script (captures that show a click or a drag); see the core renderer. */
   beginScriptedInput: () => rendererInstance.value.beginScriptedInput(),
   /** Why the current structure isn't drawing (a layer that failed to build or compile), or null. */
-  getCompositionError: () => rendererInstance.value?.getCompositionError?.() ?? null,
+  getCompositionError: () => rendererInstance.value?.getCompositionError?.() ?? switchedOffError(),
   captureFrameBitmap,
   startAnimation: () => rendererInstance.value.startAnimation(),
   stopAnimation: () => rendererInstance.value.stopAnimation(),

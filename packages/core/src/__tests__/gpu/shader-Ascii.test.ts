@@ -1,4 +1,4 @@
-import {describe, it, expect, vi} from 'vitest'
+import {afterEach, beforeEach, describe, it, expect, vi} from 'vitest'
 import {tgpu, d} from '@coreroot/gpu/kit'
 import {createUniformStore, type FieldInit} from '@coreroot/gpu/uniformStore'
 import {SystemUniforms} from '@coreroot/gpu/kit/coords'
@@ -26,7 +26,7 @@ function mockRoot() {
         device: {},
     } as never
 }
-const mockMediaTexture = () => ({texture: {}, width: 2048, height: 2048, write: vi.fn(), unwrap: vi.fn(), destroy: vi.fn()})
+const mockMediaTexture = () => ({texture: {}, width: 2048, height: 2048, write: vi.fn(), generateMipmaps: vi.fn(), unwrap: vi.fn(), destroy: vi.fn()})
 const genBody = tgpu.fn([d.vec2f], d.vec4f)((uv) => { 'use gpu'; return d.vec4f(uv.x, uv.y, 0.5, 1.0) })
 const Generator: GpuShaderDefinition = {name: 'Generator', props: {} as never, fragment: ({ctx}: GpuFragmentParams): Expr => call(genBody, 'genBody', [ctx.uv])}
 const RootContainer: GpuShaderDefinition = {name: 'Root', props: {} as never, fragment: ({childNode}: GpuFragmentParams): Expr => childNode ?? call(genBody, 'genBody', [])}
@@ -112,5 +112,95 @@ describe('Ascii (b) CPU goldens — grid / atlasUV / compose', () => {
         expect(glyph.w).toBeCloseTo(1, 5)
         const bg = asciiCompose(d.vec3f(0, 0, 0), d.vec4f(0.5, 0.5, 0.5, 1), 0, 0, 1) as unknown as {w: number}
         expect(bg.w).toBeCloseTo(0, 5) // charBrightness < 0.1 → background → transparent
+    })
+})
+
+describe('Ascii (c) the glyph atlas follows its font', () => {
+    // One entry per atlas upload: whether the real font was here when it was drawn
+    let drawnWithFont: boolean[] = []
+    let sheetIn = false
+    let links: {href: string; on: Record<string, () => void>}[] = []
+    /** The font each glyph was drawn with. */
+    let glyphFonts: string[] = []
+    /** As a canvas has it: a font that isn't valid CSS is ignored, and the one before it stays. */
+    const context = () => {
+        let font = '10px sans-serif'
+        return {
+            get font() { return font },
+            set font(value: string) {
+                const names = value.replace(/^[\d.]+px /, '').replace(/"[^"]*"/g, 'quoted')
+                if (!/(^|[\s,])\d/.test(names) && !names.includes('"')) font = value
+            },
+            clearRect: vi.fn(),
+            fillText: () => { glyphFonts.push(font) },
+        }
+    }
+    const stylesheet = (family: string) => links.find((link) => link.href.includes(family))
+
+    beforeEach(() => {
+        vi.useFakeTimers()
+        drawnWithFont = []
+        sheetIn = false
+        links = []
+        glyphFonts = []
+        const canvasContext = context()
+        vi.stubGlobal('document', {
+            createElement: (tag: string) => tag === 'canvas'
+                ? {width: 0, height: 0, getContext: () => canvasContext}
+                : {href: '', on: {}, addEventListener(type: string, listener: () => void) { (this.on as Record<string, () => void>)[type] = listener }, remove: vi.fn()},
+            head: {appendChild: (link: (typeof links)[number]) => { links.push(link) }},
+            querySelector: () => null,
+            fonts: {load: async () => (sheetIn ? [{}] : [])},
+        })
+    })
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+    })
+    const mount = (fontFamily: string) => {
+        const specs = tree()
+        specs[1].props = {fontFamily}
+        const {registry, root} = buildRegistry(specs)
+        composeNodeTree(registry, {
+            ...composeOpts(root),
+            createMediaTexture: () => ({...mockMediaTexture(), write: () => { drawnWithFont.push(sheetIn) }}) as never,
+        })
+    }
+
+    it('draws with the fallback at once, then again when a slow font arrives', async () => {
+        mount('Share Tech Mono')
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(drawnWithFont).toEqual([false])
+        sheetIn = true
+        stylesheet('Share+Tech+Mono')!.on.load()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(drawnWithFont).toEqual([false, true])
+    })
+
+    it('keeps the fallback when the font cannot be loaded', async () => {
+        mount('Space Mono')
+        await vi.advanceTimersByTimeAsync(0)
+        stylesheet('Space+Mono')!.on.error()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(drawnWithFont.length).toBeGreaterThan(0)
+        expect(drawnWithFont).not.toContain(true)
+    })
+
+    it.each([
+        ['Press Start 2P', '"Press Start 2P", monospace'],
+        ['Space Mono', '"Space Mono", Space Mono, monospace'],
+        ['serif', '"serif", serif, monospace'],
+        ['Menlo, Consolas', '"Menlo, Consolas", Menlo, Consolas, monospace'],
+    ])('draws its glyphs in %s', async (family, expected) => {
+        mount(family)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(glyphFonts.length).toBeGreaterThan(0)
+        expect(new Set(glyphFonts.map((font) => font.replace(/^[\d.]+px /, '')))).toEqual(new Set([expected]))
+    })
+
+    it('asks Google for nothing when the font is not one it offers', async () => {
+        mount('Menlo')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(stylesheet('Menlo')).toBeUndefined()
     })
 })

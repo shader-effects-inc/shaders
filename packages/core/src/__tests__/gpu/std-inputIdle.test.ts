@@ -1,6 +1,7 @@
 import {beforeAll, describe, it, expect, vi} from 'vitest'
-import {op, simulate, wgsl} from '@coreroot/std'
+import {defineShader, op, p, simulate, wgsl} from '@coreroot/std'
 import {events, pass, text} from '@coreroot/std/inputs'
+import {letterStarts} from '@coreroot/std/inputs/text'
 import {inputsCompute, planInputs} from '@coreroot/std/inputs/graph'
 import {withBuilder, type InputTexture} from '@coreroot/std/inputs/types'
 import type {GpuFragmentParams} from '@coreroot/gpu/contract'
@@ -164,6 +165,7 @@ describe('text — says when it was drawn again, so what reads it can rest', () 
                 return g
             }
         })
+        return g
     }
 
     it('moves its version only when the text is drawn again', async () => {
@@ -208,6 +210,76 @@ describe('text — says when it was drawn again, so what reads it can rest', () 
         expect(run()).toBe(1)
         expect(run()).toBe(0)
         restoreGlobals()
+    })
+
+    // Every select prop of a WGSL component holds its option's index live, so a body can compare it
+    // as a number; the canvas still needs the option itself.
+    it('draws with the Align and Transform picked in a WGSL component', async () => {
+        const Title = defineShader({
+            name: 'Title',
+            props: {label: {default: 'Ab', ui: {type: 'text', label: 'Text'}}},
+            inputs: {word: text(p('label'))},
+            paint: wgsl`return vec4f(word(uv).a + textAlign);`,
+        })
+        const props = Title.props as unknown as Record<string, {default: unknown; transform?: (v: unknown) => unknown}>
+        const drawn = async (picked: Record<string, string>) => {
+            const g = stubCanvas()
+            const values = Object.fromEntries(Object.entries(props).map(([name, cfg]) => {
+                const v = picked[name] ?? cfg.default
+                return [name, cfg.transform && !['center', 'fontSize'].includes(name) ? cfg.transform(v) : v]
+            }))
+            values.width = 0.9
+            values.center = {x: 0.5, y: 0.5}
+            expect(typeof values.textAlign).toBe('number')
+            await build({word: text(p('label'))}, values, props)
+            const [line, x] = g.fillText.mock.calls.at(-1)! as [string, number]
+            return {line, x}
+        }
+        const left = await drawn({textAlign: 'left'})
+        const center = await drawn({textAlign: 'center'})
+        const right = await drawn({textAlign: 'right', textTransform: 'uppercase'})
+        // 90% of the 800 px canvas, centred: the box starts 360 px left of its middle
+        expect(left.x).toBeCloseTo(-360)
+        expect(center.x).toBeGreaterThan(left.x)
+        expect(right.x).toBeGreaterThan(center.x)
+        expect(left.line).toBe('Ab')
+        expect(right.line).toBe('AB')
+        restoreGlobals()
+    })
+
+    it('takes the value itself from a select whose options are numbers', async () => {
+        const g = stubCanvas()
+        const props = {label: {default: 'Ab'}, fontWeight: {default: 700, ui: {type: 'select', options: [{value: 400, label: 'Regular'}, {value: 700, label: 'Bold'}]}}}
+        await build({word: text(p('label'), {typography: ['fontWeight']})}, {label: 'Ab', fontWeight: 700}, props)
+        expect((g as unknown as {font: string}).font).toMatch(/\b700\b/)
+        restoreGlobals()
+    })
+})
+
+describe('letterStarts — each letter where the kerned line puts it', () => {
+    const advance: Record<string, number> = {T: 60, A: 70, V: 66, ' ': 25}
+    const kern: Record<string, number> = {TA: -8, AV: -10}
+    /** A canvas that kerns, with `spacing` after every letter, the last one included. */
+    const measure = (spacing: number) => (s: string) => {
+        const chars = Array.from(s)
+        return {width: chars.reduce((w, c, i) => w + advance[c]! + spacing + (kern[(chars[i - 1] ?? '') + c] ?? 0), 0)}
+    }
+
+    it('counts the kerning between a letter and the one before it', () => {
+        expect(letterStarts('TAV', measure(0)).map((l) => l.start)).toEqual([0, 52, 112])
+    })
+
+    it('counts letter spacing once per gap, and skips spaces without losing their width', () => {
+        expect(letterStarts('TA V', measure(5)).map((l) => [l.letter, l.start])).toEqual([['T', 0], ['A', 57], ['V', 162]])
+    })
+
+    it('measures no further than the letters there is room for', () => {
+        const spy = vi.fn(measure(0))
+        expect(letterStarts('TAV'.repeat(50), spy, 2).map((l) => l.start)).toEqual([0, 52])
+        expect(spy).toHaveBeenCalledTimes(3)
+        spy.mockClear()
+        expect(letterStarts('TAV', spy, 0)).toEqual([])
+        expect(spy).not.toHaveBeenCalled()
     })
 })
 

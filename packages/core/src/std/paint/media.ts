@@ -153,7 +153,7 @@ export function videoMedia(opts: MediaFitSlots & {
             metadataTimeoutMs: opts.metadataTimeoutMs,
             onError: opts.onError,
         })
-        return fitSurface(params, opts, params.registerExternalTexture(source.getSource))
+        return fitSurface(params, opts, params.registerExternalTexture(source.getSource, source.getVersion))
     }}}
 }
 
@@ -193,7 +193,7 @@ export function webcamMedia(opts: MediaFitSlots & {
             autoplayRequired: true,
             onError: opts.onError,
         })
-        return fitSurface(params, opts, params.registerExternalTexture(source.getSource), {
+        return fitSurface(params, opts, params.registerExternalTexture(source.getSource, source.getVersion), {
             allowNone: true,
             uvPostProcess: (uv) => call(media.applyMirror, 'applyMirror', [uv, params.uniforms[opts.mirror.name]]),
         })

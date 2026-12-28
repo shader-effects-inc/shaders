@@ -30,6 +30,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -146,10 +147,10 @@ describe('FilmStock (a) compute → RTT input → LUT-graded composite', () => {
         }
     })
 
-    it('getComputeNodes returns the params write, the pre-pass and the two variable-blur passes (4 steps)', () => {
+    it('getComputeNodes returns the params write, the pre-pass and the blur (3 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
     })
 
     it('bindInputs resolves the child RTT key and builds the pre-pass bind group', () => {
@@ -189,12 +190,12 @@ describe('FilmStock (b) halation=0 bypass + GPU-free fallback', () => {
 })
 
 describe('FilmStock (c) pre-pass kernel resolves (D3 rules)', () => {
-    it('extract kernel resolves with a sampled textureLoad + TWO storage textureStores', () => {
+    it('extract kernel resolves with a sampled textureLoad + ONE storage textureStore', () => {
         const {layout, kernel} = blur.buildBloomExtractGraph(1024, 640, 'filmStockHalationExtract')
         const wgsl = tgpu.resolve([layout, kernel], {names: 'strict'})
         expect(wgsl).toMatch(/filmStockHalationExtract/)
         expect(wgsl).toMatch(/textureLoad/)
-        expect((wgsl.match(/textureStore/g) ?? []).length).toBeGreaterThanOrEqual(2)
+        expect((wgsl.match(/textureStore/g) ?? []).length).toBe(1)
         expect(wgsl).toMatchSnapshot('halationExtract')
     })
 })

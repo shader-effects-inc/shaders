@@ -162,6 +162,14 @@ export class PerformanceTracker {
     }
 
     /**
+     * Leave the time since the last frame out of the frame intervals: the renderer stopped
+     * asking for frames in between (nothing was changing), so it isn't how long a frame took.
+     */
+    skipInterval(): void {
+        this.lastFrameTimestamp = 0
+    }
+
+    /**
      * Records a memory snapshot for growth rate calculation
      * Uses circular buffer to avoid GC pressure from allocations
      */

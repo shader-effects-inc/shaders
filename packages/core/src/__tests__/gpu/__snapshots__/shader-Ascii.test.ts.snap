@@ -1,46 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Ascii (a) glyph-atlas stylization filter > samples child brightness + glyph media atlas, composes tinted glyph > final-pass 1`] = `
-"fn asciiCompose(asciiRgb: vec3f, cellColor: vec4f, isOutside: f32, alphaThreshold: f32, preserveAlpha: f32) -> vec4f {
-  let charBrightness = dot(asciiRgb, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
-  let isBackground = (charBrightness < 0.1f);
-  let sourceAlpha = cellColor.w;
-  let isBelowThreshold = (sourceAlpha < alphaThreshold);
-  let outputAlpha = select(1f, sourceAlpha, (preserveAlpha > 0.5f));
-  let hide = ((isBackground || (isOutside > 0.5f)) || isBelowThreshold);
-  let finalAlpha = select(outputAlpha, 0f, hide);
-  return vec4f((asciiRgb.x * cellColor.x), (asciiRgb.y * cellColor.y), (asciiRgb.z * cellColor.z), finalAlpha);
-}
-
-@group(1) @binding(0) var media_0: texture_2d<f32>;
-
-@group(2) @binding(1) var nearestClamp: sampler;
-
-fn asciiAtlasUV(cellRgb: vec3f, gamma: f32, charCount: f32, atlasSize: f32, atlasScale: f32, cellUV: vec2f) -> vec2f {
-  let rawBrightness = dot(cellRgb, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
-  let adjustedBrightness = pow(rawBrightness, gamma);
-  let invertedBrightness = (1f - adjustedBrightness);
-  let scaledBrightness = (invertedBrightness * charCount);
-  let charIndex = clamp(floor(scaledBrightness), 0f, (charCount - 1f));
-  let atlasCol = (charIndex - (atlasSize * floor((charIndex / atlasSize))));
-  let atlasRow = floor((charIndex / atlasSize));
-  let atlasCellSize = ((1f / atlasSize) * atlasScale);
-  let baseU = (atlasCol * atlasCellSize);
-  let baseV = (atlasRow * atlasCellSize);
-  return vec2f((baseU + (cellUV.x * atlasCellSize)), (baseV + (cellUV.y * atlasCellSize)));
-}
-
-fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(1) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-struct AsciiGrid {
+"struct AsciiGrid {
   cellCenter: vec2f,
   cellUV: vec2f,
   isOutside: f32,
@@ -109,6 +70,45 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
+fn asciiCompose(asciiRgb: vec3f, cellColor: vec4f, isOutside: f32, alphaThreshold: f32, preserveAlpha: f32) -> vec4f {
+  let charBrightness = dot(asciiRgb, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
+  let isBackground = (charBrightness < 0.1f);
+  let sourceAlpha = cellColor.w;
+  let isBelowThreshold = (sourceAlpha < alphaThreshold);
+  let outputAlpha = select(1f, sourceAlpha, (preserveAlpha > 0.5f));
+  let hide = ((isBackground || (isOutside > 0.5f)) || isBelowThreshold);
+  let finalAlpha = select(outputAlpha, 0f, hide);
+  return vec4f((asciiRgb.x * cellColor.x), (asciiRgb.y * cellColor.y), (asciiRgb.z * cellColor.z), finalAlpha);
+}
+
+@group(1) @binding(1) var media_0: texture_2d<f32>;
+
+@group(2) @binding(1) var nearestClamp: sampler;
+
+fn asciiAtlasUV(cellRgb: vec3f, gamma: f32, charCount: f32, atlasSize: f32, atlasScale: f32, cellUV: vec2f) -> vec2f {
+  let rawBrightness = dot(cellRgb, vec3f(0.29899999499320984, 0.5870000123977661, 0.11400000005960464));
+  let adjustedBrightness = pow(rawBrightness, gamma);
+  let invertedBrightness = (1f - adjustedBrightness);
+  let scaledBrightness = (invertedBrightness * charCount);
+  let charIndex = clamp(floor(scaledBrightness), 0f, (charCount - 1f));
+  let atlasCol = (charIndex - (atlasSize * floor((charIndex / atlasSize))));
+  let atlasRow = floor((charIndex / atlasSize));
+  let atlasCellSize = ((1f / atlasSize) * atlasScale);
+  let baseU = (atlasCol * atlasCellSize);
+  let baseV = (atlasRow * atlasCellSize);
+  return vec2f((baseU + (cellUV.x * atlasCellSize)), (baseV + (cellUV.y * atlasCellSize)));
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -126,7 +126,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  var composed_0 = asciiCompose((textureSample(media_0, nearestClamp, asciiAtlasUV((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (asciiGrid(uv, uniforms._sys.viewportSize, uniforms.n_as.cellSize, uniforms.n_as.spacing)).cellCenter))).rgb, uniforms.n_as.gamma, uniforms.n_as._charCount, uniforms.n_as._atlasSize, uniforms.n_as._atlasScale, (asciiGrid(uv, uniforms._sys.viewportSize, uniforms.n_as.cellSize, uniforms.n_as.spacing)).cellUV))).rgb, unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (asciiGrid(uv, uniforms._sys.viewportSize, uniforms.n_as.cellSize, uniforms.n_as.spacing)).cellCenter)), (asciiGrid(uv, uniforms._sys.viewportSize, uniforms.n_as.cellSize, uniforms.n_as.spacing)).isOutside, uniforms.n_as.alphaThreshold, uniforms.n_as.preserveAlpha);
+  let asciiGrid_s0 = asciiGrid(uv, uniforms._sys.viewportSize, uniforms.n_as.cellSize, uniforms.n_as.spacing);
+  let unpremultiplyAlpha_s1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, asciiGrid_s0.cellCenter));
+  var composed_0 = asciiCompose((textureSample(media_0, nearestClamp, asciiAtlasUV(unpremultiplyAlpha_s1.rgb, uniforms.n_as.gamma, uniforms.n_as._charCount, uniforms.n_as._atlasSize, uniforms.n_as._atlasScale, asciiGrid_s0.cellUV))).rgb, unpremultiplyAlpha_s1, asciiGrid_s0.isOutside, uniforms.n_as.alphaThreshold, uniforms.n_as.preserveAlpha);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

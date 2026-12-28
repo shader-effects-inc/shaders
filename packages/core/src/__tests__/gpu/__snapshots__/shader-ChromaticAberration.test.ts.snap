@@ -1,13 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`ChromaticAberration (a) RTT multi-offset filter path > RTTs the child, samples 3 offset UVs, recombines channels, unpremultiplies > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+"@group(1) @binding(0) var rtt_0: texture_2d<f32>;
 
 @group(2) @binding(0) var linearClamp: sampler;
 
@@ -62,6 +56,12 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -79,7 +79,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.redOffset))).r, (textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.greenOffset))).g, (textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.blueOffset))).b, (textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.greenOffset))).a));
+  let tap_s0 = textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.greenOffset));
+  var composed_0 = unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.redOffset))).r, tap_s0.g, (textureSample(rtt_0, linearClamp, chromaticOffsetUV(uv, uniforms.n_ca.angle, uniforms.n_ca.strength, uniforms._sys.aspect, uniforms.n_ca.blueOffset))).b, tap_s0.a));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

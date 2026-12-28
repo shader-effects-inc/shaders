@@ -134,7 +134,8 @@ struct final_Input {
   let pxH_5 = (1.0 / uniforms._sys.viewportSize.y);
   let pxUV_4 = (pxH_5 / max(uniforms.n_i.scale, 0.001));
   let sdfUV_8 = sdfSpaceUV(uniforms.n_i.center, uniforms.n_i.scale, uniforms.n_i.rotation, uv, uniforms._sys.aspect);
-  let s0_7 = analyticSdf_circleSDF(sdfUV_8, uniforms.n_i._saRadius, uniforms.n_i._saSides, uniforms.n_i._saRounding, uniforms.n_i._saInnerRatio, uniforms.n_i._saRotation, uniforms.n_i._saHeight, uniforms.n_i._saOffset, uniforms.n_i._saAperture);
+  let analyticSdf_circleSDF_s0 = analyticSdf_circleSDF(sdfUV_8, uniforms.n_i._saRadius, uniforms.n_i._saSides, uniforms.n_i._saRounding, uniforms.n_i._saInnerRatio, uniforms.n_i._saRotation, uniforms.n_i._saHeight, uniforms.n_i._saOffset, uniforms.n_i._saAperture);
+  let s0_7 = analyticSdf_circleSDF_s0;
   let sdf_6 = s0_7.x;
   let rim_3 = (1.0 - smoothstep(0.0, (pxUV_4 * 2.5), sdf_6));
   var emitter_2 = vec3f(0.0);

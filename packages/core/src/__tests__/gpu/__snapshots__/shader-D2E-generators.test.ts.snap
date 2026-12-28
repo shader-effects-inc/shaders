@@ -83,12 +83,6 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
-fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
 @group(1) @binding(0) var rtt_0: texture_2d<f32>;
 
 @group(2) @binding(0) var linearClamp: sampler;
@@ -97,6 +91,12 @@ fn edgeMirrorUV(uv: vec2f) -> vec2f {
   let mirrorX = (abs(uv.x) % 2f);
   let mirrorY = (abs(uv.y) % 2f);
   return vec2f(select(mirrorX, (2f - mirrorX), (mirrorX >= 1f)), select(mirrorY, (2f - mirrorY), (mirrorY >= 1f)));
+}
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
 }
 
 fn blinnHighlight(slope: f32, lightAngleDeg: f32, intensity: f32, softness: f32) -> f32 {
@@ -130,7 +130,9 @@ struct final_Input {
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
   let flute_0 = flutedGlassGeom(uv, uniforms._sys.aspect, (uniforms.n_fg._animTime * -1.0), uniforms.n_fg.angle, uniforms.n_fg.frequency, uniforms.n_fg.softness, uniforms.n_fg.waveAmplitude, uniforms.n_fg.waveFrequency, uniforms.n_fg.refraction, uniforms.n_fg.aberration, vec3f(16.0, 4.0, 0.0));
-  var composed_1 = vec4f(((unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + flute_0.chrOff)))).r, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).g, (textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + (flute_0.chrOff * -1.0))))).b, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).a))).rgb + (uniforms.n_fg.highlightColor.rgb * (blinnHighlight(flute_0.slope, uniforms.n_fg.lightAngle, uniforms.n_fg.highlight, uniforms.n_fg.highlightSoftness) * (unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + flute_0.chrOff)))).r, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).g, (textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + (flute_0.chrOff * -1.0))))).b, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).a))).a))), (unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + flute_0.chrOff)))).r, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).g, (textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + (flute_0.chrOff * -1.0))))).b, (textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV))).a))).a);
+  let tap_s0 = textureSample(rtt_0, linearClamp, edgeMirrorUV(flute_0.refractedUV));
+  let unpremultiplyAlpha_s1 = unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + flute_0.chrOff)))).r, tap_s0.g, (textureSample(rtt_0, linearClamp, edgeMirrorUV((flute_0.refractedUV + (flute_0.chrOff * -1.0))))).b, tap_s0.a));
+  var composed_1 = vec4f((unpremultiplyAlpha_s1.rgb + (uniforms.n_fg.highlightColor.rgb * (blinnHighlight(flute_0.slope, uniforms.n_fg.lightAngle, uniforms.n_fg.highlight, uniforms.n_fg.highlightSoftness) * unpremultiplyAlpha_s1.a))), unpremultiplyAlpha_s1.a);
   return vec4f(linearToSrgb(tone_linear(composed_1.rgb)), composed_1.a);
 }"
 `;

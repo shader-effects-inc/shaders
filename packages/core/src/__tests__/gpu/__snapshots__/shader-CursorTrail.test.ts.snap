@@ -1,59 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`CursorTrail (a) capsule-chain fragment over a CPU-written points texture > no compute / no RTT — a media data texture scanned by cursorTrailScan, colored by age > final-pass 1`] = `
-"fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
-  return (((a * wA) + (b * wB)) / sw);
-}
-
-fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
-  let weightA = (colorA.w * (1f - t));
-  let weightB = (colorB.w * t);
-  let totalWeight = (weightA + weightB);
-  let safeWeight = max(totalWeight, 1e-3f);
-  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
-  return vec4f(rgb, totalWeight);
-}
-
-struct padded {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct struct_1 {
-  colorA: vec4f,
-  colorB: vec4f,
-  colorsArray: array<vec4f, 8>,
-  positionsArray: array<vec4f, 2>,
-  convertedColorsArray: array<vec3f, 8>,
-  stopCount: f32,
-  radius: f32,
-  length: f32,
-  shrink: f32,
-  softness: f32,
-  colorSpace: f32,
-  _opacity: f32,
-}
-
-struct struct_2 {
-  time: f32,
-  viewportSize: vec2f,
-  logicalViewportSize: vec2f,
-  aspect: f32,
-  pointer: vec2f,
-  pointerActive: f32,
-}
-
-struct combined {
-  n_root: padded,
-  n_ct: struct_1,
-  _sys: struct_2,
-}
-
-@group(0) @binding(0) var<uniform> uniforms: combined;
-
-fn cursorTrailScan(pointsTex: texture_2d<f32>, uv: vec2f, aspect: f32, radius: f32, shrink: f32, softness: f32, viewportH: f32) -> vec2f {
+"fn cursorTrailScan(pointsTex: texture_2d<f32>, uv: vec2f, aspect: f32, radius: f32, shrink: f32, softness: f32, viewportH: f32) -> vec2f {
   let px = (uv.x * aspect);
   let py = uv.y;
   let baseRadius = (radius * 0.1f);
@@ -135,6 +83,58 @@ fn cursorTrailScan(pointsTex: texture_2d<f32>, uv: vec2f, aspect: f32, radius: f
 
 @group(1) @binding(0) var media_0: texture_2d<f32>;
 
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  colorA: vec4f,
+  colorB: vec4f,
+  colorsArray: array<vec4f, 8>,
+  positionsArray: array<vec4f, 2>,
+  convertedColorsArray: array<vec3f, 8>,
+  stopCount: f32,
+  radius: f32,
+  length: f32,
+  shrink: f32,
+  softness: f32,
+  colorSpace: f32,
+  _opacity: f32,
+}
+
+struct struct_2 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_ct: struct_1,
+  _sys: struct_2,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn awMix(a: vec3f, b: vec3f, wA: f32, wB: f32, sw: f32) -> vec3f {
+  return (((a * wA) + (b * wB)) / sw);
+}
+
+fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
+  let weightA = (colorA.w * (1f - t));
+  let weightB = (colorB.w * t);
+  let totalWeight = (weightA + weightB);
+  let safeWeight = max(totalWeight, 1e-3f);
+  let rgb = awMix(colorA.xyz, colorB.xyz, weightA, weightB, safeWeight);
+  return vec4f(rgb, totalWeight);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -152,7 +152,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  var composed_0 = vec4f((mixColors(uniforms.n_ct.colorA, uniforms.n_ct.colorB, (cursorTrailScan(media_0, uv, uniforms._sys.aspect, uniforms.n_ct.radius, uniforms.n_ct.shrink, uniforms.n_ct.softness, uniforms._sys.viewportSize.y)).x)).rgb, ((mixColors(uniforms.n_ct.colorA, uniforms.n_ct.colorB, (cursorTrailScan(media_0, uv, uniforms._sys.aspect, uniforms.n_ct.radius, uniforms.n_ct.shrink, uniforms.n_ct.softness, uniforms._sys.viewportSize.y)).x)).a * (cursorTrailScan(media_0, uv, uniforms._sys.aspect, uniforms.n_ct.radius, uniforms.n_ct.shrink, uniforms.n_ct.softness, uniforms._sys.viewportSize.y)).y));
+  let cursorTrailScan_s0 = cursorTrailScan(media_0, uv, uniforms._sys.aspect, uniforms.n_ct.radius, uniforms.n_ct.shrink, uniforms.n_ct.softness, uniforms._sys.viewportSize.y);
+  let mixColors_s1 = mixColors(uniforms.n_ct.colorA, uniforms.n_ct.colorB, cursorTrailScan_s0.x);
+  var composed_0 = vec4f(mixColors_s1.rgb, (mixColors_s1.a * cursorTrailScan_s0.y));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

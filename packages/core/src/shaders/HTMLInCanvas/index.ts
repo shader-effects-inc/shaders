@@ -140,6 +140,8 @@ function createDomCaptureHost(params: GpuFragmentParams): SwappableMediaTexture 
         paintRequested = false
         snapshotRecorded = true
         stale = true
+        // The copy runs in the next frame's callback, and a still picture has none coming
+        params.invalidate?.()
     }
     canvas.addEventListener('paint', onPaint)
     drawableCanvas.requestPaint()

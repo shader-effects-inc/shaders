@@ -148,7 +148,7 @@ export function fluidInput(opts: {
             const w = argWgsl(a, ctx.props, what)
             return isPropRef(a) ? `_p.${w}` : w
         }
-        const reads = siblingReads(ctx, `${node.forces ?? ''}\n${node.inject ?? ''}\n${node.init ?? ''}`)
+        const reads = siblingReads(ctx, [node.forces ?? '', node.inject ?? '', node.init ?? ''])
         const solid = (side: 'floor' | 'walls') => node.boundary[side] === 'solid'
         // `_sim.x` is 1 on the solve's first frame, else 0; `_sim.y` is the layer clock the last solve
         // ran at. `isNew` fires on the first frame, then only when the clock has crossed into a new

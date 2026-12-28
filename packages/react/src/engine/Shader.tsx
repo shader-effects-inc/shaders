@@ -24,6 +24,12 @@ interface ShaderProps {
     colorSpace?: 'p3-linear' | 'srgb';
     toneMapping?: 'linear' | 'reinhard' | 'cineon' | 'aces' | 'agx' | 'neutral' | 'hable' | 'unreal';
     isPreview?: boolean;
+    /**
+     * The most device pixels to draw per CSS pixel. Leave it unset for the sharpest picture; set 1
+     * to make a full-screen shader much cheaper on a high-density display. It can change while the
+     * shader runs, so a heavy moment can draw at a lower resolution and go back afterwards.
+     */
+    maxPixelRatio?: number;
     onReady?: () => void;
     /**
      * This browser/GPU cannot run the shader, so the canvas will stay transparent for good.
@@ -46,6 +52,7 @@ export const Shader: React.FC<ShaderProps> = ({
                                                 colorSpace = 'p3-linear',
                                                 toneMapping = 'linear',
                                                 isPreview = false,
+                                                maxPixelRatio,
                                                 onReady,
                                                 onUnavailable,
                                                 style = {},
@@ -65,6 +72,9 @@ export const Shader: React.FC<ShaderProps> = ({
     onReadyRef.current = onReady;
     const onUnavailableRef = useRef(onUnavailable);
     onUnavailableRef.current = onUnavailable;
+    // Read when the renderer starts, which can be long after the render that asked for it. Written
+    // once a value is committed (see the maxPixelRatio effect), never by a render React may discard
+    const maxPixelRatioRef = useRef(maxPixelRatio);
 
     // Terminal GPU failure (no WebGPU, no adapter, device refused/lost, GPU unusable). The
     // renderer has already released everything — a canvas that never drew is transparent —
@@ -241,6 +251,7 @@ export const Shader: React.FC<ShaderProps> = ({
                     canvas: canvas,
                     colorSpace: colorSpace,
                     toneMapping: toneMapping,
+                    maxPixelRatio: maxPixelRatioRef.current,
                 });
             }
 
@@ -432,6 +443,12 @@ export const Shader: React.FC<ShaderProps> = ({
             }
         }
     }, [colorSpace]);
+
+    // Resizes the drawing buffer in place; kept by the renderer across re-initializations
+    useEffect(() => {
+        maxPixelRatioRef.current = maxPixelRatio;
+        rendererRef.current?.setMaxPixelRatio(maxPixelRatio);
+    }, [maxPixelRatio]);
 
     // Watch for toneMapping changes — re-initialize to apply the new mode
     const isFirstToneMappingRef = useRef(true);

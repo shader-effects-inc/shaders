@@ -13,6 +13,7 @@
 import {GridSim, type GridSimConfig, type GridSimInit} from './sim'
 import {withBuilder, type InputNode} from './inputs/types'
 import {buildGrid} from './inputs/grid'
+import {warnUnknownOptions} from './inputs/common'
 
 import {particlesInput, type ParticlesInput} from './inputs/particles'
 import {fluidInput, type FluidInput} from './inputs/fluid'
@@ -31,6 +32,19 @@ import {fluidInput, type FluidInput} from './inputs/fluid'
  * - `step` runs in order every frame: `op.*` steps and your own `op.kernel` bodies. A kernel reads
  *   the grid (`read`, `readPrev`, `readLinear`), the built-ins (`dt` follows the layer's Speed),
  *   props, helpers and other inputs by name (`clicks(i)`, another grid's `field(uv)`).
+ *   A buffer's records read as `stars[i]`.
+ * - Besides `name(uv)`, read one cell exactly with `name.cell(vec2i(x, y))` (clamped to the edge),
+ *   the size in cells with `name.size` (`vec2f`), and a curve through the cells, softened a
+ *   little, with `name.smooth(uv)`: use it for a slope or a height field, where `name(uv)` shows
+ *   its straight lines between cells. Outputs read the same ways (`name.slope.cell(c)`), as do
+ *   other inputs you can sample.
+ * - `runWhen: ['photo', 'detail']` works the grid out once and keeps it (a reading of an image, a
+ *   distance field, a layout), costing nothing until a listed prop, image, input or the canvas
+ *   size (`'viewport'`) changes; then it starts again from `init`. `runFor` is how many frames the
+ *   steps run each time (default 1); `op.kernel(body, {iterations})` repeats a step within one.
+ *   Another `runWhen` grid the steps read is waited for, and an image, layer, pass or copy they
+ *   read counts as listed. A new canvas size starts it again only when `'viewport'` is listed or
+ *   something it reads is drawn at the canvas size; the whole run is then redone within one frame.
  * - Revising the component restarts the grid from `init`; a capture continues it.
  *
  * @example
@@ -44,9 +58,22 @@ import {fluidInput, type FluidInput} from './inputs/fluid'
  * },
  * effect: wgsl`return textureSample(childTexture, childSampler, uv + field.slope(uv).xy * intensity);`,
  * ```
+ * @example
+ * ```ts
+ * // A photo's brightness spread out over 24 frames, then kept until the photo changes.
+ * inputs: {
+ *   small: downsample(p('photo'), {scale: 0.25}),
+ *   field: simulate.grid({
+ *     resolution: [160, 90], runWhen: ['photo'], runFor: 24,
+ *     init: wgsl`return vec4f(dot(small(cellUV).rgb, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 0.0, 1.0);`,
+ *     step: [op.diffuse({rate: 0.5})],
+ *   }),
+ * },
+ * ```
  * @see op, displaceBy
  */
 export function grid(config: GridSimInit): GridSim & InputNode {
+    warnUnknownOptions('simulate.grid', config, ['resolution', 'history', 'precision', 'init', 'step', 'derive', 'rest', 'runWhen', 'runFor'])
     const full: GridSimConfig = {...config, history: config.history ?? 1, derive: config.derive ?? {}}
     if (full.history !== 1 && full.history !== 2) throw new Error('simulate.grid: history must be 1 or 2')
     const sim = new GridSim(full)

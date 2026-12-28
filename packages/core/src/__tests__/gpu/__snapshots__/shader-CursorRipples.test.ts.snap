@@ -1,17 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`CursorRipples (a) compute wave field → displacement texture → chromatic fragment > RTTs the child, registers a displacement (compute) texture, samples it + the child (3 chromatic taps) > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-struct ChromaticSplitUVs {
+"struct ChromaticSplitUVs {
   rUV: vec2f,
   gUV: vec2f,
   bUV: vec2f,
@@ -28,7 +18,9 @@ fn chromaticDisplaceUVs(uv: vec2f, disp: vec2f, strength: f32, chromaticSplit: f
   return ChromaticSplitUVs(rUV, gUV, bUV);
 }
 
-@group(1) @binding(1) var compute_0: texture_2d<f32>;
+@group(1) @binding(0) var compute_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
 
 struct padded {
   _opacity: f32,
@@ -73,6 +65,14 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+@group(1) @binding(1) var rtt_0: texture_2d<f32>;
+
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -90,7 +90,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = in.uv;
-  var composed_0 = unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, (chromaticDisplaceUVs(uv, (textureSample(compute_0, linearClamp, uv)).xy, uniforms.n_cr.intensity, uniforms.n_cr.chromaticSplit)).rUV)).r, (textureSample(rtt_0, linearClamp, (chromaticDisplaceUVs(uv, (textureSample(compute_0, linearClamp, uv)).xy, uniforms.n_cr.intensity, uniforms.n_cr.chromaticSplit)).gUV)).g, (textureSample(rtt_0, linearClamp, (chromaticDisplaceUVs(uv, (textureSample(compute_0, linearClamp, uv)).xy, uniforms.n_cr.intensity, uniforms.n_cr.chromaticSplit)).bUV)).b, (textureSample(rtt_0, linearClamp, (chromaticDisplaceUVs(uv, (textureSample(compute_0, linearClamp, uv)).xy, uniforms.n_cr.intensity, uniforms.n_cr.chromaticSplit)).gUV)).a));
+  let chromaticDisplaceUVs_s0 = chromaticDisplaceUVs(uv, (textureSample(compute_0, linearClamp, uv)).xy, uniforms.n_cr.intensity, uniforms.n_cr.chromaticSplit);
+  let tap_s1 = textureSample(rtt_0, linearClamp, chromaticDisplaceUVs_s0.gUV);
+  var composed_0 = unpremultiplyAlpha(vec4f((textureSample(rtt_0, linearClamp, chromaticDisplaceUVs_s0.rUV)).r, tap_s1.g, (textureSample(rtt_0, linearClamp, chromaticDisplaceUVs_s0.bUV)).b, tap_s1.a));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

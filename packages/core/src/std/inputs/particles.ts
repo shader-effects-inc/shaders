@@ -12,8 +12,10 @@
 // places every point each frame, and no particle buffer is allocated.
 import type {WgslBody} from '../wgsl'
 import type {ComputeStep} from '../../gpu/compute'
+import {frameBatchEncoder} from '../../gpu/frameEncoder'
 import {createComputeModule, rewriteForModule, type ModuleResource} from './module'
-import {bindableBytes, bodyText, canvasTexture, finiteOption, floatLiteral, moduleFor, siblingReads} from './common'
+import {authorWarning} from '../authorWarnings'
+import {bindableBytes, bodyText, canvasTexture, finiteOption, floatLiteral, moduleFor, ownedBufferWriter, siblingReads, warnUnknownOptions} from './common'
 import {isPropRef, scalarValue, withBuilder, type InputNode, type InputSource, type ScalarArg} from './types'
 import type {PropRef} from '../values'
 
@@ -71,6 +73,9 @@ const PARTICLE_STRUCT = `struct Particle {
   color: vec4f,
 }`
 const PARTICLE_STRIDE = 64
+/** The most particles one field can hold (64 MB of state). */
+const MAX_PARTICLES = 1 << 20
+const OPTIONS = ['count', 'max', 'mobile', 'spawn', 'step', 'forces', 'lifetime', 'draw', 'splat', 'normalize', 'resolution', 'neighbors'] as const
 
 const POINT_STRUCT = `struct Point { pos: vec2f, size: f32, color: vec4f }`
 /** What `draw` sees besides `p` and `index`: the size, in pixels, of the texture points land in
@@ -102,7 +107,8 @@ function isMobile(): boolean {
 /**
  * Thousands of moving points drawn into a texture, read by name in WGSL.
  *
- * - `count` (number or prop) up to `max`; `mobile: {max}` caps it on phones.
+ * - `count` (number or prop) up to `max` (65536 when `count` is a prop, 1048576 at most);
+ *   `mobile: {max}` caps it on phones.
  * - `forces`: data, e.g. `[{gravity: 0.3}, {drag: 0.5}, {cursor: 1}, {wind: 0.4}]`. Every strength (and
  *   `radius`, `scale`) takes a number or a prop, `{spring: p('pull')}`, read live, so sliders drive the
  *   physics. Forces: `gravity`, `drag` (settling), `spring` (back to the spawn point), `cursor`
@@ -110,7 +116,8 @@ function isMobile(): boolean {
  *   own), `wind` (a shared flow), `vortex`, `orbit`, `separate`.
  * - `spawn`: `'scatter'` (default), `'ring'`, `'edge'`, `'atPointer'`, `{fromShape: source}` (a
  *   texture's opaque area, e.g. `samplePoints` or a layer prop), or a WGSL body returning a
- *   `Particle` (it sees `index` and `rand: vec4f`).
+ *   `Particle` (it sees `index` and `rand: vec4f`). To leave a slot empty this frame, return it with
+ *   `alive` below zero (`p.alive = -1.0`): nothing is drawn and the slot spawns again next frame.
  * - `step`: WGSL run per particle per frame with `var p: Particle` in scope (and `index`, `rand`).
  *   Forces are applied before it; position integrates after it.
  * - `lifetime: {seconds, jitter}` respawns particles as they age out.
@@ -147,7 +154,10 @@ export function particlesInput(opts: {
     resolution?: number
     neighbors?: {radius: number}
 }): ParticlesInput {
-    const max = Math.max(1, Math.min(1 << 20, Math.floor(finiteOption(opts.max ?? (typeof opts.count === 'number' ? opts.count : undefined), 65536, 'simulate.particles: max'))))
+    warnUnknownOptions('simulate.particles', opts, OPTIONS)
+    const asked = Math.floor(finiteOption(opts.max ?? (typeof opts.count === 'number' ? opts.count : undefined), 65536, 'simulate.particles: max'))
+    if (asked > MAX_PARTICLES) authorWarning(`simulate.particles: ${opts.max === undefined ? 'count' : 'max'} ${asked} is more than one field can hold, so it runs ${MAX_PARTICLES}`)
+    const max = Math.max(1, Math.min(MAX_PARTICLES, asked))
     const spawnArg = opts.spawn
     const spawn: ParticleSpawn | string =
         spawnArg === undefined ? 'scatter'
@@ -176,13 +186,17 @@ export function particlesInput(opts: {
     return withBuilder(node, (ctx) => {
         const stateless = opts.spawn === undefined && !node.step && node.forces.length === 0 && !node.lifetime && !!node.draw
         const cap = isMobile() ? node.mobileMax : node.max
+        // A slider that reaches past `max` moves nothing up there, with no other sign of it
+        const reach = isPropRef(node.count) ? (ctx.props[node.count.name]?.ui as {max?: unknown} | undefined)?.max : undefined
+        if (typeof reach === 'number' && reach > node.max) {
+            authorWarning(`simulate.particles '${ctx.name}': the '${(node.count as PropRef).name}' control goes up to ${reach} but max is ${node.max}, so it stops there${reach <= MAX_PARTICLES ? `; set max: ${reach}` : ''}`)
+        }
         const live = () => Math.max(0, Math.min(cap, Math.floor(scalarValue(node.count, ctx.params, cap))))
         // The accumulator holds 16 bytes per target pixel in one binding, so the target's area is
         // capped to what the device can bind (8.4 million pixels at the 128 MiB default).
         const target = canvasTexture(ctx, {scale: node.resolution, maxPixels: Math.floor(bindableBytes(ctx.device) / ACCUM_BYTES_PER_PIXEL), label: `${ctx.name} (particles)`})
         const mod = moduleFor(ctx)
-        const allCode = [typeof spawn === 'string' ? spawn : '', node.step ?? '', node.draw ?? ''].join('\n')
-        const reads = siblingReads(ctx, allCode)
+        const reads = siblingReads(ctx, [typeof spawn === 'string' ? spawn : '', node.step ?? '', node.draw ?? ''].filter(Boolean))
         const shapeSource = typeof spawn === 'object' ? ctx.source(spawn.fromShape) : null
         if (typeof spawn === 'object' && !shapeSource) ctx.report('spawn.fromShape: the source has no texture yet')
         if (shapeSource) reads.push({call: '_shape', texture: shapeSource})
@@ -226,8 +240,8 @@ fn crowdSlope(q: vec2f) -> vec2f {
   return vec2f(crowd(q + vec2f(e, 0.0)) - crowd(q - vec2f(e, 0.0)), crowd(q + vec2f(0.0, e)) - crowd(q - vec2f(0.0, e))) * 0.5;
 }` : ''
 
-        // A custom spawn's Particle may leave `alive` at 0, so the update marks it alive. A built-in
-        // spawn sets it itself: 0 when a shape spawn missed, so the slot retries next frame.
+        // A custom spawn's Particle may leave `alive` at 0 (its zero value), so the update marks it
+        // alive unless it is below zero, which nobody gets by leaving it out. A built-in spawn sets it itself: 0 when a shape spawn missed, so the slot retries next frame.
         const customSpawn = typeof spawn === 'string' && !['scatter', 'ring', 'edge', 'atPointer'].includes(spawn)
         const spawnFn = (() => {
             if (customSpawn) {
@@ -371,7 +385,7 @@ ${rehome}`
     p = _spawn(index, r0);
     ${lifeInit.replace('rand.z', 'r0.z')}
     p.age = select(0.0, r0.z * p.life, _a.w == 1u && p.life < 1e8);
-    ${customSpawn ? 'p.alive = 1.0;' : ''}
+    ${customSpawn ? 'p.alive = select(1.0, 0.0, p.alive < 0.0);' : ''}
   }
   p = _rehome(index, p);
   _ps[index] = _step(index, rand, p);`, [...userSegments.slice(0, 1), {label: `${ctx.name} step`, text: rewriteForModule(stepFn, mod, reads), offset: node.step ? stepFn.slice(0, stepFn.indexOf(node.step)).split('\n').length - 1 : 0}], [...stateRes, ...crowdRead], [64, 1])
@@ -379,10 +393,13 @@ ${rehome}`
             steps.push(update.step(threads1))
         }
         const clear = () => {
-            const enc = ctx.device.createCommandEncoder({label: `${ctx.name}: clear`})
+            // On the frame's encoder when one is open (it runs in sequence with the dispatches
+            // recorded around it); else an encoder and submit of its own
+            const shared = frameBatchEncoder(ctx.device)
+            const enc = shared ?? ctx.device.createCommandEncoder({label: `${ctx.name}: clear`})
             enc.clearBuffer(accum)
             if (crowdCount) enc.clearBuffer(crowdCount)
-            ctx.device.queue.submit([enc.finish()])
+            if (!shared) ctx.device.queue.submit([enc.finish()])
         }
         steps.push(clear)
         const splatBody = node.splat === 'point'
@@ -428,6 +445,8 @@ ${splatBody}${crowdSplat}`, userSegments.slice(1), [...stateRes, accumRes, ...cr
         }
 
         const argData = new Uint32Array(8)
+        // Written while steps are collected, so a change counts as new content for the frame
+        const sendArgs = ownedBufferWriter(ctx.device, args, argData, true)
         let first = true
         // No re-seed on resize: positions and homes are in uv, so they hold at any resolution.
         // (Re-seeding here restarted the swarm whenever the editor changed a frame's render size,
@@ -436,10 +455,13 @@ ${splatBody}${crowdSplat}`, userSegments.slice(1), [...stateRes, accumRes, ...cr
             outputs: {'': target},
             usesPointer: node.forces.some((f) => 'cursor' in f) || spawn === 'atPointer',
             steps() {
-                argData.set([live(), target.width(), target.height(), first ? 1 : 0])
+                argData[0] = live()
+                argData[1] = target.width()
+                argData[2] = target.height()
+                argData[3] = first ? 1 : 0
                 // The first-frame scatter only counts once the update pipeline has compiled.
                 if (!seeder || seeder.ready()) first = false
-                ctx.device.queue.writeBuffer(args, 0, argData)
+                sendArgs()
                 return steps
             },
         }

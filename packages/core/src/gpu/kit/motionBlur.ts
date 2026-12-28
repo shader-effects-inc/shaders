@@ -14,7 +14,7 @@
  * itself and returns straight alpha).
  */
 import {asLocal, call, expr, floatE, vec4} from '../composer'
-import {Expr, formatFloat, type GpuFragmentParams, type KitTexture} from '../contract'
+import {Expr, formatFloat, type EmitContext, type GpuFragmentParams, type KitTexture} from '../contract'
 import {tgpu, d, std} from './index'
 import * as blend from './blend'
 import * as blur from './blur'
@@ -440,14 +440,19 @@ export function scatterGather(args: ScatterGatherArgs): Expr {
 // ══════════════════════════════════════════════════════════════════════════════════════════════
 
 /**
- * Gaussian weights for a 13-tap kernel (sigma≈2.5), and the sum they are normalized by. Hand-tabulated
- * rather than `blur.gaussianTapWeights`: the divisor is 6.214 where the tabulated values actually sum
- * to 6.210, so regenerating them would change the shadow's density. Left as-is deliberately.
+ * How far the shadow's blur reaches either side, in blur radii, and the farthest two samples may
+ * sit apart, in pixels. Up to a radius of 12 px that is one sample per radius, 13 in all; a wider
+ * blur takes more. Each sample is also stepped sideways, a quarter of the spacing at a time, so
+ * the other axis's pass sees steps a quarter as wide (3 px at most): without that, samples that
+ * far apart draw the shadow as a grid of squares.
  */
-const WEIGHTS = [0.056, 0.135, 0.278, 0.487, 0.726, 0.923, 1.0, 0.923, 0.726, 0.487, 0.278, 0.135, 0.056]
-const WEIGHT_SUM = 6.214
-export const DROP_SHADOW_TAP_WEIGHTS = WEIGHTS.map((w) => w / WEIGHT_SUM)
-const TAP_HALF = 6
+const SHADOW_REACH = 6
+const SHADOW_MAX_STRIDE = 12
+/**
+ * The blur's total weight. The 13 hand-tabulated weights this replaced (a Gaussian of sigma 2.5
+ * radii) summed to 6.210 and were divided by 6.214; kept, so shadows hold their density.
+ */
+const SHADOW_DENSITY = 6.21 / 6.214
 
 /** The shadow's screen UV: offset the sample by the compass-angle direction × distance (X divided by
  *  aspect so the offset covers equal pixel distance in both axes). Pure. */
@@ -459,12 +464,6 @@ export const dropShadowUV = tgpu.fn([d.vec2f, d.vec2f, d.f32, d.f32], d.vec2f)((
     const ox = std.sin(angleRad) * dist / aspect
     const oy = std.cos(angleRad) * -1.0 * dist
     return d.vec2f(uv.x - ox, uv.y - oy)
-})
-
-/** `uv + (ox, oy) · blurRadius / viewport` — one separable-blur tap offset in UV space. Pure. */
-export const dropShadowTapUV = tgpu.fn([d.vec2f, d.vec2f, d.f32, d.f32, d.f32], d.vec2f)((uv, viewport, blurRadius, ox, oy) => {
-    'use gpu'
-    return d.vec2f(uv.x + ox * blurRadius / viewport.x, uv.y + oy * blurRadius / viewport.y)
 })
 
 /**
@@ -506,32 +505,92 @@ export interface SilhouetteBlurArgs {
 }
 
 /**
- * Two-pass separable Gaussian blur of the child's ALPHA silhouette (the frozen 13-tap table),
+ * Two-pass separable Gaussian blur of the child's ALPHA silhouette,
  * running INLINE in the fragment: horizontal pass at `at` → an intermediate RTT
  * (`convertToTexture` of the pass's Expr) → vertical pass at `uv`. Returns the blurred coverage
  * scalar.
  */
 export function silhouetteBlur(args: SilhouetteBlurArgs): Expr {
     const {at, uv, viewportSize, blurRadius, sample, convertToTexture} = args
-    const tapUV = (base: Expr, ox: number, oy: number): Expr =>
-        call(dropShadowTapUV, 'dropShadowTapUV', [base, viewportSize, blurRadius, floatE(ox), floatE(oy)])
-
     // Pass 1: horizontal Gaussian blur of the child alpha at the offset → an RTT texture.
-    const horizontal = blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(at, i - TAP_HALF, 0),
-        sample,
-        component: 'a',
-    })
+    const horizontal = shadowBlurPass({base: at, vertical: false, viewportSize, blurRadius, sample, component: 'a'})
     const horizontalTexture = convertToTexture(vec4(horizontal, floatE(0), floatE(0), floatE(1)))
 
     // Pass 2: vertical Gaussian blur of the horizontal pass's .r channel.
-    return blur.unrolledTapGather({
-        weights: DROP_SHADOW_TAP_WEIGHTS,
-        tapCoord: (i) => tapUV(uv, 0, i - TAP_HALF),
-        sample: (coord) => horizontalTexture.sample(coord),
-        component: 'r',
-    })
+    return shadowBlurPass({base: uv, vertical: true, viewportSize, blurRadius, sample: (coord) => horizontalTexture.sample(coord), component: 'r'})
+}
+
+let shadowPasses = 0
+
+/**
+ * One axis of the shadow's blur, as a real loop whose sample count follows the radius. The body
+ * emits with `branching` set, so `sample` reads at an explicit level: the count can differ per
+ * pixel (a map-driven radius), where an implicit-derivative read is invalid WGSL.
+ *
+ * Samples are taken in pairs either side of the centre, and each pair's Gaussian weight is stepped
+ * from the last with two multiplications, so a sample costs little more than its texture read.
+ */
+function shadowBlurPass(pass: {base: Expr; vertical: boolean; viewportSize: Expr; blurRadius: Expr; sample: (coord: Expr) => Expr; component: 'a' | 'r'}): Expr {
+    const id = shadowPasses++
+    return new Expr((ctx) => ctx.memo(`silhouetteBlur:${id}`, () => {
+        const [base, radius, half, stride, side, texel, falloff, sum, total, i, weight, ratio] =
+            ['shadowUV', 'shadowRadius', 'shadowTaps', 'shadowStride', 'shadowSide', 'shadowTexel', 'shadowFalloff', 'shadowSum', 'shadowTotal', 'tap', 'tapWeight', 'tapRatio']
+                .map((hint) => ctx.freshLocal(hint)) as [string, string, string, string, string, string, string, string, string, string, string, string]
+        ctx.statement(`let ${base} = ${pass.base._emit(ctx)};`)
+        ctx.statement(`let ${radius} = ${pass.blurRadius._emit(ctx)};`)
+        ctx.statement(`let ${texel} = 1.0 / ${pass.viewportSize._emit(ctx)};`)
+        ctx.statement(`let ${half} = i32(clamp(ceil(${radius} * ${formatFloat(SHADOW_REACH / SHADOW_MAX_STRIDE)}), ${formatFloat(SHADOW_REACH)}, 96.0));`)
+        ctx.statement(`let ${stride} = ${radius} * ${formatFloat(SHADOW_REACH)} / f32(${half});`)
+        ctx.statement(`let ${side} = 0.25 * max(${stride} - 1.0, 0.0);`)
+        // Sample `n` weighs exp(-0.08 * (n * REACH / half)^2), so each is the last one times a
+        // ratio that itself shrinks by a constant factor
+        ctx.statement(`let ${falloff} = exp(${formatFloat(-0.08 * SHADOW_REACH * SHADOW_REACH)} / f32(${half} * ${half}));`)
+        const stmts: string[] = []
+        const inLoop: EmitContext = {
+            external: (v, h) => ctx.external(v, h),
+            statement: (w) => stmts.push(w),
+            freshLocal: (h) => ctx.freshLocal(h),
+            memo: (k, f) => ctx.memo(k, f),
+            branching: true,
+        }
+        /** The sample `n` places along the axis, stepped sideways by its place in a cycle of four. */
+        const tap = (n: string): string => {
+            const along = `f32(${n}) * ${stride}`
+            const across = `(f32(${n} & 3) - 1.5) * ${side}`
+            const at = new Expr(() => `(${base} + vec2f(${pass.vertical ? `${across}, ${along}` : `${along}, ${across}`}) * ${texel})`)
+            return pass.sample(at).member(pass.component)._emit(inLoop)
+        }
+        const read = (n: string): {before: string; value: string} => {
+            const value = tap(n)
+            return {before: stmts.splice(0).map((w) => `    ${w}\n`).join(''), value}
+        }
+        const centre = read('0')
+        const pairs = Array.from({length: SHADOW_REACH}, (_, n) => ({n: n + 1, after: read(String(n + 1)), before: read(`(-${n + 1})`)}))
+        const after = read(i)
+        const before = read(`(-${i})`)
+        const weightOf = (n: number): number => Math.exp(-0.08 * n * n)
+        ctx.statement(`var ${sum} = 0.0;`)
+        ctx.statement(`var ${total} = ${formatFloat(1 + 2 * pairs.reduce((all, {n}) => all + weightOf(n), 0))};`)
+        // Up to a radius of 12 px the count is always 13: written out, which runs quicker than a loop
+        ctx.statement([
+            `if (${half} == ${SHADOW_REACH}) {`,
+            ...[centre, ...pairs.flatMap((pair) => [pair.after, pair.before])].map(({before: lines}) => lines).filter(Boolean),
+            `  ${sum} = ${centre.value}${pairs.map((pair) => ` + (${pair.after.value} + ${pair.before.value}) * ${formatFloat(weightOf(pair.n))}`).join('')};`,
+            `} else {`,
+            `${centre.before}  ${sum} = ${centre.value};`,
+            `  ${total} = 1.0;`,
+            `  var ${weight} = 1.0;`,
+            `  var ${ratio} = ${falloff};`,
+            `  for (var ${i} = 1; ${i} <= ${half}; ${i}++) {`,
+            `    ${weight} *= ${ratio};`,
+            `    ${ratio} *= ${falloff} * ${falloff};`,
+            `${after.before}${before.before}    ${sum} += (${after.value} + ${before.value}) * ${weight};`,
+            `    ${total} += 2.0 * ${weight};`,
+            `  }`,
+            `}`,
+        ].join('\n'))
+        return `(${sum} / ${total} * ${formatFloat(SHADOW_DENSITY)})`
+    }))
 }
 
 // ══════════════════════════════════════════════════════════════════════════════════════════════
@@ -1198,7 +1257,81 @@ function streakTapFor(kind: MotionBlurPathKind): StreakTapFn {
 type StringFn = (impl: string) => {$uses: (deps: Record<string, unknown>) => {$name: (n: string) => unknown}}
 const wgslFn = (args: unknown[], ret: unknown) => (tgpu.fn as unknown as (a: unknown[], r: unknown) => StringFn)(args, ret)
 
+/**
+ * One path's taps inside the adaptive gather, as WGSL. A tap's coordinate is the trajectory fn's
+ * (`linearBlurTapCoord`, `angularBlurTapCoord`, `zoomBlurSpiralTapCoord`), with everything that
+ * is the same for every tap of a pixel worked out once instead of once per tap: a linear streak's
+ * vector, an orbit's arm and angle step, a zoom's arm and radius.
+ */
+interface StreakTapCode {
+    /** Once per pixel, after `amount` */
+    pixel: string
+    /** Before a loop (`stride`, `jitter` and `count` are known): the state its taps step */
+    loop: string
+    /** Inside a loop (`along` is the tap's index on the 32-tap comb): declares `coord`, steps the state */
+    tap: string
+}
+
+const STREAK_TAPS: Record<MotionBlurPathKind, StreakTapCode> = {
+    // Every tap is a point on one vector: the trajectory fn at the origin with tapT 1 returns it
+    linear: {
+        pixel: `let reach = linearBlurTapCoord(vec2f(0.0), anchor.x, amount, viewport, 1.0);`,
+        loop: '',
+        tap: `let c = along / 31.0 - 0.5;
+      let coord = uv + reach * (c + lens.w * abs(c) + jitter / 31.0);`,
+    },
+    // Without bias the taps are evenly spaced in angle, so each is the last one turned by a fixed
+    // step: two multiplies in place of a sine and a cosine. Bias bends the spacing, so then each
+    // tap's angle is taken directly, as the trajectory fn does.
+    orbit: {
+        pixel: `let centre = vec2f(anchor.x, 1.0 - anchor.y);
+  let arm = vec2f((uv.x - centre.x) * aspect, uv.y - centre.y);
+  let angleStep = (amount * 0.005) / 31.0;`,
+        loop: `var turn = vec2f(cos((jitter - 15.5) * angleStep), sin((jitter - 15.5) * angleStep));
+    let turnStep = vec2f(cos(stride * angleStep), sin(stride * angleStep));`,
+        tap: `var cs = turn;
+      if (lens.w != 0.0) {
+        let angle = (along + lens.w * abs(along - 15.5) + jitter - 15.5) * angleStep;
+        cs = vec2f(cos(angle), sin(angle));
+      }
+      let coord = vec2f((arm.x * cs.x - arm.y * cs.y) / aspect + centre.x, arm.x * cs.y + arm.y * cs.x + centre.y);
+      turn = vec2f(turn.x * turnStep.x - turn.y * turnStep.y, turn.y * turnStep.x + turn.x * turnStep.y);`,
+    },
+    // The corkscrew is the only part with a sine and a cosine: without a spiral the arm is not turned
+    zoom: {
+        pixel: `let centre = vec2f(anchor.x, 1.0 - anchor.y);
+  let arm = vec2f((uv.x - centre.x) * aspect, uv.y - centre.y);
+  let radius = amount * 0.01;`,
+        loop: '',
+        tap: `let reach = (along - lens.w * 15.5 + jitter) / 31.0;
+      let scale = 1.0 + radius * reach;
+      var turned = arm;
+      if (streak.z != 0.0) {
+        let angle = streak.z * radius * reach * ${formatFloat(MOTION_BLUR_SPIRAL_TWIST)};
+        let ca = cos(angle);
+        let sa = sin(angle);
+        turned = vec2f(arm.x * ca - arm.y * sa, arm.x * sa + arm.y * ca);
+      }
+      let coord = vec2f(turned.x / scale / aspect + centre.x, turned.y / scale + centre.y);`,
+    },
+}
+
+/**
+ * The Gaussian weight of each tap, stepped: the taps are evenly spaced over t ∈ [-1, 1], so each
+ * weight is the last one times a ratio that itself changes by a fixed factor. Three `exp` a pixel
+ * in place of one a tap.
+ */
+const STREAK_GAUSS_START = `let gaussStep = 2.0 / f32(count - 1);
+    var gauss = ${formatFloat(Math.exp(-STREAK_GAUSS_K))};
+    var gaussRatio = exp((2.0 * gaussStep - gaussStep * gaussStep) * ${formatFloat(STREAK_GAUSS_K)});
+    let gaussRatioStep = exp(gaussStep * gaussStep * ${formatFloat(-2 * STREAK_GAUSS_K)});`
+const STREAK_GAUSS_NEXT = `gauss *= gaussRatio;
+      gaussRatio *= gaussRatioStep;`
+
 function buildAdaptiveGather(kind: MotionBlurPathKind) {
+    const taps = STREAK_TAPS[kind]
+    // What each loop starts from: the stepped Gaussian, then the path's own stepped state
+    const loopStart = [STREAK_GAUSS_START, taps.loop].filter(Boolean).join('\n    ')
     return wgslFn(
         [d.texture2d(d.f32), d.sampler(), d.vec2f, d.vec2f, d.vec2f, d.f32, d.vec2f, d.vec4f, d.vec4f],
         d.vec4f,
@@ -1216,36 +1349,39 @@ function buildAdaptiveGather(kind: MotionBlurPathKind) {
   let stride = 31.0 / f32(count - 1);
   // The detail field's jitter is in tap units of the 32-tap comb: rescale it to this comb.
   let jitter = field.w * stride;
+  ${taps.pixel}
   var colorSum = vec4f(0.0);
   var weightSum = vec4f(0.0);
   if (lens.x == 0.0 && streak.x == 0.0) {
     // No spectral tint and no highlight boost (the defaults): one scalar weight per tap.
+    ${loopStart}
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
-      let t = along / 31.0 * 2.0 - 1.0;
-      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
+      ${taps.tap}
       colorSum += textureSampleLevel(tex, samp, coord, 0.0) * gauss;
       weightSum += vec4f(gauss);
+      ${STREAK_GAUSS_NEXT}
     }
   } else {
     let gain = streak.x * ${formatFloat(MOTION_BLUR_HIGHLIGHT_GAIN)};
+    ${loopStart}
     for (var i = 0; i < count; i++) {
       let along = f32(i) * stride;
-      let coord = streakTap(uv, anchor, amount, aspect, viewport, along, lens.w, jitter, streak.z);
+      ${taps.tap}
       let tap = textureSampleLevel(tex, samp, coord, 0.0);
       let f = along / 31.0;
-      let t = f * 2.0 - 1.0;
-      let gauss = exp(t * t * ${formatFloat(-STREAK_GAUSS_K)});
       let weight = motionBlurDetailTapWeight(tap, gauss, motionBlurSpectrumTint(f * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), motionBlurSpectrumTint((1.0 - f) * ${formatFloat(MOTION_BLUR_SPECTRUM_SPAN)}), field, gain);
       colorSum += tap * weight;
       weightSum += weight;
+      ${STREAK_GAUSS_NEXT}
     }
   }
   return motionBlurDetailResolve(colorSum, weightSum);
 }`).$uses({
         motionBlurDetailField,
+        // Measures the streak (its first and last tap), exactly as the taps used to be placed
         streakTap: streakTapFor(kind),
+        ...(kind === 'linear' ? {linearBlurTapCoord} : {}),
         motionBlurDetailTapWeight,
         motionBlurSpectrumTint,
         motionBlurDetailResolve,

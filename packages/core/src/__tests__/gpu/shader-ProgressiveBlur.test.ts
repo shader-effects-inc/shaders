@@ -27,6 +27,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -122,10 +123,10 @@ describe('ProgressiveBlur (a) compute → RTT input → variable-blur fragment c
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the params write, the fill kernel and the two variable-blur passes (4 steps)', () => {
+    it('getComputeNodes returns the params write, the fill kernel and the blur (3 steps)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
-        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(4) // params write + the three passes
+        expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(3)
     })
 
     it('bindInputs resolves the child RTT key', () => {
@@ -204,9 +205,9 @@ describe('ProgressiveBlur (c3) intensity map driver activates the variable fill 
         return {steps: result.getComputeNodes().length, requested}
     }
 
-    it('a `map` driver on intensity binds the map source and runs the variable fill kernel (4 steps)', () => {
+    it('a `map` driver on intensity binds the map source and runs the variable fill kernel (3 steps)', () => {
         const {steps, requested} = invokeCompute(true)
-        expect(steps).toBe(4) // params write + fill kernel + variable H + variable V
+        expect(steps).toBe(3) // params write + fill kernel + the blur
         expect(new Set(requested).size).toBe(2) // child RTT + map source both resolved
         expect(requested).toContain('src')
     })

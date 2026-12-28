@@ -274,19 +274,7 @@ struct rtt_rtt_0_Input {
 `;
 
 exports[`composer (d) generator + mask reference > composes the mask source and applies the mask fn 1`] = `
-"fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
-  let baseWeight = (base.w * (1f - overlayAlpha));
-  let finalAlpha = (overlayAlpha + baseWeight);
-  let rgb = ((blended * overlayAlpha) + (base.xyz * baseWeight));
-  return vec4f(rgb, finalAlpha);
-}
-
-fn blend_normal(base: vec4f, overlay: vec4f, opacity: f32) -> vec4f {
-  let overlayAlpha = (overlay.w * opacity);
-  return overComposite(base, overlay.xyz, overlayAlpha);
-}
-
-fn genBody(speed: f32, uv: vec2f) -> vec4f {
+"fn genBody(speed: f32, uv: vec2f) -> vec4f {
   return vec4f(uv.x, uv.y, speed, 1f);
 }
 
@@ -329,6 +317,18 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn overComposite(base: vec4f, blended: vec3f, overlayAlpha: f32) -> vec4f {
+  let baseWeight = (base.w * (1f - overlayAlpha));
+  let finalAlpha = (overlayAlpha + baseWeight);
+  let rgb = ((blended * overlayAlpha) + (base.xyz * baseWeight));
+  return vec4f(rgb, finalAlpha);
+}
+
+fn blend_normal(base: vec4f, overlay: vec4f, opacity: f32) -> vec4f {
+  let overlayAlpha = (overlay.w * opacity);
+  return overComposite(base, overlay.xyz, overlayAlpha);
+}
+
 fn mask_luminance(target_1: vec4f, mask: vec4f) -> vec4f {
   let lum = dot(mask.xyz, vec3f(0.2125999927520752, 0.7152000069618225, 0.0722000002861023));
   return vec4f(target_1.xyz, (target_1.w * lum));
@@ -351,7 +351,8 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = blend_normal(genBody(uniforms.n_m1.radius, uv), mask_luminance(genBody(uniforms.n_g1.speed, uv), genBody(uniforms.n_m1.radius, uv)), uniforms.n_g1._opacity);
+  let genBody_s0 = genBody(uniforms.n_m1.radius, uv);
+  var composed_0 = blend_normal(genBody_s0, mask_luminance(genBody(uniforms.n_g1.speed, uv), genBody_s0), uniforms.n_g1._opacity);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

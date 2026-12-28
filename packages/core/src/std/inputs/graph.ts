@@ -13,7 +13,6 @@ import type {ComputeStep} from '../../gpu/compute'
 import type {PropConfig} from '../../types'
 import {authorError} from '../../gpu/support'
 import {isWgslLibFn, type WgslLibFn} from '../wgslLibrary'
-import {identifiersIn} from '../wgslSource'
 import {imageTexture, layerTexture} from '../wgslResources'
 import {frameTracker} from './frame'
 import {reuseScope, textureVersion} from '../../gpu/passManager'
@@ -74,24 +73,45 @@ export function outputKey(input: string, output = ''): string {
  */
 const CODE_FIELDS = new Set(['body', 'step', 'draw', 'spawn', 'forces', 'inject', 'init', 'holes'])
 
-/** Fields naming another input outright (a kernel's `over: 'stars'` buffer), read as a reference to it. */
-const NAME_FIELDS = new Set(['over'])
+/** Fields naming another input outright (a kernel's `over: 'stars'` buffer, a grid's `runWhen`), read as a reference to it. */
+const NAME_FIELDS = new Set(['over', 'runWhen'])
+
+/** The names the engine hands each kind of body as parameters: there they are the body's, not an input's. */
+const BODY_PARAMS: Readonly<Record<string, readonly string[]>> = {
+    pass: ['uv', 'targetSize', 'child'],
+    kernel: ['index', 'cell'],
+    'simulate.grid': ['cell', 'cellUV', 'gridSize'],
+    'simulate.fluid': ['cell', 'cellUV', 'velocity', 'dye'],
+    'simulate.particles': ['p', 'index', 'rand', 'targetSize'],
+}
 
 /** A lone word is an option (`spawn: 'ring'`), never a WGSL body. */
 const BARE_WORD = /^\s*[A-Za-z_]\w*\s*$/
 
 /** All the WGSL text an input node holds (its bodies and kernels), as real multi-line text. */
 export function codeIn(node: InputNode): string {
-    const parts: string[] = []
+    const {code, names} = partsIn(node)
+    return [...code, ...names].join('\n')
+}
+
+/**
+ * Each piece of WGSL an input node holds on its own (names are scoped to a piece, see `readsIn`),
+ * and apart from them the inputs its options name: `over: 'cell'` is the input `cell` even though
+ * `cell` inside the body is the parameter.
+ */
+function partsIn(node: InputNode): {code: string[]; names: string[]} {
+    const code: string[] = []
+    const names: string[] = []
     const visit = (value: unknown, key: string, depth: number) => {
         if (depth > 6) return
         if (typeof value === 'string') {
-            if ((CODE_FIELDS.has(key) && !BARE_WORD.test(value)) || NAME_FIELDS.has(key)) parts.push(value)
+            if (NAME_FIELDS.has(key)) names.push(value)
+            else if (CODE_FIELDS.has(key) && !BARE_WORD.test(value)) code.push(value)
         } else if (value && typeof value === 'object' && !isInputNode(value)) {
             const spec = (value as {spec?: {body?: unknown}}).spec
             if (spec && typeof spec.body === 'string') {
                 // A wgsl`` body: its text is code wherever it sits.
-                parts.push(spec.body)
+                code.push(spec.body)
                 return
             }
             if (Array.isArray(value)) for (const v of value) visit(v, key, depth + 1)
@@ -99,7 +119,13 @@ export function codeIn(node: InputNode): string {
         }
     }
     for (const [k, v] of Object.entries(node)) visit(v, k, 0)
-    return parts.join('\n')
+    return {code, names}
+}
+
+/** Every name an input depends on: what its WGSL reads, directly or through `helpers`, and the inputs its options name. */
+function dependsOn(node: InputNode, helpers: string | null): Set<string> {
+    const {code, names} = partsIn(node)
+    return new Set([...helperReach(helpers, code, BODY_PARAMS[node.kind]).ids, ...names])
 }
 
 function nestedNodes(node: InputNode): InputNode[] {
@@ -148,7 +174,7 @@ export function planInputs(inputs: Readonly<Record<string, unknown>> | undefined
         stack.add(node)
         for (const dep of nestedNodes(node)) place(dep, stack)
         // Inputs its WGSL calls by name (`soft(p)` inside a pass) are built first too.
-        const ids = identifiersIn(codeIn(node))
+        const ids = dependsOn(node, null)
         for (const [name, dep] of byName) if (dep !== node && ids.has(name)) place(dep, stack)
         stack.delete(node)
         // A nested input's generated name skips every listed one (`inputs` may list an `_in0`).
@@ -204,7 +230,7 @@ export function buildOrder(inputs: readonly PlannedInput[], helpers: string | nu
             const q = byNode.get(dep)
             if (q) visit(q, stack)
         }
-        const {ids} = helperReach(helpers, codeIn(p.node))
+        const ids = dependsOn(p.node, helpers)
         for (const q of listed) if (q !== p && ids.has(q.name)) visit(q, stack)
         stack.delete(p)
         done.add(p)
@@ -263,6 +289,13 @@ export function inputsCompute(
         } catch (e) {
             authorError(`[shaders] ${component.name}: ${e instanceof Error ? e.message : String(e)}`)
         }
+        // Only what the inputs really read: a local named like a list must not take the list's room
+        let codeNames: ReadonlySet<string> | undefined
+        try {
+            codeNames = new Set(plan.inputs.flatMap((p) => [...dependsOn(p.node, component.helpers)]))
+        } catch {
+            // Helpers that don't parse are reported where they are used
+        }
         const instances = new Map<string, InputInstance>()
         const lates: LateTexture[] = []
         const reported = new Set<string>()
@@ -312,6 +345,7 @@ export function inputsCompute(
                 frame,
                 lib: plan.lib,
                 helpers: component.helpers,
+                ...(codeNames ? {codeNames} : {}),
                 siblings: () => instances,
                 source: sourceOf,
                 canvas: () => ({width: params.dimensions.width, height: params.dimensions.height}),

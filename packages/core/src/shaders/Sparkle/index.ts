@@ -44,7 +44,7 @@ const EXPAND_TAPS = 4
 function glintLayer(params: RttFilterParams, px: Expr, gridScale: number, layer: number, t: Expr): Expr {
     const u = params.uniforms
     const cellSize = local(mul(u.size, gridScale), `sparkleCell${layer}`)
-    const expanding = ((params.propValues.expand as number) ?? 0) > 0
+    const expanding = params.isDriven?.('expand') || ((params.propValues.expand as number) ?? 0) > 0
     const expandUV = local(div(vec2(u.expand, u.expand), params.ctx.logicalViewportSize), `sparkleExpand${layer}`)
     const rayRate = local(div(GLINT.rayLength, max(u.rayLength, 0.01)), `sparkleRays${layer}`)
 

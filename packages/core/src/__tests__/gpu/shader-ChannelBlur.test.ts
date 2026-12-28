@@ -27,6 +27,7 @@ function mockRoot() {
         createBindGroup: vi.fn(() => ({})),
         createTexture: vi.fn(() => texture),
         createUniform: vi.fn(() => uniform),
+        createSampler: vi.fn(() => ({})),
         createGuardedComputePipeline: vi.fn(() => guarded),
         device: {},
     } as never
@@ -124,13 +125,13 @@ describe('ChannelBlur (a) compute → RTT input → fragment composite', () => {
         expect(finalWgsl).toMatchSnapshot('final-pass')
     })
 
-    it('getComputeNodes returns the two Gaussian passes (fixed blur, no fill kernel)', () => {
+    it('getComputeNodes returns the radius write and the blur\'s one step (fixed blur, no fill kernel)', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
         expect(ir.computeSteps[0].getComputeNodes({})?.length).toBe(2)
     })
 
-    it('bindInputs resolves the child RTT key and binds the H-pass input', () => {
+    it('bindInputs resolves the child RTT key', () => {
         const {registry, root} = buildRegistry(tree())
         const ir = composeNodeTree(registry, composeOpts(root))
         let requestedKey: string | null = null

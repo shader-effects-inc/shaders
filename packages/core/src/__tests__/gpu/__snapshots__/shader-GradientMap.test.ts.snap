@@ -1,19 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`GradientMap (a) cosine palette path > rainbow: cosine palette + strength compose, no mixColors, no RTT > cosine-final-pass 1`] = `
-"fn gradientMapCompose(color: vec4f, mapped: vec3f, strength: f32) -> vec4f {
-  let outRgb = mix(color.xyz, mapped, vec3f(strength, strength, strength));
-  return vec4f(outRgb, color.w);
-}
-
-fn genBody(uv: vec2f) -> vec4f {
+"fn genBody(uv: vec2f) -> vec4f {
   return vec4f(uv.x, uv.y, 0.5f, 1f);
-}
-
-fn gradientMapCosine(t: f32, phase: f32, pa: vec3f, pb: vec3f, pc: vec3f, pd: vec3f) -> vec3f {
-  let arg = ((((pc * t) + pd) + vec3f(phase, phase, phase)) * 6.283185307179586f);
-  let mapped = (pa + (pb * cos(arg)));
-  return clamp(mapped, vec3f(), vec3f(1));
 }
 
 fn gradientMapT(color: vec4f, black: f32, white: f32, contrast: f32) -> f32 {
@@ -69,6 +58,17 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn gradientMapCompose(color: vec4f, mapped: vec3f, strength: f32) -> vec4f {
+  let outRgb = mix(color.xyz, mapped, vec3f(strength, strength, strength));
+  return vec4f(outRgb, color.w);
+}
+
+fn gradientMapCosine(t: f32, phase: f32, pa: vec3f, pb: vec3f, pc: vec3f, pd: vec3f) -> vec3f {
+  let arg = ((((pc * t) + pd) + vec3f(phase, phase, phase)) * 6.283185307179586f);
+  let mapped = (pa + (pb * cos(arg)));
+  return clamp(mapped, vec3f(), vec3f(1));
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -86,19 +86,80 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = gradientMapCompose(genBody(uv), gradientMapCosine(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock), vec3f(0.5, 0.5, 0.5), vec3f(0.5, 0.5, 0.5), vec3f(1.0, 1.0, 1.0), vec3f(0.0, 0.333, 0.667)), uniforms.n_gm.strength);
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let child_0 = genBody(uv);
+  let filtered_1 = gradientMapT(child_0, uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast);
+  var composed_2 = gradientMapCompose(child_0, gradientMapCosine(filtered_1, (uniforms.n_gm.speed * uniforms.n_gm._clock), vec3f(0.5, 0.5, 0.5), vec3f(0.5, 0.5, 0.5), vec3f(1.0, 1.0, 1.0), vec3f(0.0, 0.333, 0.667)), uniforms.n_gm.strength);
+  return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;
 
 exports[`GradientMap (b) custom colors path > custom: 3-stop cyclic mixColors + select in the compile-time colorSpace > custom-final-pass 1`] = `
-"fn gradientMapCompose(color: vec4f, mapped: vec3f, strength: f32) -> vec4f {
-  let outRgb = mix(color.xyz, mapped, vec3f(strength, strength, strength));
-  return vec4f(outRgb, color.w);
+"fn genBody(uv: vec2f) -> vec4f {
+  return vec4f(uv.x, uv.y, 0.5f, 1f);
 }
 
-fn genBody(uv: vec2f) -> vec4f {
-  return vec4f(uv.x, uv.y, 0.5f, 1f);
+fn gradientMapT(color: vec4f, black: f32, white: f32, contrast: f32) -> f32 {
+  let luma = dot(color.xyz, vec3f(0.2125999927520752, 0.7152000069618225, 0.0722000002861023));
+  let range = max((white - black), 1e-4f);
+  var t = clamp(((luma - black) / range), 0f, 1f);
+  t = clamp((((t - 0.5f) * contrast) + 0.5f), 0f, 1f);
+  return t;
+}
+
+struct padded {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_1 {
+  colorLow: vec4f,
+  colorMid: vec4f,
+  colorHigh: vec4f,
+  speed: f32,
+  contrast: f32,
+  blackPoint: f32,
+  whitePoint: f32,
+  strength: f32,
+  colorSpace: f32,
+  _opacity: f32,
+}
+
+struct padded_1 {
+  _opacity: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
+}
+
+struct struct_2 {
+  time: f32,
+  viewportSize: vec2f,
+  logicalViewportSize: vec2f,
+  aspect: f32,
+  pointer: vec2f,
+  pointerActive: f32,
+}
+
+struct combined {
+  n_root: padded,
+  n_gm: struct_1,
+  n_gen: padded_1,
+  _sys: struct_2,
+}
+
+@group(0) @binding(0) var<uniform> uniforms: combined;
+
+fn gradientMapCustomPhase(t: f32, phase: f32) -> vec2f {
+  let t01 = fract(((t * 0.6666666666666666f) + phase));
+  let t3 = (t01 * 3f);
+  return vec2f(fract(t3), floor(t3));
+}
+
+fn gradientMapCompose(color: vec4f, mapped: vec3f, strength: f32) -> vec4f {
+  let outRgb = mix(color.xyz, mapped, vec3f(strength, strength, strength));
+  return vec4f(outRgb, color.w);
 }
 
 fn gradientMapSelect(seg0: vec4f, seg1: vec4f, seg2: vec4f, i: f32) -> vec4f {
@@ -192,65 +253,6 @@ fn mixColors(colorA: vec4f, colorB: vec4f, t: f32) -> vec4f {
   return vec4f(rgb, totalWeight);
 }
 
-struct padded {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct struct_1 {
-  colorLow: vec4f,
-  colorMid: vec4f,
-  colorHigh: vec4f,
-  speed: f32,
-  contrast: f32,
-  blackPoint: f32,
-  whitePoint: f32,
-  strength: f32,
-  colorSpace: f32,
-  _opacity: f32,
-}
-
-struct padded_1 {
-  _opacity: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
-}
-
-struct struct_2 {
-  time: f32,
-  viewportSize: vec2f,
-  logicalViewportSize: vec2f,
-  aspect: f32,
-  pointer: vec2f,
-  pointerActive: f32,
-}
-
-struct combined {
-  n_root: padded,
-  n_gm: struct_1,
-  n_gen: padded_1,
-  _sys: struct_2,
-}
-
-@group(0) @binding(0) var<uniform> uniforms: combined;
-
-fn gradientMapCustomPhase(t: f32, phase: f32) -> vec2f {
-  let t01 = fract(((t * 0.6666666666666666f) + phase));
-  let t3 = (t01 * 3f);
-  return vec2f(fract(t3), floor(t3));
-}
-
-fn gradientMapT(color: vec4f, black: f32, white: f32, contrast: f32) -> f32 {
-  let luma = dot(color.xyz, vec3f(0.2125999927520752, 0.7152000069618225, 0.0722000002861023));
-  let range = max((white - black), 1e-4f);
-  var t = clamp(((luma - black) / range), 0f, 1f);
-  t = clamp((((t - 0.5f) * contrast) + 0.5f), 0f, 1f);
-  return t;
-}
-
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -268,7 +270,10 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = gradientMapCompose(genBody(uv), (gradientMapSelect(mixColors(uniforms.n_gm.colorLow, uniforms.n_gm.colorMid, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), mixColors(uniforms.n_gm.colorMid, uniforms.n_gm.colorHigh, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), mixColors(uniforms.n_gm.colorHigh, uniforms.n_gm.colorLow, (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).x), (gradientMapCustomPhase(gradientMapT(genBody(uv), uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast), (uniforms.n_gm.speed * uniforms.n_gm._clock))).y)).rgb, uniforms.n_gm.strength);
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let child_0 = genBody(uv);
+  let filtered_1 = gradientMapT(child_0, uniforms.n_gm.blackPoint, uniforms.n_gm.whitePoint, uniforms.n_gm.contrast);
+  let gradientMapCustomPhase_s0 = gradientMapCustomPhase(filtered_1, (uniforms.n_gm.speed * uniforms.n_gm._clock));
+  var composed_2 = gradientMapCompose(child_0, (gradientMapSelect(mixColors(uniforms.n_gm.colorLow, uniforms.n_gm.colorMid, gradientMapCustomPhase_s0.x), mixColors(uniforms.n_gm.colorMid, uniforms.n_gm.colorHigh, gradientMapCustomPhase_s0.x), mixColors(uniforms.n_gm.colorHigh, uniforms.n_gm.colorLow, gradientMapCustomPhase_s0.x), gradientMapCustomPhase_s0.y)).rgb, uniforms.n_gm.strength);
+  return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;

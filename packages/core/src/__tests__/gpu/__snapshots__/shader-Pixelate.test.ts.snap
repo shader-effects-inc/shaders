@@ -1,17 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Pixelate — RTT quantize filter > converts the child to a texture, samples the quantised coord, unpremultiplies, masks alpha > pixelate-fragment 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn pixelateSample(uv: vec2f, aspect: f32, scale: f32, gap: f32, roundness: f32) -> vec3f {
+"fn pixelateSample(uv: vec2f, aspect: f32, scale: f32, gap: f32, roundness: f32) -> vec3f {
   let isWide = (aspect > 1f);
   let pixelCountX = max(select((scale * aspect), scale, isWide), 1f);
   let pixelCountY = max(select(scale, (scale / aspect), isWide), 1f);
@@ -65,6 +55,16 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -82,7 +82,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (pixelateSample(uv, uniforms._sys.aspect, uniforms.n_px.scale, uniforms.n_px.gap, uniforms.n_px.roundness)).xy))).rgb, ((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (pixelateSample(uv, uniforms._sys.aspect, uniforms.n_px.scale, uniforms.n_px.gap, uniforms.n_px.roundness)).xy))).a * (pixelateSample(uv, uniforms._sys.aspect, uniforms.n_px.scale, uniforms.n_px.gap, uniforms.n_px.roundness)).z));
+  let pixelateSample_s0 = pixelateSample(uv, uniforms._sys.aspect, uniforms.n_px.scale, uniforms.n_px.gap, uniforms.n_px.roundness);
+  let unpremultiplyAlpha_s1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, pixelateSample_s0.xy));
+  var composed_0 = vec4f(unpremultiplyAlpha_s1.rgb, (unpremultiplyAlpha_s1.a * pixelateSample_s0.z));
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

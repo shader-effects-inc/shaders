@@ -529,6 +529,7 @@ function generatedSvgField(params: GpuFragmentParams, shapeSdfUrl: string): SvgS
     if (!(root as {device?: unknown} | undefined)?.device || (!svgUrl && !shapeSdfUrl)) return null
     const field = generateSvgSdfField(root as never, {svgUrl, sdfUrl: shapeSdfUrl}, generatedSvgSdfSize(), decodeSdfBin, SVG_SDF_SIZE, SDF_BIN_BYTES)
     params.onCleanup(() => field.destroy())
+    params.loading?.(field.ready)
     field.ready.then((source) => {
         if (source !== 'svg') debugWarn(`[SDF] Could not generate from the SVG; ${source === 'bin' ? 'using the .bin fallback' : 'no field'}:`, svgUrl)
     })
@@ -585,6 +586,8 @@ export function createSdfDataTexture(
             .then(() => {
                 for (let i = 0; i < count; i++) texData[i] = toHalfFloat(sdfData[i])
                 needsUpload = true
+                // The upload waits for a frame: ask for one (a resting loop has none coming)
+                params.invalidate?.()
             })
             .catch((err) => debugWarn('[SDF] Failed to load SDF texture:', err))
     }
@@ -695,6 +698,8 @@ export function createSvgSdfSamplerWithGradients(params: GpuFragmentParams, shap
             .then(() => {
                 bake()
                 needsUpload = true
+                // The upload waits for a frame: ask for one (a resting loop has none coming)
+                params.invalidate?.()
             })
             .catch((err) => debugWarn('[SDF] Failed to load SDF texture:', err))
     }

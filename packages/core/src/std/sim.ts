@@ -60,6 +60,15 @@ export interface GridSimConfig {
     // 'derived-from-damping': the settle window is computed from the damping value each frame
     // (see `createWaveFieldSim`); low damping keeps the sim running, high damping sleeps fast.
     rest?: {settlesWhen: 'derived-from-damping'}
+    /**
+     * Work the grid out once and keep the result, instead of stepping it every frame: it starts
+     * again from `init` only when something listed here changes. Each entry is a prop's name (an
+     * image or layer included: a swap or a late load counts), another input's name, `'child'`, or
+     * `'viewport'` (the canvas size; `'size'` too, unless a prop is called that).
+     */
+    runWhen?: readonly string[]
+    /** With `runWhen`: how many frames the steps run for before the grid holds still (default 1). */
+    runFor?: number
 }
 
 /** What `simulate.grid` accepts: `history` defaults to 1, `derive` to none. */

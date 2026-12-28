@@ -166,6 +166,8 @@ export interface SurfaceField {
     pxH: Expr
     /** Canvas width divided by height. */
     aspect: Expr
+    /** 3D shapes only: the outline's anti-aliased coverage at this pixel, for `silhouette`. */
+    edge?: Expr
 }
 
 /**
@@ -198,6 +200,10 @@ export function surfaceField(
         sdf,
         pxH,
         aspect,
+        // The same 1.5 pixels `silhouetteAlpha` ramps a flat shape's edge over
+        edge: frame.edgeCoverage && frame.sdfUV
+            ? frame.edgeCoverage(frame.sdfUV, div(mul(pxH, 1.5), params.uniforms.scale ? maxE(params.uniforms.scale, 0.001) : 1))
+            : undefined,
     }
 }
 
@@ -566,7 +572,9 @@ export function tintRamp(t: Expr, dark: Expr, light: Expr): Expr {
  * @see insideShape, guarded
  */
 export function silhouette(field: SurfaceField, edgeSoftness: Expr): Expr {
-    return call(materialParts.silhouetteAlpha, 'silhouetteAlpha', [field.sdf, edgeSoftness, field.pxH])
+    const alpha = call(materialParts.silhouetteAlpha, 'silhouetteAlpha', [field.sdf, edgeSoftness, field.pxH])
+    // Inside a 3D shape `sdf` is its thickness, too steep at the outline to smooth it
+    return field.edge ? mul(alpha, field.edge) : alpha
 }
 
 /**

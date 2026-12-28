@@ -1,17 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`Paper (a) RTT filter path > RTTs the child, samples at the displaced UV, unpremultiplies, modulates by grain > final-pass 1`] = `
-"fn unpremultiplyAlpha(color: vec4f) -> vec4f {
-  let alpha = color.w;
-  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
-  return vec4f(straightRGB, alpha);
-}
-
-@group(1) @binding(0) var rtt_0: texture_2d<f32>;
-
-@group(2) @binding(0) var linearClamp: sampler;
-
-fn floatBitsToUint2(v: vec2f) -> vec2u { return bitcast<vec2u>(v); }
+"fn floatBitsToUint2(v: vec2f) -> vec2u { return bitcast<vec2u>(v); }
 
 fn hash22(p: vec2f) -> vec2f {
   let u = floatBitsToUint2((p * vec2f(141421360, 2718281728)));
@@ -114,6 +104,16 @@ struct combined {
 
 @group(0) @binding(0) var<uniform> uniforms: combined;
 
+fn unpremultiplyAlpha(color: vec4f) -> vec4f {
+  let alpha = color.w;
+  let straightRGB = select(vec3f(), (color.xyz / alpha), (alpha > 1e-3f));
+  return vec4f(straightRGB, alpha);
+}
+
+@group(1) @binding(0) var rtt_0: texture_2d<f32>;
+
+@group(2) @binding(0) var linearClamp: sampler;
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -131,7 +131,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = vec4f(((unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (paperSurface(uv, uniforms._sys.aspect, uniforms.n_paper.grainScale, uniforms.n_paper.seed, uniforms.n_paper.displacement, uniforms.n_paper.roughness)).xy))).rgb * (paperSurface(uv, uniforms._sys.aspect, uniforms.n_paper.grainScale, uniforms.n_paper.seed, uniforms.n_paper.displacement, uniforms.n_paper.roughness)).z), (unpremultiplyAlpha(textureSample(rtt_0, linearClamp, (paperSurface(uv, uniforms._sys.aspect, uniforms.n_paper.grainScale, uniforms.n_paper.seed, uniforms.n_paper.displacement, uniforms.n_paper.roughness)).xy))).a);
+  let paperSurface_s0 = paperSurface(uv, uniforms._sys.aspect, uniforms.n_paper.grainScale, uniforms.n_paper.seed, uniforms.n_paper.displacement, uniforms.n_paper.roughness);
+  let unpremultiplyAlpha_s1 = unpremultiplyAlpha(textureSample(rtt_0, linearClamp, paperSurface_s0.xy));
+  var composed_0 = vec4f((unpremultiplyAlpha_s1.rgb * paperSurface_s0.z), unpremultiplyAlpha_s1.a);
   return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
 }"
 `;

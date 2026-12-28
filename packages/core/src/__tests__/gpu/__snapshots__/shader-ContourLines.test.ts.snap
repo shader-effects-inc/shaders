@@ -1,13 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`ContourLines (a) shipped-v1 replace over a preceding sibling (blendWithChildren:false parity) > REPLACES the sibling composition (shipped v1 parity; luminance default) > contourlines-over-sibling 1`] = `
-"fn contourCompose(bg: vec4f, line: vec4f, mask: f32) -> vec4f {
-  let rgb = mix(vec3f(bg.x, bg.y, bg.z), vec3f(line.x, line.y, line.z), vec3f(mask));
-  let alpha = mix(bg.w, line.w, mask);
-  return vec4f(rgb.x, rgb.y, rgb.z, alpha);
-}
-
-fn genBody(seed: f32, uv: vec2f) -> vec4f {
+"fn genBody(seed: f32, uv: vec2f) -> vec4f {
   return vec4f(uv.x, uv.y, seed, 1f);
 }
 
@@ -76,6 +70,12 @@ fn isolinesFromLuma(color: vec4f, levels: f32, lineWidth: f32, softness: f32, ga
   return contourLineMask(luma709Dot(color.xyz), levels, lineWidth, softness, gamma, invert);
 }
 
+fn contourCompose(bg: vec4f, line: vec4f, mask: f32) -> vec4f {
+  let rgb = mix(vec3f(bg.x, bg.y, bg.z), vec3f(line.x, line.y, line.z), vec3f(mask));
+  let alpha = mix(bg.w, line.w, mask);
+  return vec4f(rgb.x, rgb.y, rgb.z, alpha);
+}
+
 fn linearToSrgb(color: vec3f) -> vec3f {
   let a = ((pow(color, vec3f(0.41666001081466675)) * 1.055f) - 0.055f);
   let b = (color * 12.92f);
@@ -93,7 +93,9 @@ struct final_Input {
 
 @fragment fn final_1(in: final_Input) -> @location(0)  vec4f {
   var uv = vec2f(in.uv.x, 1.0 - in.uv.y);
-  var composed_0 = contourCompose(vec4f(0.0, 0.0, 0.0, 0.0), vec4f((genBody(uniforms.n_gen.seed, uv)).rgb, 1.0), isolinesFromLuma(genBody(uniforms.n_gen.seed, uv), uniforms.n_cl.levels, uniforms.n_cl.lineWidth, uniforms.n_cl.softness, uniforms.n_cl.gamma, uniforms.n_cl.invert));
-  return vec4f(linearToSrgb(tone_linear(composed_0.rgb)), composed_0.a);
+  let child_0 = genBody(uniforms.n_gen.seed, uv);
+  let filtered_1 = isolinesFromLuma(child_0, uniforms.n_cl.levels, uniforms.n_cl.lineWidth, uniforms.n_cl.softness, uniforms.n_cl.gamma, uniforms.n_cl.invert);
+  var composed_2 = contourCompose(vec4f(0.0, 0.0, 0.0, 0.0), vec4f(child_0.rgb, 1.0), filtered_1);
+  return vec4f(linearToSrgb(tone_linear(composed_2.rgb)), composed_2.a);
 }"
 `;
