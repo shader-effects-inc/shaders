@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.3.0
+
+[compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.2.1...v5.3.0)
+
+### Features
+
+- CLI installs from the Pro Library, with a link to each shader's page ([#54](https://github.com/shader-effects-inc/shaders/pull/54))
+
+### Contributors
+
+- Simon Le Marchant ([@marchantweb](https://github.com/marchantweb))
+
 ## v5.2.1
 
 [compare changes](https://github.com/shader-effects-inc/shaders/compare/v5.2.0...v5.2.1)
