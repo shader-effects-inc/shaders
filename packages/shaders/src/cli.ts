@@ -6,7 +6,7 @@
 //   login/logout   manage the stored shaders.com sign-in (src/cli/auth.ts)
 //   mcp            add the Shaders MCP server to coding agents (src/cli/installMcp.ts; install-mcp is an alias)
 //   skill          add the Shaders agent skill to coding agents (src/cli/skill.ts)
-//   search         find a preset by description (src/cli/search.ts)
+//   search         find a Pro Library shader by description (src/cli/search.ts)
 import { consola } from 'consola'
 import { getApiUrl } from './cli/api'
 import { clearCredentials, ensureSignedIn } from './cli/auth'
@@ -30,12 +30,12 @@ function printHelp() {
   console.log(`shaders — Shaders CLI (https://shaders.com)
 
 Usage:
-  npx shaders                          Guided flow: set up, find a preset, open the editor, add the skill or MCP
+  npx shaders                          Guided flow: set up, find a library shader, open the editor, add the skill or MCP
   npx shaders connect [options]        Set up Shaders in this project and connect it to your account
   npx shaders init [options]           Alias for connect
-  npx shaders install [<ref>...]       Install shaders: your own by id, presets by name (offsets-1) — no ref: pick from your project
+  npx shaders install [<ref>...]       Install shaders: your own by id, Pro Library shaders by slug — no ref: pick from your project
   npx shaders i [<ref>...]             Alias for install
-  npx shaders search <query>           Search the preset library by describing the look you want
+  npx shaders search <query>           Search the Pro Library by describing the look, or what it's for
   npx shaders update [<id>...]         Refresh installed shaders (all of them when no id is given)
   npx shaders open                     Open the connected project in the Shaders app
   npx shaders login                    Sign in to your Shaders account

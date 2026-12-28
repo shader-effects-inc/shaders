@@ -33,7 +33,7 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
       // local-edit guard because a pending entry may have no file of ours yet
       // (hash '') — writeComponentFile applies the right check and message.
       if (existing.pending && existing.source) {
-        const preset = await resolvePreset(existing.source.presetId, flags)
+        const preset = await resolvePreset(existing.source.presetId)
         const projectId = await ensureProject(ctx, credentials, flags)
         await upgradeToClone(ctx, credentials, preset, projectId, existing, id, lock, flags.force)
         counts.updated++
@@ -71,7 +71,7 @@ export async function update(ids: string[], flags: InstallFlags): Promise<void> 
           consola.info(`"${existing.title}" is a watermarked preview — unlock Shaders Pro to swap in the real component: ${pricingUrl(existing.source.slug)}`)
           continue
         }
-        const preset = await resolvePreset(existing.source.presetId, flags)
+        const preset = await resolvePreset(existing.source.presetId)
         const projectId = await ensureProject(ctx, credentials, flags)
         await upgradeToClone(ctx, credentials, preset, projectId, existing, id, lock, flags.force)
         counts.updated++

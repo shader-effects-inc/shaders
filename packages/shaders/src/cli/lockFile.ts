@@ -11,8 +11,9 @@ export const LOCK_FILENAME = 'shaders.lock.json'
 
 /**
  * Where an entry came from, when it wasn't a plain saved-shader install.
- *  - `preset`: cloned from a curated preset into the user's project; the
- *    entry's key is the new saved shader's numeric id.
+ *  - `preset`: cloned from a Pro Library shader (before it, a curated preset)
+ *    into the user's project; the entry's key is the new saved shader's
+ *    numeric id.
  *  - `preview`: the watermarked <Preview> placeholder written for a
  *    signed-out / non-Pro user; the entry's key is the preset id. `update`
  *    turns it into a `preset` entry once the user has Pro.

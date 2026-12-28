@@ -1,8 +1,10 @@
-// Curated presets in the CLI: `npx shaders install offsets-1` (or a preset
-// UUID). Signed-in Pro users get the preset cloned into their project and
-// installed from the clone, so the file tracks something they can edit in the
-// design editor. Everyone else gets the offer screen: get Pro, sign in, or
-// install the watermarked <Preview> placeholder that `update` upgrades later.
+// Pro Library shaders in the CLI: `npx shaders install <slug>` (the address
+// of its page at shaders.com/pro/<slug>, or its UUID). Signed-in Pro users get
+// the shader cloned into their project and installed from the clone, so the
+// file tracks something they can edit in the design editor. Everyone else gets
+// the offer screen: get Pro, sign in, or install the watermarked <Preview>
+// placeholder that `update` upgrades later. (The library replaced curated
+// presets, which is why the code and the lock file still say preset.)
 import { consola } from 'consola'
 import { api, ApiError, getApiUrl, GoneError, projectGone } from './api'
 import { login, openBrowser, type Credentials, type Me } from './auth'
@@ -16,17 +18,21 @@ export interface PresetSummary {
   id: string
   slug: string
   title: string
-  variant: number
-  collection: { slug: string, name: string }
   thumbnail: string | null
   description: string | null
+  /** Its page on shaders.com (absent for a shader from before the library). */
+  url?: string
 }
 
 type PresetLookup =
   | { kind: 'preset', preset: PresetSummary }
-  | { kind: 'collection', collection: { slug: string, name: string }, variants: PresetSummary[] }
+  // A collection from before the library, for lock files made then
+  | { kind: 'collection', variants: PresetSummary[] }
 
 const CANCEL = Symbol.for('cancel')
+
+/** Where to find something to install. */
+export const LIBRARY_URL = 'https://shaders.com/pro'
 
 /** Saved shaders are numeric ids; anything else is a preset reference. */
 export function isPresetRef(ref: string): boolean {
@@ -41,27 +47,18 @@ export function pricingUrl(slug: string | null): string {
   return url.toString()
 }
 
-/** Public metadata; resolves slugs, UUIDs and bare collection slugs (→ variant choice). */
-export async function resolvePreset(ref: string, flags: { yes: boolean }): Promise<PresetSummary> {
+/** Public metadata for a Pro Library shader, from its slug or UUID. */
+export async function resolvePreset(ref: string): Promise<PresetSummary> {
   let lookup: PresetLookup
   try {
     lookup = await api<PresetLookup>(`/api/plugin/presets/${encodeURIComponent(ref.toLowerCase())}`)
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) {
-      throw new GoneError(`No preset called "${ref}" is available in Shaders — it may have been retired. Preset names look like offsets-1.`, 'preset')
+      throw new GoneError(`Nothing in the Shaders Pro Library is called "${ref}". It may have been removed.\n  Find one with npx shaders search "<what you're making>", or browse ${LIBRARY_URL}`, 'preset')
     }
     throw error
   }
-  if (lookup.kind === 'preset') return lookup.preset
-
-  if (lookup.variants.length === 1 || !isInteractive(flags)) return lookup.variants[0]
-  const choice = await consola.prompt(`"${lookup.collection.name}" has ${lookup.variants.length} variants — which one?`, {
-    type: 'select',
-    options: lookup.variants.map(v => ({ value: v.id, label: v.title, hint: v.slug })),
-    cancel: 'symbol'
-  })
-  if ((choice as unknown) === CANCEL) cancelled()
-  return lookup.variants.find(v => v.id === choice) ?? lookup.variants[0]
+  return lookup.kind === 'preset' ? lookup.preset : lookup.variants[0]
 }
 
 export function presetSource(preset: PresetSummary, kind: LockSource['kind']): LockSource {
@@ -83,7 +80,7 @@ export interface ClonedShader {
 export async function ensureProject(ctx: ProjectContext, credentials: Credentials, flags: InitFlags): Promise<string> {
   if (ctx.project) return ctx.project
   const project = await chooseProject(credentials, ctx.detected, flags)
-  if (!project) throw new Error('A Shaders project is needed to hold the preset. Pass --project <id> or run npx shaders connect')
+  if (!project) throw new Error('A Shaders project is needed to hold the shader. Pass --project <id> or run npx shaders connect')
   if (await setConfigField(ctx.configFile, 'project', project.id)) {
     consola.success(`Connected project "${project.title}"`)
   } else {
@@ -117,7 +114,7 @@ export type OfferOutcome =
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /**
- * "<Preset> requires a Shaders Pro subscription" + the three choices. Loops
+ * "<Shader> requires a Shaders Pro subscription" + the three choices. Loops
  * until the user ends up on Pro, picks the preview, or cancels. `signedIn`
  * hides the sign-in option (they already are) and is refreshed after each
  * sign-in so the loop never offers a dead choice.
@@ -125,6 +122,7 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 export async function offerPro(preset: PresetSummary, signedIn: { credentials: Credentials, me: Me } | null, flags: { yes: boolean }): Promise<OfferOutcome> {
   const heading = `${preset.title} requires a Shaders Pro subscription`
   const pricing = pricingUrl(preset.slug)
+  if (preset.url) consola.log(`  See it live: ${preset.url}`)
 
   if (!isInteractive(flags)) {
     throw new Error(`${heading}.\n  Get Pro: ${pricing}\n  Then run: npx shaders login && npx shaders install ${preset.slug}`)
@@ -184,7 +182,7 @@ export async function offerPro(preset: PresetSummary, signedIn: { credentials: C
 export function renderPreviewFile(framework: ShadersFramework, component: string, preset: PresetSummary): string {
   const note = [
     `Watermarked preview of "${preset.title}" from Shaders (${preset.slug}).`,
-    `Fetches the preset at runtime. Once your account has Shaders Pro, run`,
+    `Fetches the shader at runtime. Once your account has Shaders Pro, run`,
     `\`npx shaders update\` to replace this file with the full component source.`
   ]
   switch (framework) {
