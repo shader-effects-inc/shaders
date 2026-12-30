@@ -134,12 +134,16 @@ export const difference = tgpu.fn([d.vec4f, d.vec4f, d.f32], d.vec4f)((base, ove
 export const colorDodge = tgpu.fn([d.vec4f, d.vec4f, d.f32], d.vec4f)((base, overlay, opacity) => {
     'use gpu'
     const overlayAlpha = overlay.w * opacity
-    // base / (1 - overlay), guarded against division by zero via step on (1 - overlay)
+    // W3C Color Dodge: 0 if base <= 0, 1 if overlay >= 1, else min(base / (1 - overlay), 1).
+    // Clamp the denominator before dividing so 0/0 or x/0 never evaluates to NaN/Infinity
+    // (which violates WGSL finite math and poisons overComposite even at opacity 0).
     const oneMinusOverlay = std.sub(1.0, overlay.xyz)
-    const dodged = std.mix(
-        base.xyz,
-        std.min(base.xyz.div(oneMinusOverlay), d.vec3f(1.0)),
-        step3(d.vec3f(0.001), oneMinusOverlay),
+    const safeDenom = std.max(oneMinusOverlay, d.vec3f(0.0001))
+    const atCeiling = std.select(d.vec3f(1.0), d.vec3f(0.0), std.le(base.xyz, d.vec3f(0.0)))
+    const dodged = std.select(
+        atCeiling,
+        std.min(base.xyz.div(safeDenom), d.vec3f(1.0)),
+        std.ge(oneMinusOverlay, d.vec3f(0.0001)),
     )
     return overComposite(base, dodged, overlayAlpha)
 })
